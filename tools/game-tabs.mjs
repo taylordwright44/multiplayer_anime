@@ -1,0 +1,128 @@
+// Two players in the real game (WebGPU), as two tabs of one headed Chrome window: the host and a guest. Bringing a
+// tab to the front hides the other (real visibility, real throttling). Checks: the guest is let in and loads the
+// same world, each sees the other, the world is run by whoever is in front, a guest's punch moves a crate at the host.
+// Screenshots go to --out= (default: the system temp folder).
+// Usage: node tools/game-tabs.mjs [--netlib] [--url=http://localhost:5180] [--out=dir]
+
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const arg = ( k, d ) => process.argv.find( ( a ) => a.startsWith( `--${ k }=` ) )?.split( '=' ).slice( 1 ).join( '=' ) ?? d;
+const BASE = arg( 'url', 'http://localhost:5180' ), OUT = arg( 'out', tmpdir() );
+const T = process.argv.includes( '--netlib' ) ? '' : 't=loop&';
+const PORT = 9400 + Math.floor( Math.random() * 400 );
+const sleep = ( ms ) => new Promise( ( r ) => setTimeout( r, ms ) );
+const FLAGS = [ '--enable-unsafe-webgpu', '--ozone-platform=x11', '--use-angle=vulkan', '--enable-features=Vulkan,VulkanFromANGLE' ];
+
+const profile = mkdtempSync( join( tmpdir(), 'cel-coop-chrome-' ) );
+const chrome = spawn( process.env.CHROME ?? 'google-chrome', [ ...FLAGS, '--no-first-run', '--no-default-browser-check', `--remote-debugging-port=${ PORT }`, `--user-data-dir=${ profile }`, '--window-size=1280,760', 'about:blank' ], { stdio: 'ignore', env: { ...process.env, __GL_SHADER_DISK_CACHE: '0' } } );
+const json = async ( path, method = 'GET' ) => ( await fetch( `http://127.0.0.1:${ PORT }${ path }`, { method } ) ).json();
+async function cdp( wsUrl ) {
+
+	const ws = new WebSocket( wsUrl );
+	await new Promise( ( r, j ) => { ws.onopen = r; ws.onerror = j; } );
+	let id = 0;
+	const pending = new Map(), log = [];
+	ws.onmessage = ( e ) => {
+
+		const m = JSON.parse( e.data );
+		if ( m.id && pending.has( m.id ) ) { pending.get( m.id )( m ); pending.delete( m.id ); }
+		if ( m.method === 'Runtime.consoleAPICalled' && /error/.test( m.params.type ) ) log.push( m.params.args.map( ( a ) => a.value ?? a.description ).join( ' ' ) );
+		if ( m.method === 'Runtime.exceptionThrown' ) log.push( m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text );
+
+	};
+	const send = ( method, params = {} ) => new Promise( ( r ) => { const i = ++ id; pending.set( i, r ); ws.send( JSON.stringify( { id: i, method, params } ) ); } );
+	await send( 'Runtime.enable' );
+	const evaluate = async ( expr ) => { const r = await send( 'Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true } ); if ( r.result?.exceptionDetails ) throw new Error( JSON.stringify( r.result.exceptionDetails ).slice( 0, 400 ) ); return r.result?.result?.value; };
+	const shot = async ( file ) => { const r = await send( 'Page.captureScreenshot', { format: 'png' } ); writeFileSync( file, Buffer.from( r.result.data, 'base64' ) ); };
+	return { send, evaluate, shot, log, close: () => ws.close() };
+
+}
+
+const tabs = {};
+const open = async ( name, url ) => { const t = await json( `/json/new?${ encodeURIComponent( url ) }`, 'PUT' ); tabs[ name ] = { id: t.id, ...( await cdp( t.webSocketDebuggerUrl ) ) }; return tabs[ name ]; };
+const front = async ( name ) => { await fetch( `http://127.0.0.1:${ PORT }/json/activate/${ tabs[ name ].id }` ); await sleep( 300 ); };
+const waitFor = async ( tab, expr, ms = 120000 ) => { const t0 = Date.now(); while ( Date.now() - t0 < ms ) { const v = await tab.evaluate( expr ).catch( () => null ); if ( v ) return v; await sleep( 500 ); } throw new Error( 'timed out: ' + expr ); };
+const state = ( name ) => tabs[ name ].evaluate( `(() => { const g = window.__game, s = g?.session; return g && { vis: document.visibilityState, runs: s ? ( s.authority === s.me ? 'me' : s.member( s.authority )?.name ?? 'nobody' ) : 'solo', tick: g.sim.tick, running: g.sim.running, others: g.avatars.count, seen: [ ...g.avatars.avatars.values() ].filter( ( a ) => a.hero ).length, members: s?.members.length }; })()` );
+const fails = [];
+const check = ( ok, what ) => { console.log( ( ok ? '  ok   ' : '  FAIL ' ) + what ); if ( ! ok ) fails.push( what ); };
+
+try {
+
+	for ( let i = 0; i < 40; i ++ ) { try { await json( '/json/version' ); break; } catch { await sleep( 250 ); } }
+	const A = await open( 'A', `${ BASE }/?${ T }host=1&auto=1&seed=7&name=Ann&overlay=0` );
+	const code = await waitFor( A, 'window.__game?.session?.code' );
+	await waitFor( A, 'window.__game?.sim.running' );
+	check( true, `host loaded the world and runs it (code ${ code })` );
+	const B = await open( 'B', `${ BASE }/?${ T }join=${ code }&name=Ben&overlay=0` );
+	await waitFor( B, 'window.__game?.session?.status.get( window.__game.session.me )?.ready' );
+	await sleep( 3000 );
+	let a = await state( 'A' ), b = await state( 'B' );
+	console.log( 'A', JSON.stringify( a ), '\nB', JSON.stringify( b ) );
+	check( b.runs === 'me' && b.running, 'Ben (in front) runs the world while Ann is tabbed out' );
+	check( b.seen === 1, 'Ben sees Ann' );
+	check( await B.evaluate( `window.__game.session.seed` ) === 7, 'Ben has the host\'s seed' );
+	await B.shot( join( OUT, 'coop-ben.png' ) );
+	await front( 'A' );
+	await sleep( 3000 );
+	a = await state( 'A' ); b = await state( 'B' );
+	console.log( 'A', JSON.stringify( a ), '\nB', JSON.stringify( b ) );
+	check( a.runs === 'me' && a.running && b.runs === 'Ann' && ! b.running, 'Ann back in front: she runs it again' );
+	check( a.seen === 1, 'Ann sees Ben' );
+	// Ann turns toward Ben (he spawned 1.4 m to her right) so he's in her screenshot
+	await A.evaluate( `(() => { const g = window.__game; g.player.yaw = - Math.PI / 2 + 0.25; g.player.x -= 2.5; })()` );
+	await sleep( 1500 );
+	await A.shot( join( OUT, 'coop-ann.png' ) );
+	// Ben (tabbed out) punches the big crate (id 7) from where he stands: the host does it
+	const p0 = await A.evaluate( `[ ...window.__game.sim.bodies.get( 9 ).s ].slice( 0, 3 )` );
+	await B.evaluate( `window.__game.coop.act( { type: 'push', id: 9, impulse: [ 0, 15, -30 ] } )` );
+	await sleep( 2500 );
+	const p1 = await A.evaluate( `[ ...window.__game.sim.bodies.get( 9 ).s ].slice( 0, 3 )` );
+	const pb = await B.evaluate( `[ ...window.__game.sim.bodies.get( 9 ).s ].slice( 0, 3 )` );
+	check( p1[ 2 ] < p0[ 2 ] - 1 && Math.abs( pb[ 2 ] - p1[ 2 ] ) < 0.3, `Ben's punch rolled ball 9 at Ann's (z ${ p0[ 2 ].toFixed( 2 ) } → ${ p1[ 2 ].toFixed( 2 ) }), Ben's copy agrees (${ pb[ 2 ].toFixed( 2 ) })` );
+	check( await B.evaluate( `( window.__game.coop.act( { type: 'time', hour: 3 } ), window.__game.sim.clock.hour > 4 )` ), 'a guest can\'t change the time' );
+	// Ben edits his look (in front, Ann watching from behind): a slider drag goes out live, at most ~8 a second; a
+	// colour picked just before "done" goes out at done; Ann's view of him changes
+	await front( 'B' );
+	await sleep( 1500 );
+	const benId = await B.evaluate( `window.__game.session.me` );
+	await B.evaluate( `(() => { const g = window.__game; g.sent = 0; const s = g.session, f = s.setLook.bind( s ); s.setLook = ( l ) => { g.sent ++; f( l ); }; window.dispatchEvent( new KeyboardEvent( 'keydown', { code: 'KeyB', key: 'b' } ) ); })()` );
+	check( await B.evaluate( `!! window.__game.creator?.open` ), 'the creator opened on Ben\'s screen' );
+	await B.evaluate( `(async () => { const r = document.querySelector( '#creator input[type=range]' ); for ( let i = 1; i <= 16; i ++ ) { r.value = String( i * 0.05 ); r.dispatchEvent( new Event( 'input' ) ); await new Promise( ( k ) => setTimeout( k, 16 ) ); } })()` );
+	await sleep( 400 );
+	const live = await A.evaluate( `window.__game.coop.players.get( '${ benId }' )?.look?.height` );
+	const sent = await B.evaluate( `window.__game.sent` );
+	check( Math.abs( live - 0.8 ) < 1e-6 && sent >= 2 && sent <= 5, `the slider reached Ann while Ben dragged it (height ${ live }; ${ sent } messages for 16 steps)` );
+	await B.evaluate( `(() => { const c = document.querySelector( '#creator input[type=color]' ); c.value = '#d02040'; c.dispatchEvent( new Event( 'input' ) ); document.querySelector( '#creator .done' ).click(); })()` );
+	await sleep( 250 );
+	const colours = await A.evaluate( `window.__game.coop.players.get( '${ benId }' )?.look?.colours` );
+	const first = await B.evaluate( `document.querySelector( '#creator' ) && window.__game.session.look.colours` );
+	const group = Object.keys( first ).find( ( k ) => first[ k ] === '#d02040' );
+	check( group && colours?.[ group ] === '#d02040' && ! await B.evaluate( `window.__game.creator.open` ), `the colour picked before "done" reached Ann at once (${ group })` );
+	await front( 'A' );
+	await sleep( 1500 );
+	const seenLook = await A.evaluate( `window.__game.avatars.avatars.get( '${ benId }' )?.look` );
+	check( seenLook?.height === 0.8 && seenLook.colours[ group ] === '#d02040', 'Ann\'s avatar of Ben wears the new look' );
+	await A.evaluate( `(() => { const g = window.__game; g.player.yaw = - Math.PI / 2 + 0.25; })()` );
+	await sleep( 800 );
+	await A.shot( join( OUT, 'coop-look.png' ) );
+	for ( const [ n, t ] of Object.entries( tabs ) ) if ( t.log.length ) console.log( `${ n } errors:\n  ` + t.log.slice( - 8 ).join( '\n  ' ) );
+	check( Object.values( tabs ).every( ( t ) => t.log.length === 0 ), 'no errors in either tab' );
+
+} catch ( e ) {
+
+	console.error( e );
+	fails.push( String( e ) );
+
+} finally {
+
+	for ( const t of Object.values( tabs ) ) t.close();
+	chrome.kill();
+	await sleep( 800 );
+	rmSync( profile, { recursive: true, force: true } );
+	console.log( fails.length ? `${ fails.length } FAILED` : 'all passed' );
+	process.exit( fails.length ? 1 : 0 );
+
+}

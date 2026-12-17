@@ -1,0 +1,117 @@
+// The other players: their VRM bodies (the creator's bases, their look applied), animated from their poses the same
+// way as my own character (character.js update: walk / run cycles from how far they moved, jumps, swimming, punches…),
+// with a name tag over their head ("away" while their tab is hidden).
+
+import * as THREE from 'three/webgpu';
+import { loadCharacter } from '../engine/character.js';
+import { createAppearance } from '../engine/appearance.js';
+
+/**
+ * @param {Object} o
+ * @param {THREE.Scene} o.scene
+ * @param {THREE.WebGPURenderer} o.renderer
+ * @param {THREE.DirectionalLight} o.sun
+ * @param {Function} o.baseModel — ( base name ) → [ url, options ] (main: the creator's bases)
+ * @param {boolean} [o.toon]
+ */
+export function createAvatars( { scene, renderer, sun, baseModel, toon = true } ) {
+
+	const avatars = new Map(); // id → { hero, base, look, loading, tag, proxy }
+	const tags = document.createElement( 'div' );
+	tags.id = 'tags';
+	document.body.appendChild( tags );
+	const v = new THREE.Vector3();
+
+	async function load( id, look ) {
+
+		const a = avatars.get( id );
+		a.loading = true;
+		const base = look?.base ?? 'girl';
+		const [ url, opts ] = baseModel( base );
+		const hero = await loadCharacter( url, renderer, { light: sun, toon, ...opts } ).catch( ( e ) => { console.warn( 'avatar:', e ); return null; } );
+		a.loading = false;
+		if ( ! avatars.has( id ) ) { hero?.dispose(); return; } // (left meanwhile)
+		a.hero?.dispose();
+		a.hero = hero;
+		a.base = base;
+		if ( ! hero ) return;
+		a.appearance = createAppearance( hero );
+		if ( look ) a.appearance.apply( look );
+		hero.setFirstPerson( false );
+		scene.add( hero.object );
+
+	}
+
+	function sync( players ) {
+
+		for ( const [ id, p ] of players ) {
+
+			let a = avatars.get( id );
+			if ( ! a ) {
+
+				const tag = document.createElement( 'div' );
+				tag.className = 'tag';
+				tags.appendChild( tag );
+				a = { hero: null, base: null, look: null, loading: false, tag, proxy: { x: 0, y: 0, z: 0, act: {}, keys: new Set() } };
+				avatars.set( id, a );
+
+			}
+
+			// a new body, or a new look on the same one
+			const base = p.look?.base ?? 'girl';
+			if ( ! a.loading && a.base !== base ) { a.look = p.look; load( id, p.look ); }
+			else if ( a.hero && p.look && p.look !== a.look ) { a.look = p.look; a.appearance?.apply( p.look ); }
+
+		}
+
+		for ( const [ id, a ] of avatars ) if ( ! players.has( id ) ) { a.hero?.dispose(); a.tag.remove(); avatars.delete( id ); }
+
+	}
+
+	/** each frame: their poses (coop.players: interpolated), the tags placed over their heads */
+	function update( dt, players, camera, width, height ) {
+
+		sync( players );
+		for ( const [ id, a ] of avatars ) {
+
+			const p = players.get( id );
+			if ( ! a.hero || ! p?.pose ) { a.tag.hidden = true; continue; }
+			const P = p.pose, X = a.proxy;
+			X.x = P.x; X.y = P.y; X.z = P.z;
+			X.fly = !! P.fly; X.swim = !! P.swim; X.onGround = P.g !== 0; X.crouchK = P.ck ?? 0;
+			X.act = P.act ?? {};
+			a.hero.update( dt, X, { face: P.yaw, aim: !! P.aim } );
+
+			v.set( P.x, P.y + a.hero.eyeHeight + 0.35, P.z ).project( camera );
+			const show = v.z < 1 && Math.abs( v.x ) < 1.1 && Math.abs( v.y ) < 1.1;
+			a.tag.hidden = ! show;
+			if ( show ) {
+
+				a.tag.style.transform = `translate(-50%, -100%) translate(${ ( v.x * 0.5 + 0.5 ) * width }px, ${ ( 0.5 - v.y * 0.5 ) * height }px)`;
+				const text = p.name + ( p.away ? ' · away' : '' );
+				if ( a.tag.textContent !== text ) a.tag.textContent = text;
+				a.tag.classList.toggle( 'away', p.away );
+
+			}
+
+		}
+
+	}
+
+	return { update, get count() { return avatars.size; }, avatars };
+
+}
+
+// my pose for the others: where I am, the way my body faces, and the moves in progress (enough for their copy of
+// character.js to animate me as I am)
+export function poseOf( player, hero, aim ) {
+
+	const a = player.act;
+	return {
+		x: + player.x.toFixed( 3 ), y: + player.y.toFixed( 3 ), z: + player.z.toFixed( 3 ),
+		yaw: + ( hero ? hero.yaw : player.yaw + Math.PI ).toFixed( 3 ),
+		g: player.onGround ? 1 : 0, fly: player.fly ? 1 : 0, swim: player.swim ? 1 : 0, ck: + player.crouchK.toFixed( 2 ), aim: aim ? 1 : 0,
+		act: { crouch: a.crouch, roll: + a.roll.toFixed( 3 ), rollT: a.rollT, punch: + a.punch.toFixed( 3 ), punchT: a.punchT, side: a.side, block: a.block }
+	};
+
+}

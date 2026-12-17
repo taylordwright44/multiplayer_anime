@@ -1,0 +1,80 @@
+# cel-coop
+
+The cel-shaded open world from [cel-forest](../cel-forest) turned into a game for up to 4 players, in the browser:
+peer-to-peer, with no game server, so it can be hosted as a static site (GitHub Pages).
+
+- **Start menu:** play solo, host a game (a new world, or one from a seed), or join one with a code.
+- **The host owns the session:** they let people in (or not), kick, and end it. When the host leaves, the session
+  ends, as in Baldur's Gate 3. A solo world can be opened to friends from the party panel (Tab).
+- **The world follows whoever is playing.** A browser throttles a hidden tab, so the shared simulation (physics,
+  the world clock, later NPCs) runs on one player's machine at a time: the host's when they're in front, otherwise
+  another player's who is. It hands over instantly with the full state. If everyone tabs out, the world pauses
+  until the first player comes back. See [docs/multiplayer.md](docs/multiplayer.md).
+- **One seed, one world:** every player generates the same 8 km world from the session's seed. Only what changes
+  travels over the network: player poses and the shared simulation's snapshots.
+- **Physics (optional):** Rapier, with crates and balls by the spawn that anyone can punch or push. The terrain is
+  streamed in as heightfield tiles, with trees and rocks as colliders.
+- **Characters:** the creator's VRoid girl and boy bases. Your look (B) is shown to the other players.
+
+## Run
+
+Needs a browser with WebGPU (recent Chrome or Edge).
+
+```sh
+npm install
+npm run dev        # http://localhost:5180/
+npm test           # session, handoff and physics tests (Node)
+npm run build      # the static site, in dist/
+```
+
+URL shortcuts: `?solo=1&seed=7`, `?host=1&seed=7&auto=1` (host now, let everyone in), `?join=CODE&name=Ben`.
+`t=loop` swaps Netlib for a same-browser transport (tabs of one browser; no internet). `netlog` logs changes of
+authority to the console.
+
+`netlab.html` is a 2D network lab with the same session and physics, drawn from above. It's for trying handovers
+with several tabs without loading the 3D world.
+
+## Testing multiplayer
+
+- `npm test`: the session over a simulated network, covering admission, kick, handover, failover, simultaneous
+  claims, and a randomized stress test of tab switches and dropped connections. It runs with both an instant
+  network and one with latency, reordering and loss, and checks that nobody's world ever goes back in time and
+  that it always settles on the host. Use `CHAOS_SEED=` and `CHAOS_ROUNDS=` for longer runs, and `CHAOS_DEBUG=l12`
+  to trace round 12 of the lossy run.
+- `node tools/lab-tabs.mjs [--netlib]`: three tabs of the network lab in one Chrome window, switched to the front in
+  turn (real visibility changes and real background throttling).
+- `node tools/game-tabs.mjs [--netlib]`: the real game with two players (host and guest tabs).
+
+Both tools need the dev server running.
+
+## Deploy
+
+`.github/workflows/deploy.yml` tests, builds and publishes on every push to `main`. Before the first push, set the
+repository's Settings → Pages → Source to "GitHub Actions". The build uses relative paths, so it works from any
+folder.
+
+## Layout
+
+```
+src/main.js            start menu → game
+src/game/game.js       the game (cel-forest's renderer, controls and lighting, plus the shared world)
+src/game/avatars.js    the other players' characters and name tags
+src/game/bodies.js     the shared crates and balls, drawn
+src/net/transport.js   Netlib (and a same-browser loopback for tests)
+src/net/session.js     roster, admission, presence, authority terms and handovers
+src/net/election.js    who should run the world (a pure function)
+src/net/coop.js        session ↔ simulation glue, poses, snapshot cadence
+src/sim/sim.js         the shared simulation: clock, bodies, snapshots, interpolation
+src/sim/physics.js     Rapier: bodies, streamed heightfield ground, player capsules, buoyancy
+src/ui/session-ui.js   party panel, join requests, toasts, "session over"
+src/engine/            cel-forest's world and character modules (world, terrain, trees, character, creator…)
+public/                models and textures (served as they are)
+```
+
+## Assets and licences
+
+See [public/models/README.md](public/models/README.md) and [public/textures/README.md](public/textures/README.md).
+Models from the "SG Environment Asset Pack" came with no licence: check its terms before making this repository
+public. The bases (`girl.vrm`, `boy.vrm`) are exported from VRoid Studio's default models: check
+VRoid's terms for them before publishing. `player.vrm` (the girl's hair donor) is pixiv's VRM sample, under the VRM
+Public License 1.0.
