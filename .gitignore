@@ -1,3 +1,6 @@
 node_modules/
 dist/
 .DS_Store
+
+# animation clips made from Mixamo downloads (tools/anims/build.sh): not redistributed in this repository
+public/anims/

@@ -1,7 +1,11 @@
 // The player's character: a VRM avatar (models/player.vrm, MToon toon materials through three-vrm's WebGPU
-// MToonNodeMaterial), animated procedurally on its normalized humanoid bones — no animation files: idle (breathing,
-// a slight sway), a walk and a run cycle driven by the distance travelled (the feet don't slide), a jump / fall pose,
-// a flying pose, swimming (a crawl, treading water still), a crouch, a dodge roll, punches and a block; hair and skirt by the model's spring bones; she blinks now and then.
+// MToonNodeMaterial), animated on its normalized humanoid bones by animation clips (moves.js; public/anims/<set>.json,
+// made from Mixamo downloads by tools/anims/build.sh): idle; walk, run and sprint by speed, stepping aside or back
+// while fighting (strafes, a backward run), the feet kept on the ground; jumps (standing and running) stretched over
+// the time in the air, a fall loop, a hard landing after a long fall; a crouch and a crouched walk; a dodge roll;
+// punches and a guard to block (one jab, mirrored for the other fist); swimming and treading water; flying. Without a
+// clip set (or a clip) the old procedural moves stand in. Hair and skirt by the model's spring bones; she blinks now
+// and then.
 //
 // Normalized VRM 1.0 bones rest at identity, axes aligned with the model, which faces +Z (+X is her left). Signs below:
 // a thigh or upper arm swings forward with a negative x rotation; a knee bends with a positive one; the spine leans
@@ -19,6 +23,7 @@ import { HERO_LAYER, HERO_SHADOW_LAYER } from './herolight.js';
 import { uniform, positionWorld, mrt, vec4, normalView } from 'three/tsl';
 import { VRMLoaderPlugin, MToonMaterialLoaderPlugin, VRMUtils, VRMSpringBoneJoint } from '@pixiv/three-vrm';
 import { MToonNodeMaterial } from '@pixiv/three-vrm/nodes';
+import { loadMoves, newPose, sample, blend, blendSplit, mirrored, upperBody } from './moves.js';
 
 // Physics: the model's spring bones (VRMC_springBone: chains of bones in the hair and clothes, each tip a verlet
 // particle pulled back to its rest direction (stiffness), slowed by drag, pulled down by gravity, pushed out of
@@ -33,6 +38,11 @@ export const PHYSICS = {
 	clothes: { gravityPower: 0.2 },
 	chest: { stiffness: 3.2, dragForce: 0.45, gravityPower: 0.04 }
 };
+
+// the game's gravity (game.js: vy −= 16 a second): how long a jump stays up, for the jump clip's timing
+const GRAVITY = 16;
+// in the air longer than this (s): she lands hard (the hard landing clip, where the set has one)
+export const HARD_FALL = 1.0;
 
 const damp = ( a, b, rate, dt ) => a + ( b - a ) * ( 1 - Math.exp( - rate * dt ) );
 const angleDamp = ( a, b, rate, dt ) => { const d = Math.atan2( Math.sin( b - a ), Math.cos( b - a ) ); return a + d * ( 1 - Math.exp( - rate * dt ) ); };
@@ -159,9 +169,9 @@ async function graftHair( vrm, donorUrl, renderer ) {
 
 }
 
-export async function loadCharacter( url, renderer, { light = null, lightsNode = null, toon = true, hair = null, chest = true } = {} ) {
+export async function loadCharacter( url, renderer, { light = null, lightsNode = null, toon = true, hair = null, chest = true, moves = null } = {} ) {
 
-	const vrm = await loadVRM( url, renderer );
+	const [ vrm, set ] = await Promise.all( [ loadVRM( url, renderer ), moves ? loadMoves( moves ).catch( ( e ) => { console.warn( e ); return null; } ) : null ] );
 	if ( hair ) await graftHair( vrm, hair, renderer );
 	// no shadow of herself on herself: the shadow map's texels (~3.4 cm) are coarse next to her arms, hair and body, so
 	// they'd shade her in blotches. Her materials look the shadow up half a metre toward the light (`light`, the sun
@@ -267,7 +277,18 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 
 	// the pose state, eased between frames
 	const s = { phase: 0, gait: 0, run: 0, air: 0, fly: 0, yaw: 0, breath: 0, blinkT: 2, blink: 0, lastX: null, lastZ: null,
-		swim: 0, stroke: 0, swimMove: 0, crouch: 0, fight: 0, block: 0 };
+		swim: 0, stroke: 0, swimMove: 0, crouch: 0, fight: 0, block: 0,
+		spd: 0, u: 0, idleT: 0, airT: null, airDur: 1, fallT: 0, fallW: 0, landT: null, landClip: null, airTotal: 0, swimT: 0, wasGround: true, vy: 0,
+		jumpClip: null, uc: 0, flyT: 0, lx: 0, lz: 1 };
+
+	// the clips (moves.js; `moves`: a clip set's URL): idle, walk, run (and sprint) by speed, the feet on the ground;
+	// a jump and a fall in the air, the jump's landing after. Without them (or flying) the procedural moves below
+	const clipBones = set ? set.bones.map( ( n ) => bone( n ) ?? null ) : null;
+	const pose = set && newPose( set ), tmp = set && newPose( set ), part = set && newPose( set ), proc = set && newPose( set ), side = set && newPose( set );
+	const C = set?.clips ?? {};
+	const gaits = [ C.walk, C.run, C.sprint ].filter( Boolean ); // (by speed: their clips' own speeds rise in that order)
+	const restHips = B.hips.position.clone();
+	const upper = set && upperBody( set );
 	const v0 = vrm.meta?.metaVersion === '0', flip = v0 ? - 1 : 1, yaw0 = v0 ? Math.PI : 0;
 	const R = ( b, x = 0, y = 0, z = 0 ) => { if ( b ) b.rotation.set( x * flip, y, z * flip ); };
 	// toward a pose by w (0: as posed so far, 1: the pose): the moves are layered over the walk, run and the rest
@@ -282,6 +303,201 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 	let height = 1; // (the whole model's scale: appearance.js)
 	const pivot = new THREE.Vector3();
 
+	// the clips' pose for this frame, onto the bones (over the procedural one while flying, by s.fly)
+	const poseFromClips = ( dt, p, ground, swim, speed, dist ) => {
+
+		const H = hipsY * height; // (her hips' height in the world: strides scale with it)
+		s.spd = damp( s.spd, ground ? speed : 0, 8, dt );
+
+		// on the ground: walk / run / sprint by speed. Each gait's own speed: its stride over its loop; between two,
+		// blended by where the speed falls. One phase u for all (lined up on the left foot's step), moved on by the
+		// distance travelled over the blended stride: the feet stay put — unless that'd step over 1.6 × a gait's own
+		// pace, then the stride stretches (faster than the clips were made for: the feet slide a little)
+		// …and which way, relative to where she faces (facing her aim while fighting, she can step aside or back): the
+		// sideways part by the strafe clips, backwards by the backward run, mixed by direction (sin² sideways)
+		let loco = null;
+		if ( gaits.length ) {
+
+			const v = gaits.map( ( c ) => c.stride * H / c.duration );
+			let i = 0;
+			while ( i < gaits.length - 1 && s.spd > v[ i + 1 ] ) i ++;
+			const j = Math.min( i + 1, gaits.length - 1 );
+			const w = i === j ? 0 : THREE.MathUtils.clamp( ( s.spd - v[ i ] ) / ( v[ j ] - v[ i ] ), 0, 1 );
+			const A = gaits[ i ], Bc = gaits[ j ];
+			const back = s.lz < 0 && C.back, lat = s.lx > 0 ? C.strafeL : C.strafeR;
+			const wl = lat ? s.lx * s.lx / ( s.lx * s.lx + s.lz * s.lz ) : 0;
+			let stride = back ? C.back.stride * H : ( A.stride * ( 1 - w ) + Bc.stride * w ) * H;
+			let pace = back ? 1 / C.back.duration : ( 1 - w ) / A.duration + w / Bc.duration; // (loops a second)
+			if ( wl > 1e-3 ) { stride += ( lat.stride * H - stride ) * wl; pace += ( 1 / lat.duration - pace ) * wl; }
+			s.u = ( s.u + dist / Math.max( stride, s.spd / ( 1.6 * pace ) ) ) % 1;
+			const at = ( c ) => ( ( s.u + c.phase ) % 1 ) * c.duration;
+			if ( back ) loco = sample( pose, C.back, at( C.back ) );
+			else {
+
+				loco = sample( pose, A, at( A ) );
+				if ( w > 1e-3 ) blend( loco, sample( part, Bc, at( Bc ) ), w );
+
+			}
+			if ( wl > 1e-3 ) blend( loco, sample( side, lat, at( lat ) ), wl );
+
+		}
+		const g = ground ? THREE.MathUtils.smoothstep( s.spd, 0.1, 0.9 ) : 0;
+		s.idleT += dt;
+		const idle = C.idle ? sample( tmp, C.idle, s.idleT ) : null;
+		let out;
+		if ( idle && loco ) out = blend( idle, loco, g );
+		else out = idle ?? loco ?? newPose( set );
+
+		// a landing, from where its feet come down: the jump's own end, or after a long fall (HARD_FALL) the hard
+		// landing (standing still: moving on, the gait takes over)
+		if ( ground && ! s.wasGround && s.air > 0.3 ) {
+
+			s.landClip = s.airTotal > HARD_FALL && C.hardLand ? C.hardLand : s.jumpClip ?? C.jump ?? null;
+			s.landT = s.landClip ? s.landClip.land : null;
+
+		}
+		if ( s.landT !== null ) {
+
+			s.landT += dt;
+			const L = s.landClip, w = ( 1 - g ) * ( 1 - THREE.MathUtils.smoothstep( s.landT, L.duration - 0.3, L.duration ) );
+			if ( s.landT >= L.duration || ! ground ) s.landT = null;
+			else blend( out, sample( part, L, s.landT, false ), w );
+
+		}
+		if ( out !== tmp ) { tmp.q.set( out.q ); tmp.h.set( out.h ); }
+
+		// crouching: the crouching idle, the crouched walk moving (its own phase, by distance like the gaits)
+		if ( s.crouch > 1e-3 && C.crouchIdle ) {
+
+			const cp = sample( part, C.crouchIdle, s.idleT ), W = C.crouchWalk;
+			if ( W ) {
+
+				s.uc = ( s.uc + dist / Math.max( W.stride * H, s.spd * W.duration / 1.6 ) ) % 1;
+				const gc = THREE.MathUtils.smoothstep( s.spd, 0.1, 0.6 );
+				if ( gc > 1e-3 ) blend( cp, sample( pose, W, s.uc * W.duration ), gc );
+
+			}
+			blend( tmp, cp, s.crouch );
+
+		}
+
+		// in the air: the jump clip's own flight (from where its feet leave the ground to just before they come down),
+		// stretched over the jump's time up (from the take-off speed: up and down again to the same height); a fall
+		// longer than that (off a ledge after the jump; walking off one: at once) goes to the fall loop
+		const inAir = ! ground && ! swim && ! p.fly;
+		if ( inAir ) {
+
+			if ( s.wasGround ) {
+
+				s.jumpClip = s.spd > 4 && C.runJump ? C.runJump : C.jump ?? null; // (running: the running jump)
+				s.airT = s.jumpClip && s.vy > 1 ? 0 : null;
+				s.airDur = Math.max( 0.2, 2 * s.vy / GRAVITY );
+				s.fallW = s.airT === null ? 1 : 0; s.fallT = 0; s.airTotal = 0;
+
+			}
+			s.fallT += dt; s.airTotal += dt;
+			let airPose = null;
+			if ( s.airT !== null ) {
+
+				s.airT += dt;
+				const J = s.jumpClip, k = Math.min( s.airT / s.airDur, 1 );
+				airPose = sample( part, J, J.takeoff + ( J.land - 1 / J.fps - J.takeoff ) * k, false );
+				if ( s.airT > s.airDur + 0.1 ) s.fallW = damp( s.fallW, 1, 6, dt );
+
+			}
+			const fall = C.fall ?? null;
+			if ( fall ) {
+
+				if ( airPose ) { if ( s.fallW > 1e-3 ) blend( airPose, sample( pose, fall, s.fallT ), s.fallW ); } else airPose = sample( part, fall, s.fallT );
+
+			}
+			if ( airPose ) blend( tmp, airPose, s.air );
+
+		} else if ( s.air > 1e-3 && ( C.fall || C.jump ) ) {
+
+			// just landed: the air pose easing out as it was at touch-down (the jump's last flight frame and/or the fall)
+			const J = s.jumpClip ?? C.jump, fw = s.airT === null || ! J ? 1 : C.fall ? s.fallW : 0;
+			const airPose = J && fw < 1 ? sample( part, J, J.land - 1 / J.fps, false ) : sample( part, C.fall, s.fallT );
+			if ( J && C.fall && fw > 1e-3 && fw < 1 ) blend( airPose, sample( pose, C.fall, s.fallT ), fw );
+			blend( tmp, airPose, s.air );
+
+		}
+		s.wasGround = ground;
+
+		// swimming: treading water still, the crawl moving (a bit quicker swimming fast: the clip is slow), the hips held
+		// where her back (crawling) or her shoulders (treading) are at the surface (swimming, her feet are SWIM_DEPTH
+		// under it: game.js)
+		if ( s.swim > 1e-3 && ( C.swim || C.tread ) ) {
+
+			const m = C.swim && C.tread ? s.swimMove : C.swim ? 1 : 0;
+			s.swimT += dt * ( 1 + 0.8 * m );
+			const sp = C.tread ? sample( part, C.tread, s.idleT ) : sample( part, C.swim, s.swimT );
+			if ( C.swim && C.tread && m > 1e-3 ) blend( sp, sample( pose, C.swim, s.swimT ), m );
+			sp.h[ 1 ] = ( 1.05 + 0.15 * m ) / ( hipsY * height );
+			blend( tmp, sp, s.swim );
+
+		}
+
+		// fighting: the punch clip's guard (its first frame) to block and between punches; a punch plays its fist's
+		// way out (the clip, or mirrored for the other fist) in the first third of the move, back to the guard after.
+		// The upper body always; the legs and hips too standing still (moving, the gait keeps them)
+		if ( C.punch && s.fight > 1e-3 ) {
+
+			const a = p.act ?? {}, fist = a.side < 0 ? 'left' : 'right';
+			const K = C.punch.hand === fist ? C.punch : mirrored( set, C.punch );
+			let t = 0;
+			if ( a.punch >= 0 ) {
+
+				const u = Math.min( a.punch / a.punchT, 1 );
+				t = u < 0.35 ? K.start + ( K.strike - K.start ) * ( u / 0.35 ) : K.strike + ( K.duration - K.strike ) * ( ( u - 0.35 ) / 0.65 );
+
+			}
+			const f = s.fight * ( 1 - s.swim );
+			blendSplit( tmp, sample( pose, K, t, false ), upper, f, f * ( 1 - g ) * ( ground ? 1 : 0 ) );
+
+		}
+
+		// the dodge roll: the rolling clip from where the hips go down to where they're back up, over the roll's time
+		const a = p.act ?? {};
+		if ( C.roll && a.roll > 0 ) {
+
+			const R = C.roll, t = 1 - a.roll / a.rollT;
+			const k = THREE.MathUtils.smoothstep( t, 0, 0.12 ) * ( 1 - THREE.MathUtils.smoothstep( t, 0.88, 1 ) );
+			blend( tmp, sample( pose, R, R.start + ( R.end - R.start ) * t, false ), k );
+
+		}
+
+		// flying: the flying clip moving, hovering the idle
+		if ( s.fly > 1e-3 && C.fly ) {
+
+			s.flyT += dt;
+			blend( tmp, sample( pose, C.fly, s.flyT ), s.fly * THREE.MathUtils.smoothstep( speed, 1, 8 ) );
+
+		} else if ( s.fly > 1e-3 ) { // (no flying clip: toward the procedural pose, already on the bones)
+
+			for ( let b = 0; b < clipBones.length; b ++ ) {
+
+				const n = clipBones[ b ];
+				if ( n ) proc.q[ b * 4 ] = n.quaternion.x * flip, proc.q[ b * 4 + 1 ] = n.quaternion.y, proc.q[ b * 4 + 2 ] = n.quaternion.z * flip, proc.q[ b * 4 + 3 ] = n.quaternion.w;
+				else proc.q.set( tmp.q.subarray( b * 4, b * 4 + 4 ), b * 4 );
+
+			}
+			proc.h[ 0 ] = 0; proc.h[ 1 ] = B.hips.position.y / hipsY; proc.h[ 2 ] = 0;
+			blend( tmp, proc, s.fly );
+
+		}
+
+		// onto the bones (a VRM 0.x: x and z flipped)
+		for ( let b = 0; b < clipBones.length; b ++ ) {
+
+			const n = clipBones[ b ];
+			if ( n ) n.quaternion.set( tmp.q[ b * 4 ] * flip, tmp.q[ b * 4 + 1 ], tmp.q[ b * 4 + 2 ] * flip, tmp.q[ b * 4 + 3 ] );
+
+		}
+		B.hips.position.set( restHips.x + tmp.h[ 0 ] * hipsY * flip, tmp.h[ 1 ] * hipsY, restHips.z + tmp.h[ 2 ] * hipsY * flip );
+
+	};
+
 	/**
 	 * Poses and places her. `p`: the player ({ x, y, z, vy, onGround, fly, swim, act }); act (main.js): { crouch,
 	 * roll (s left), rollT, punch (s since it began, or < 0), punchT, side (±1: which fist), block }. `face`: the yaw
@@ -292,6 +508,7 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 
 		dt = Math.max( dt, 1e-4 );
 		const first = s.lastX === null || Math.hypot( p.x - s.lastX, p.z - s.lastZ ) > 5 || Math.abs( p.y - ( s.lastY ?? p.y ) ) > 5;
+		s.vy = p.vy ?? ( p.y - ( s.lastY ?? p.y ) ) / dt; // (another player's: from their height, frame to frame)
 		s.lastY = p.y;
 		const dx = s.lastX === null ? 0 : p.x - s.lastX, dz = s.lastZ === null ? 0 : p.z - s.lastZ;
 		s.lastX = p.x; s.lastZ = p.z;
@@ -308,6 +525,9 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 
 		const swim = !! p.swim && ! p.fly;
 		const ground = p.onGround && ! p.fly && ! swim;
+		// the way she moves, in her own frame (x: to her left, z: ahead), eased
+		if ( dist > 1e-4 && speed > 0.3 ) { const r = Math.atan2( dx, dz ) - s.yaw; s.lx = damp( s.lx, Math.sin( r ), 10, dt ); s.lz = damp( s.lz, Math.cos( r ), 10, dt ); }
+		else { s.lx = damp( s.lx, 0, 10, dt ); s.lz = damp( s.lz, 1, 10, dt ); }
 		s.gait = damp( s.gait, ground ? THREE.MathUtils.smoothstep( speed, 0.2, 2.5 ) : 0, 10, dt );
 		s.run = damp( s.run, THREE.MathUtils.smoothstep( speed, 5, 9 ), 6, dt );
 		s.air = damp( s.air, ! ground && ! p.fly && ! swim ? 1 : 0, 12, dt );
@@ -327,43 +547,49 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 		const sw = Math.sin( ph ), cw = Math.cos( ph );
 		const breathe = Math.sin( s.breath ) * ( 1 - g );
 
-		// legs: thighs swing (more running); the knee bends as the leg comes forward, the foot keeps flat
-		const thigh = ( 0.45 + run * 0.35 ) * g;
-		const legL = - sw * thigh, legR = sw * thigh;
-		const kneeL = g * ( 0.15 + run * 0.5 + Math.max( 0, cw ) * ( 0.55 + run * 0.7 ) ), kneeR = g * ( 0.15 + run * 0.5 + Math.max( 0, - cw ) * ( 0.55 + run * 0.7 ) );
-		// in the air: one knee up, the other back; flying: legs together, trailing
-		const aL = - 0.7 * air - 0.15 * fly, aR = 0.25 * air - 0.1 * fly;
-		R( B.leftUpperLeg, legL * ( 1 - air ) + aL, 0, 0 );
-		R( B.rightUpperLeg, legR * ( 1 - air ) + aR, 0, 0 );
-		R( B.leftLowerLeg, kneeL * ( 1 - air ) + 1.1 * air + 0.2 * fly, 0, 0 );
-		R( B.rightLowerLeg, kneeR * ( 1 - air ) + 0.5 * air + 0.25 * fly, 0, 0 );
-		R( B.leftFoot, - 0.25 * g * Math.max( 0, - cw ) - 0.2 * air + 0.4 * fly, 0, 0 );
-		R( B.rightFoot, - 0.25 * g * Math.max( 0, cw ) - 0.2 * air + 0.4 * fly, 0, 0 );
+		// the procedural base (no clips; flying)
+		if ( ! set || ( fly > 1e-3 && ! C.fly ) ) {
 
-		// arms: down from the T-pose; swing opposite the legs; elbows bent more running; up in the air; out flying
-		const down = 1.2 - 0.35 * air - 0.9 * fly;
-		const arm = ( 0.35 + run * 0.45 ) * g;
-		R( B.leftUpperArm, sw * arm - 0.1 * fly, 0, - down + breathe * 0.02 );
-		R( B.rightUpperArm, - sw * arm - 0.1 * fly, 0, down - breathe * 0.02 );
-		const elbow = 0.25 + g * ( 0.25 + run * 0.9 ) + air * 0.6;
-		R( B.leftLowerArm, 0, - elbow, 0 );
-		R( B.rightLowerArm, 0, elbow, 0 );
-		R( B.leftHand, 0, 0, - 0.1 ); R( B.rightHand, 0, 0, 0.1 );
+			// legs: thighs swing (more running); the knee bends as the leg comes forward, the foot keeps flat
+			const thigh = ( 0.45 + run * 0.35 ) * g;
+			const legL = - sw * thigh, legR = sw * thigh;
+			const kneeL = g * ( 0.15 + run * 0.5 + Math.max( 0, cw ) * ( 0.55 + run * 0.7 ) ), kneeR = g * ( 0.15 + run * 0.5 + Math.max( 0, - cw ) * ( 0.55 + run * 0.7 ) );
+			// in the air: one knee up, the other back; flying: legs together, trailing
+			const aL = - 0.7 * air - 0.15 * fly, aR = 0.25 * air - 0.1 * fly;
+			R( B.leftUpperLeg, legL * ( 1 - air ) + aL, 0, 0 );
+			R( B.rightUpperLeg, legR * ( 1 - air ) + aR, 0, 0 );
+			R( B.leftLowerLeg, kneeL * ( 1 - air ) + 1.1 * air + 0.2 * fly, 0, 0 );
+			R( B.rightLowerLeg, kneeR * ( 1 - air ) + 0.5 * air + 0.25 * fly, 0, 0 );
+			R( B.leftFoot, - 0.25 * g * Math.max( 0, - cw ) - 0.2 * air + 0.4 * fly, 0, 0 );
+			R( B.rightFoot, - 0.25 * g * Math.max( 0, cw ) - 0.2 * air + 0.4 * fly, 0, 0 );
 
-		// body: lean into a run, a little twist against the stride, breathing, a slight idle sway; flying: horizontal-ish
-		const lean = 0.06 * g + 0.22 * run * g + 0.1 * air + 1.1 * fly;
-		R( B.spine, lean * 0.5 + breathe * 0.015, sw * 0.12 * g, Math.sin( s.breath * 0.5 ) * 0.015 * ( 1 - g ) );
-		R( B.chest, lean * 0.3 + breathe * 0.02, sw * 0.08 * g, 0 );
-		R( B.neck, - lean * 0.35 - 0.4 * fly * 0.5, - sw * 0.1 * g, 0 );
-		R( B.head, - lean * 0.2 - 0.3 * fly * 0.5, - sw * 0.06 * g, 0 );
-		R( B.hips, lean * 0.2, - sw * 0.1 * g, 0 );
-		// the hips bob twice a cycle, lower when running
-		B.hips.position.y = hipsY - ( 0.03 + 0.07 * run ) * g + Math.abs( cw ) * ( 0.03 + 0.04 * run ) * g + breathe * 0.004 - 0.05 * air;
+			// arms: down from the T-pose; swing opposite the legs; elbows bent more running; up in the air; out flying
+			const down = 1.2 - 0.35 * air - 0.9 * fly;
+			const arm = ( 0.35 + run * 0.45 ) * g;
+			R( B.leftUpperArm, sw * arm - 0.1 * fly, 0, - down + breathe * 0.02 );
+			R( B.rightUpperArm, - sw * arm - 0.1 * fly, 0, down - breathe * 0.02 );
+			const elbow = 0.25 + g * ( 0.25 + run * 0.9 ) + air * 0.6;
+			R( B.leftLowerArm, 0, - elbow, 0 );
+			R( B.rightLowerArm, 0, elbow, 0 );
+			R( B.leftHand, 0, 0, - 0.1 ); R( B.rightHand, 0, 0, 0.1 );
+
+			// body: lean into a run, a little twist against the stride, breathing, a slight idle sway; flying: horizontal-ish
+			const lean = 0.06 * g + 0.22 * run * g + 0.1 * air + 1.1 * fly;
+			R( B.spine, lean * 0.5 + breathe * 0.015, sw * 0.12 * g, Math.sin( s.breath * 0.5 ) * 0.015 * ( 1 - g ) );
+			R( B.chest, lean * 0.3 + breathe * 0.02, sw * 0.08 * g, 0 );
+			R( B.neck, - lean * 0.35 - 0.4 * fly * 0.5, - sw * 0.1 * g, 0 );
+			R( B.head, - lean * 0.2 - 0.3 * fly * 0.5, - sw * 0.06 * g, 0 );
+			R( B.hips, lean * 0.2, - sw * 0.1 * g, 0 );
+			// the hips bob twice a cycle, lower when running
+			B.hips.position.y = hipsY - ( 0.03 + 0.07 * run ) * g + Math.abs( cw ) * ( 0.03 + 0.04 * run ) * g + breathe * 0.004 - 0.05 * air;
+
+		}
+		if ( set ) poseFromClips( dt, p, ground, swim, speed, dist );
 
 		// ---- the moves, layered over the above
 		// crouch: thighs forward, knees bent so the feet stay under her; the hips drop by what the bent legs lose
 		const c = s.crouch;
-		if ( c > 1e-3 ) {
+		if ( c > 1e-3 && ! ( set && C.crouchIdle ) ) {
 
 			const t1 = 0.85 * c, t2 = 1.6 * c;
 			for ( const [ up, lo, ft ] of [ [ B.leftUpperLeg, B.leftLowerLeg, B.leftFoot ], [ B.rightUpperLeg, B.rightLowerLeg, B.rightFoot ] ] ) {
@@ -384,7 +610,7 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 		// turn, a flutter kick — or treading water still: arms sculling, legs cycling, upright-ish
 		const sw2 = s.swim;
 		let pitch = 0, pivotH = 1.0;
-		if ( sw2 > 1e-3 ) {
+		if ( sw2 > 1e-3 && ! ( set && ( C.swim || C.tread ) ) ) {
 
 			const m = s.swimMove, k = s.stroke;
 			const crawl = ( ph ) => - 1.5 - 1.5 * Math.cos( ph ); // the arm overhead (−3) to by the hip (0) and round
@@ -407,7 +633,7 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 		// fighting: fists up (a guard) while punching or blocking; a block: both forearms up before the face; a
 		// punch: one fist straight out (fast out, a moment held, back), the body turning into it
 		const f = s.fight * ( 1 - sw2 );
-		if ( f > 1e-3 ) {
+		if ( f > 1e-3 && ! ( set && C.punch ) ) {
 
 			const bl = s.block;
 			P( B.leftUpperArm, f, - 0.75 - 0.6 * bl, 0, - 0.95 + 0.55 * bl );
@@ -436,12 +662,21 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 
 		// fists
 		const fist = Math.max( s.fight * ( 1 - sw2 ), a.roll > 0 ? 1 : 0 );
-		for ( const [ b, sg ] of fingers ) R( b, 0, 0, sg * 1.25 * fist );
-		for ( const [ b, sg ] of thumbs ) R( b, 0.7 * fist, - sg * 0.5 * fist, sg * 0.3 * fist ); // (folded over the fingers)
+		if ( set ) { // (toward the fist from the clip's hands)
+
+			for ( const [ b, sg ] of fingers ) P( b, fist, 0, 0, sg * 1.25 );
+			for ( const [ b, sg ] of thumbs ) P( b, fist, 0.7, - sg * 0.5, sg * 0.3 );
+
+		} else {
+
+			for ( const [ b, sg ] of fingers ) R( b, 0, 0, sg * 1.25 * fist );
+			for ( const [ b, sg ] of thumbs ) R( b, 0.7 * fist, - sg * 0.5 * fist, sg * 0.3 * fist ); // (folded over the fingers)
+
+		}
 
 		// the dodge roll: tucked (knees to the chest, chin down, arms round the shins), the whole body turning once
 		// forward about her middle
-		if ( a.roll > 0 ) {
+		if ( a.roll > 0 && ! ( set && C.roll ) ) {
 
 			const t = 1 - a.roll / a.rollT;
 			const k = sstep( 0, 0.18, t ) * ( 1 - sstep( 0.78, 1, t ) );

@@ -28,7 +28,7 @@ import { MeshletDrawingPipeline } from 'three/addons/pipelines/MeshletDrawingPip
 import { createDevice } from '../engine/lib/device.js';
 import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import { GodRays } from '../engine/lib/godrays.js';
-import { loadCharacter } from '../engine/character.js';
+import { loadCharacter, HARD_FALL } from '../engine/character.js';
 import { BASE } from '../engine/paths.js';
 import { isTouch, setupTouch } from '../engine/touch.js';
 import { runBenchmark } from '../engine/bench.js';
@@ -249,10 +249,10 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const baseModel = ( name ) => {
 
 		const b = BASES[ name ] ?? BASES.girl;
-		return [ here + 'models/' + b.file + '.vrm', { hair: b.hair ? here + 'models/' + b.hair + '.vrm' : null, chest: b.chest ?? true } ];
+		return [ here + 'models/' + b.file + '.vrm', { hair: b.hair ? here + 'models/' + b.hair + '.vrm' : null, chest: b.chest ?? true, moves: here + 'anims/' + ( b.moves ?? 'female' ) + '.json' } ];
 
 	};
-	const [ heroUrl, heroOpts ] = avatar ? [ here + 'models/' + avatar + '.vrm', {} ] : baseModel( loadLook().base );
+	const [ heroUrl, heroOpts ] = avatar ? [ here + 'models/' + avatar + '.vrm', { moves: here + 'anims/female.json' } ] : baseModel( loadLook().base );
 	let hero = await loadCharacter( heroUrl, renderer, { light: sun, toon, ...heroLights, ...heroOpts } ).catch( ( e ) => { console.warn( 'character:', e ); return null; } );
 	if ( hero ) scene.add( hero.object );
 	// her look (appearance.js), changed in the character creator (creator.js, B), kept in the browser
@@ -702,9 +702,10 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const player = { x: world.spawn.x, z: world.spawn.z, y: 0, vy: 0, yaw: world.spawn.yaw, pitch: 0.05, fly: false, keys: new Set(), onGround: true, swim: false, crouchK: 0,
 		// the moves (character.js poses them): crouch (C held, or the touch button), a dodge roll (Z: s left of it,
 		// its direction), punches (left click: s since it began, which fist), a block (right button held)
-		act: { crouch: false, crouchToggle: false, roll: 0, rollT: 0.62, rx: 0, rz: 0, punch: - 1, punchT: 0.36, side: 1, block: false } };
+		act: { crouch: false, crouchToggle: false, roll: 0, rollT: 0.62, rx: 0, rz: 0, punch: - 1, punchT: 0.36, side: 1, block: false, stun: 0 }, airT: 0 };
 	// swimming: in water deeper than this (m), she floats there (her feet this far down), not wading
 	const SWIM_DEPTH = 1.3;
+	const STUN = 1.0; // (s: after a hard landing)
 	// (players side by side at the spawn: by when they joined)
 	player.x += 1.4 * ( session?.member( session.me )?.order ?? 0 );
 	if ( q.has( 'pos' ) ) { const [ x, z ] = q.get( 'pos' ).split( ',' ).map( Number ); player.x = x; player.z = z; }
@@ -753,7 +754,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		const file = [ ...e.dataTransfer.files ].find( ( f ) => /\.vrm$/i.test( f.name ) );
 		if ( ! file ) return;
 		const url = URL.createObjectURL( file );
-		const ok = await setCharacter( url );
+		const ok = await setCharacter( url, { moves: here + 'anims/female.json' } );
 		URL.revokeObjectURL( url );
 		if ( ! ok ) hud.textContent = `couldn't load ${ file.name } as a VRM (see the console)`;
 
@@ -797,9 +798,13 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		const k = player.keys, st = player.stick, a = player.act;
 		a.crouch = ! player.fly && ! player.swim && ( k.has( 'KeyC' ) || a.crouchToggle );
+		// stunned (a hard landing: down on one knee, getting up): no moving, jumping, punching, blocking or rolling
+		if ( a.stun > 0 ) { a.stun = Math.max( 0, a.stun - dt ); a.block = false; a.crouchToggle = false; }
+		const stunned = a.stun > 0;
+		if ( stunned ) a.crouch = false;
 		const fighting = a.block || a.punch >= 0;
 		const run = ( k.has( 'ShiftLeft' ) || k.has( 'ShiftRight' ) || ( st?.run ?? false ) ) && ! a.crouch && ! a.block;
-		const speed = player.fly ? ( run ? 160 : 20 ) : player.swim ? ( run ? 4 : 2.4 ) : a.crouch ? 2 : 4.5 * ( run ? 2.2 : 1 ) * ( fighting ? 0.5 : 1 );
+		const speed = player.fly ? ( run ? 160 : 20 ) : player.swim ? ( run ? 4 : 2.4 ) : a.crouch ? 1.2 : ( run ? 9.9 : 2 ) * ( fighting ? 0.5 : 1 );
 		if ( a.punch >= 0 && ( a.punch += dt ) > a.punchT ) a.punch = - 1;
 		player.crouchK += ( ( a.crouch ? 1 : 0 ) - player.crouchK ) * ( 1 - Math.exp( - 12 * dt ) );
 		let fx = 0, fz = 0;
@@ -807,6 +812,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		// keys: full speed; the touch joystick (touch.js): as far as it's tilted (a small dead zone)
 		let amount = fx || fz ? 1 : 0;
 		if ( ! amount && st ) { const m = Math.hypot( st.x, st.y ); if ( m > 0.12 ) { fx = st.x; fz = st.y; amount = Math.min( 1, ( m - 0.12 ) / 0.8 ); } }
+		if ( stunned ) amount = 0;
 		const len = Math.hypot( fx, fz ) || 1, s = Math.sin( player.yaw ), c = Math.cos( player.yaw );
 		if ( a.roll > 0 ) {
 
@@ -832,14 +838,19 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		} else {
 
-			if ( player.onGround && ! player.swim && a.roll <= 0 && k.has( 'Space' ) ) { player.vy = 5.2; player.onGround = false; }
+			if ( player.onGround && ! player.swim && a.roll <= 0 && ! stunned && k.has( 'Space' ) ) { player.vy = 5.2; player.onGround = false; }
 			player.vy -= 16 * dt;
 			player.y += player.vy * dt;
+			const wasUp = ! player.onGround;
 			if ( player.y <= ground ) { player.y = ground; player.vy = 0; player.onGround = true; }
 			else if ( player.onGround && player.y - ground < 0.4 ) player.y = ground; // walking downhill
 			// deep water (the ground there is the wading depth): swimming, unless on a bridge's deck
 			player.swim = SEA - world.heightAt( player.x, player.z ) > SWIM_DEPTH && player.y <= SEA - SWIM_DEPTH + 0.01 && world.deckAt( player.x, player.z ) < player.y - 0.7;
 			if ( player.swim ) a.roll = 0;
+			// a hard landing (in the air over HARD_FALL s, onto land, not water): stunned a moment (character.js plays
+			// the hard landing clip by the same rule)
+			if ( wasUp && player.onGround && ! player.swim && player.airT > HARD_FALL ) { a.stun = STUN; a.punch = - 1; a.roll = 0; }
+			player.airT = player.onGround || player.swim ? 0 : player.airT + dt;
 
 		}
 
@@ -850,7 +861,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		punch: () => {
 
 			const a = player.act;
-			if ( player.fly || player.swim || a.roll > 0 || ( a.punch >= 0 && a.punch < a.punchT * 0.6 ) ) return;
+			if ( player.fly || player.swim || a.roll > 0 || a.stun > 0 || ( a.punch >= 0 && a.punch < a.punchT * 0.6 ) ) return;
 			a.punch = 0; a.side = - a.side;
 			// a crate or ball in front of her, within reach: knocked away (whoever runs the world does it)
 			const y = hero?.yaw ?? player.yaw + Math.PI, fx = Math.sin( y ), fz = Math.cos( y );
@@ -873,7 +884,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		roll: () => {
 
 			const a = player.act;
-			if ( player.fly || player.swim || ! player.onGround || a.roll > 0 ) return;
+			if ( player.fly || player.swim || ! player.onGround || a.roll > 0 || a.stun > 0 ) return;
 			// toward where she's steered (keys or stick, relative to the camera), else the way she faces
 			const k = player.keys, st = player.stick;
 			let fx = ( k.has( 'KeyD' ) ? 1 : 0 ) - ( k.has( 'KeyA' ) ? 1 : 0 ), fz = ( k.has( 'KeyS' ) ? 1 : 0 ) - ( k.has( 'KeyW' ) ? 1 : 0 );
@@ -885,7 +896,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			a.rx = rx / l; a.rz = rz / l; a.roll = a.rollT; a.punch = - 1;
 
 		},
-		block: ( on ) => { player.act.block = on; },
+		block: ( on ) => { player.act.block = on && ! ( player.act.stun > 0 ); },
 		crouch: () => { player.act.crouchToggle = ! player.act.crouchToggle; return player.act.crouchToggle; }
 	};
 

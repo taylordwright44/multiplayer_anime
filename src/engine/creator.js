@@ -26,10 +26,10 @@ const SWATCHES = {
 };
 const PART_NAMES = { hair: 'long hair' };
 // the bodies to start from (VRoid Studio's default girl and boy, models/README.md): file in models/, and a hair part
-// (another VRoid model whose hair she wears: character.js graftHair)
+// (another VRoid model whose hair she wears: character.js graftHair), and its animation clips (public/anims/<moves>.json)
 export const BASES = {
-	girl: { file: 'girl', hair: 'player' },
-	boy: { file: 'boy', chest: false }
+	girl: { file: 'girl', hair: 'player', moves: 'female' },
+	boy: { file: 'boy', chest: false, moves: 'male' }
 };
 
 /**
