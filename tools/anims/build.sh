@@ -2,7 +2,9 @@
 # Builds public/anims/female.json and male.json from the Mixamo downloads (FBX Binary, Without Skin, 30 fps):
 #   tools/anims/build.sh [dir]      (dir: default ~/Downloads/mixamo)
 #   then tools/anims/seal.sh, which encrypts them for the repository and the deploy (see there)
-# The dir holds "Female Locomotion Pack.zip", "Male Locomotion Pack.zip" and the single clips, as Mixamo names them.
+# The dir holds "Female Locomotion Pack.zip", "Male Locomotion Pack.zip" and the single clips, as Mixamo names them;
+# and the weapon packs, if there ("Pro Sword and Shield Pack.zip", "Great Sword Pack.zip"): sword.json, greatsword.json
+# (one set each for every body: the clips swap in while she holds that weapon, character.js)
 set -euo pipefail
 SRC="${1:-$HOME/Downloads/mixamo}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -29,3 +31,23 @@ node tools/anims/convert.mjs female "$TMP/f" idle=idle.fbx walk=walking.fbx run=
 	strafeL="left strafe walk.fbx" strafeR="right strafe walk.fbx" "${SHARED[@]}" 2>&1 | grep -v Warning
 node tools/anims/convert.mjs male "$TMP/m" idle=idle.fbx walk=walking.fbx run="standard run.fbx" jump=jump.fbx \
 	strafeL="left strafe walking.fbx" strafeR="right strafe walking.fbx" "${SHARED[@]}" 2>&1 | grep -v Warning
+
+# the weapons (where their packs were downloaded): moving, attacks that stay in place (the packs' spinning ones would
+# fight the controls), block, hit, draw
+if [ -f "$SRC/Pro Sword and Shield Pack.zip" ]; then
+	unzip -oq "$SRC/Pro Sword and Shield Pack.zip" -d "$TMP/s"
+	node tools/anims/convert.mjs sword "$TMP/s" idle="sword and shield idle.fbx" walk="sword and shield walk.fbx" run="sword and shield run.fbx" \
+		back="sword and shield walk (2).fbx" backRun="sword and shield run (2).fbx" \
+		strafeL="sword and shield strafe (2).fbx" strafeR="sword and shield strafe.fbx" strafeRunL="sword and shield strafe (3).fbx" strafeRunR="sword and shield strafe (4).fbx" \
+		slash1="sword and shield slash.fbx" slash2="sword and shield attack (4).fbx" slash3="sword and shield slash (3).fbx" \
+		block="sword and shield block.fbx" blockIdle="sword and shield block idle.fbx" impact="sword and shield impact.fbx" draw="draw sword 1.fbx" 2>&1 | grep -v Warning
+fi
+if [ -f "$SRC/Great Sword Pack.zip" ]; then
+	unzip -oq "$SRC/Great Sword Pack.zip" -d "$TMP/g"
+	node tools/anims/convert.mjs greatsword "$TMP/g" idle="great sword idle.fbx" walk="great sword walk.fbx" run="great sword run (2).fbx" \
+		back="great sword walk (2).fbx" backRun="great sword run.fbx" \
+		strafeL="great sword strafe.fbx" strafeR="great sword strafe (2).fbx" strafeRunL="great sword strafe (3).fbx" strafeRunR="great sword strafe (4).fbx" \
+		slash1="great sword slash.fbx" slash2="great sword attack.fbx" slash3="great sword slash (3).fbx" \
+		blockIdle="great sword blocking (2).fbx" impact="great sword impact.fbx" draw="draw a great sword 1.fbx" \
+		slashJump="great sword jump attack.fbx" 2>&1 | grep -v Warning
+fi

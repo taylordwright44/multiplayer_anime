@@ -52,6 +52,22 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 	let acc = 0, lastDeltaTick = - 1;
 	const players = new Map(); // id → { x, y, z } (the authority places their capsules)
 	const acks = new Map(); // (the authority) player → the last of their pushes done (sent in snapshots)
+	// things broken (a barrel slashed: the 'break' act): { id, tick, d (what it was), s (where), cut, seed, mode } — sent
+	// in every snapshot for a few seconds, so everyone breaks it the same way once (sim.onBreak: game.js); and what
+	// comes back where after a while ({ tick, d, s }: the authority's, in full snapshots so a new authority keeps them)
+	let breaks = [], respawns = [];
+	const broken = new Set(); // (everyone) the ids broken, as seen here: not made again by a late snapshot
+	const BREAK_KEEP = 3 * HZ, RESPAWN = 60 * HZ;
+	const seeBreak = ( e ) => {
+
+		if ( broken.has( e.id ) ) return;
+		broken.add( e.id );
+		if ( bodies.has( e.id ) ) removeBody( e.id );
+		sim.onBreak?.( e );
+
+	};
+	/** (my own blow, at once: the authority's word follows) a body broken here — onBreak, as for everyone's */
+	sim.breakHere = ( e ) => { if ( ! sim.running ) seeBreak( e ); }; // (running the world: the act itself does it)
 	let pushSeq = 0, ackMine = 0; // (a player) my pushes, numbered; the last the authority says it did
 	const pushedAt = new Map(); // seq → when sent (the round trip, measured: the time until it's acked)
 	let rtt = 200; // ms
@@ -139,6 +155,8 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 
 			sim.tick ++;
 			steps ++;
+			for ( let i = respawns.length - 1; i >= 0; i -- ) if ( respawns[ i ].tick <= sim.tick ) { addBody( respawns[ i ].d, respawns[ i ].s ); respawns.splice( i, 1 ); }
+			if ( breaks.length && breaks[ 0 ].tick < sim.tick - BREAK_KEEP ) breaks = breaks.filter( ( e ) => e.tick >= sim.tick - BREAK_KEEP );
 
 		}
 
@@ -158,6 +176,7 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 
 	sim.full = () => ( {
 		tick: sim.tick, full: true, clock: { ...sim.clock }, nextId: sim.nextId, acks: Object.fromEntries( acks ),
+		...( breaks.length ? { breaks } : {} ), ...( respawns.length ? { respawns } : {} ),
 		bodies: [ ...bodies.values() ].map( ( b ) => ( { id: b.id, d: b.desc, s: pack( b ), z: b.awake ? 0 : 1 } ) )
 	} );
 
@@ -175,7 +194,7 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 		}
 
 		lastDeltaTick = sim.tick;
-		return { tick: sim.tick, clock: { ...sim.clock }, bodies: list, ...( acks.size ? { acks: Object.fromEntries( acks ) } : {} ) };
+		return { tick: sim.tick, clock: { ...sim.clock }, bodies: list, ...( acks.size ? { acks: Object.fromEntries( acks ) } : {} ), ...( breaks.length ? { breaks } : {} ) };
 
 	};
 
@@ -192,14 +211,18 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 		}
 		if ( snap.full ) {
 
+			respawns = snap.respawns ?? []; // (kept, should I take over the world)
 			const keep = new Set( snap.bodies.map( ( e ) => e.id ) );
 			for ( const id of [ ...bodies.keys() ] ) if ( ! keep.has( id ) ) removeBody( id );
 			sim.nextId = Math.max( sim.nextId, snap.nextId ?? 1 );
 
 		}
 
+		for ( const e of snap.breaks ?? [] ) seeBreak( e );
+		if ( snap.breaks ) breaks = snap.breaks;
 		for ( const e of snap.bodies ) {
 
+			if ( broken.has( e.id ) ) continue;
 			let b = bodies.get( e.id );
 			if ( ! b ) { addBody( e.d, e.s, e.id ); b = bodies.get( e.id ); }
 			b.s.set( e.s );
@@ -294,7 +317,10 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 
 	const push = ( act ) => {
 
-		const [ x, y, z ] = act.impulse, l = Math.hypot( x, y, z ), k = l > 60 ? 60 / l : 1; // (capped)
+		// (capped: at most 9 m/s of change to the body — a slam's blast throws a crate as far as a ball — and never
+		// under 60, a punch's)
+		const m = bodies.get( act.id )?.desc.mass ?? 20, cap = Math.max( 60, m * 9 );
+		const [ x, y, z ] = act.impulse, l = Math.hypot( x, y, z ), k = l > cap ? cap / l : 1;
 		physics.impulse( act.id, { x: x * k, y: y * k, z: z * k }, act.point ? { x: act.point[ 0 ], y: act.point[ 1 ], z: act.point[ 2 ] } : null );
 
 	};
@@ -425,7 +451,7 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 
 	function nearMe( b, me ) {
 
-		const r = b.desc.shape === 'ball' ? b.desc.size[ 0 ] : b.desc.size[ 0 ] * 0.6;
+		const r = b.desc.shape === 'box' ? b.desc.size[ 0 ] * 0.6 : b.desc.size[ 0 ];
 		const s = sim.where( b );
 		return Math.hypot( s[ 0 ] - me.x, s[ 2 ] - me.z ) < r + 0.5 && s[ 1 ] + r > me.y - 0.3 && s[ 1 ] - r < me.y + 1.9;
 
@@ -441,6 +467,21 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 				if ( ! physics || ! bodies.has( act.id ) ) return;
 				push( act );
 				if ( act.seq > ( acks.get( from ) ?? 0 ) ) acks.set( from, act.seq );
+				break;
+
+			}
+
+			case 'break': { // a blow that breaks a barrel: { id, cut: { n, o } (the cut's plane, in its own frame), seed, mode }
+
+				const b = bodies.get( act.id );
+				if ( ! b || b.desc.kind !== 'barrel' || broken.has( act.id ) ) return;
+				const n = act.cut?.n, o = act.cut?.o;
+				if ( ! [ ...( n ?? [] ), ...( o ?? [] ) ].every( Number.isFinite ) || n.length !== 3 || o.length !== 3 ) return;
+				const dir = Array.isArray( act.dir ) && act.dir.length === 2 && act.dir.every( Number.isFinite ) ? act.dir : null;
+				const e = { id: act.id, tick: sim.tick, d: b.desc, s: pack( b ), cut: { n, o }, seed: act.seed | 0, mode: act.mode === 'smash' ? 'smash' : 'slice', dir };
+				breaks.push( e );
+				if ( b.desc.home ) respawns.push( { tick: sim.tick + RESPAWN, d: b.desc, s: [ ...b.desc.home, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0 ] } );
+				seeBreak( e );
 				break;
 
 			}
@@ -480,6 +521,7 @@ export function startingBodies( sim, ground, spawn ) {
 
 	const crate = ( s ) => ( { shape: 'box', size: [ s, s, s ], mass: 25 * s ** 3 / 0.343 } );
 	const ball = ( r ) => ( { shape: 'ball', size: [ r ], mass: 6 } );
+	const barrel = ( p ) => ( { shape: 'cylinder', size: [ 0.36, 0.95 ], mass: 30, kind: 'barrel', home: p } );
 	const at = ( dx, dz, lift ) => { const x = spawn.x + dx, z = spawn.z + dz; return [ x, ground.heightAt( x, z ) + lift, z ]; };
 	const put = ( desc, p ) => sim.addBody( desc, [ ...p, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0 ] );
 	// a little stack of crates and a few balls, ahead of where she starts
@@ -488,5 +530,7 @@ export function startingBodies( sim, ground, spawn ) {
 	put( crate( 0.7 ), at( - 0.25, - 6, 1.8 ) );
 	put( crate( 1.1 ), at( 3.5, - 4, 0.56 ) );
 	for ( let i = 0; i < 3; i ++ ) put( ball( 0.3 ), at( - 4 + i * 0.9, - 3.5, 0.32 ) );
+	// barrels to slash (game.js: a sword's blow breaks one; it's back a minute later)
+	for ( const [ dx, dz ] of [ [ - 3.2, - 7.2 ], [ - 4.1, - 7.8 ], [ - 3.4, - 8.6 ], [ 5.6, - 6.2 ], [ 6.3, - 7.1 ] ] ) { const p = at( dx, dz, 0.48 ); put( barrel( p ), p ); }
 
 }

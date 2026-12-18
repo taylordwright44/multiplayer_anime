@@ -2,8 +2,9 @@
 // players, settings, controls, quit) and the chosen page on the right. With no page chosen, the right side shows a
 // summary of the world (summary()).
 //
-//   const menu = createGameMenu( { nav, pages, summary } )
+//   const menu = createGameMenu( { nav, pages, summary, home } )
 //     nav:   [ { label, page } | { label, action, danger } ]
+//     home:  { el, refresh } — more on the first page, under the summary (game.js: the friend code); refresh() with it
 //     pages: { name: { title, rows?, el? } | { title, tabs: { name: rows } } }
 //     rows:  { heading }
 //            { label, options, get: () => index, set: ( index ) => {} }     applied at once
@@ -20,7 +21,7 @@ import { GAME_NAME } from '../game/name.js';
 
 const el = ( tag, cls, text ) => { const e = document.createElement( tag ); if ( cls ) e.className = cls; if ( text !== undefined ) e.textContent = text; return e; };
 
-export function createGameMenu( { nav, pages, summary = () => '' } ) {
+export function createGameMenu( { nav, pages, summary = () => '', home: homeMore = null } ) {
 
 	const root = el( 'div' );
 	root.id = 'game-menu';
@@ -127,6 +128,7 @@ export function createGameMenu( { nav, pages, summary = () => '' } ) {
 	const home = el( 'div', 'page home' );
 	const homeText = el( 'div', 'summary' );
 	home.append( homeText );
+	if ( homeMore?.el ) home.append( homeMore.el );
 	main.append( home );
 	pageEls.set( null, home );
 	for ( const [ name, p ] of Object.entries( pages ) ) {
@@ -199,6 +201,7 @@ export function createGameMenu( { nav, pages, summary = () => '' } ) {
 			for ( const r of refreshers ) r();
 			const s = summary();
 			if ( typeof s === 'string' ) homeText.textContent = s; else if ( s && homeText.firstChild !== s ) homeText.replaceChildren( s );
+			if ( current === null ) homeMore?.refresh?.();
 
 		},
 		onClose( f ) { closeListeners.push( f ); },

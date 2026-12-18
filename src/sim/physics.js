@@ -122,8 +122,10 @@ export function createPhysics( ground ) {
 	function addBody( id, desc, s ) {
 
 		const rb = world.createRigidBody( RAPIER.RigidBodyDesc.dynamic().setLinearDamping( 0.05 ).setAngularDamping( 0.2 ).setCcdEnabled( true ) );
-		const shape = desc.shape === 'ball' ? RAPIER.ColliderDesc.ball( desc.size[ 0 ] ) : RAPIER.ColliderDesc.cuboid( desc.size[ 0 ] / 2, desc.size[ 1 ] / 2, desc.size[ 2 ] / 2 );
-		const vol = desc.shape === 'ball' ? 4 / 3 * Math.PI * desc.size[ 0 ] ** 3 : desc.size[ 0 ] * desc.size[ 1 ] * desc.size[ 2 ];
+		// (a ball: size [ r ]; a cylinder, upright — a barrel: [ r, height ]; a box: [ x, y, z ])
+		const sz = desc.size;
+		const shape = desc.shape === 'ball' ? RAPIER.ColliderDesc.ball( sz[ 0 ] ) : desc.shape === 'cylinder' ? RAPIER.ColliderDesc.cylinder( sz[ 1 ] / 2, sz[ 0 ] ) : RAPIER.ColliderDesc.cuboid( sz[ 0 ] / 2, sz[ 1 ] / 2, sz[ 2 ] / 2 );
+		const vol = desc.shape === 'ball' ? 4 / 3 * Math.PI * sz[ 0 ] ** 3 : desc.shape === 'cylinder' ? Math.PI * sz[ 0 ] ** 2 * sz[ 1 ] : sz[ 0 ] * sz[ 1 ] * sz[ 2 ];
 		const collider = world.createCollider( shape.setDensity( ( desc.mass ?? 20 ) / vol ).setFriction( 0.7 ).setRestitution( 0.15 ), rb );
 		rb.userData = { collider, ball: desc.shape === 'ball' ? desc.size[ 0 ] : 0 };
 		owners.set( collider.handle, id );

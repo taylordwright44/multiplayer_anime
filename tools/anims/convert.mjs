@@ -22,6 +22,8 @@
 // A clip made facing backwards (its hips turned over 135° on average: Mixamo's Run Backward) is turned round
 // - punch*: hand ('left' | 'right': the fist that goes out), start (s: it starts out), strike (s: furthest out). Its
 //   first frame is the guard (character.js holds it to block)
+// - slash*, attack* (a weapon's swing): start (s: the right hand gets going), strike (s: at its fastest: the blow),
+//   end (s: slowed again — the rest is the recovery), top (s: the right hand highest before the blow: a wind-up's top)
 //
 // three's FBXLoader (r187) reads past the end of these files' data (FBX 7.7: it misses the top-level null record and
 // takes the footer for a node: "Unknown property type"), so each file is cut at that record first.
@@ -110,7 +112,7 @@ function convert( file, name ) {
 	const action = mixer.clipAction( clip ); action.setLoop( THREE.LoopOnce ); action.clampWhenFinished = true; action.play();
 	const out = { duration: r4( clip.duration ), fps, frames, bones: {}, hips: [] };
 	for ( const m of rest.keys() ) out.bones[ MAP[ m ] ] = [];
-	const hp = [], fz = [], fy = [], hz = [], aimAt = [];
+	const hp = [], fz = [], fy = [], hz = [], aimAt = [], rh = [];
 	const chestN = node( 'Spine2' ) ?? node( 'Spine1' ), handN = { left: node( 'LeftHand' ), right: node( 'RightHand' ) };
 	for ( let i = 0; i < frames; i ++ ) {
 
@@ -132,6 +134,7 @@ function convert( file, name ) {
 		// each fist's direction from its shoulder, as a yaw (0: straight ahead, +Z)
 		const dir = ( h, sh ) => { const d = handN[ h ].getWorldPosition( new THREE.Vector3() ).sub( node( sh ).getWorldPosition( new THREE.Vector3() ) ); return Math.atan2( d.x, d.z ); };
 		aimAt.push( { left: dir( 'left', 'LeftArm' ), right: dir( 'right', 'RightArm' ) } );
+		rh.push( handN.right.getWorldPosition( new THREE.Vector3() ).sub( v ) ); // (the right hand, from the hips: a swing's speed)
 
 	}
 	// facing backwards (the hips' forward, on average): the whole clip turned half round (hips rotation and travel)
@@ -214,10 +217,25 @@ function convert( file, name ) {
 		out.aim = r4( aimAt[ k ][ hand ] ); // (the fist's yaw at the strike: character.js turns the punch by −aim, so it goes straight)
 
 	}
+	if ( /^(slash|attack)/.test( name ) ) {
+
+		const sp = rh.map( ( p, i ) => i ? p.distanceTo( rh[ i - 1 ] ) * fps / H : 0 );
+		let k = 0;
+		for ( let i = 1; i < frames; i ++ ) if ( sp[ i ] > sp[ k ] ) k = i;
+		let i0 = k, i1 = k;
+		while ( i0 > 0 && sp[ i0 - 1 ] > 0.25 * sp[ k ] ) i0 --;
+		while ( i1 < frames - 1 && sp[ i1 + 1 ] > 0.15 * sp[ k ] ) i1 ++;
+		out.start = r4( i0 / fps ); out.strike = r4( k / fps ); out.end = r4( i1 / fps );
+		let top = 0;
+		for ( let i = 1; i < k; i ++ ) if ( rh[ i ].y > rh[ top ].y ) top = i;
+		out.top = r4( top / fps );
+
+	}
 	console.log( `  ${ name.padEnd( 8 ) } ${ file.split( '/' ).pop().padEnd( 26 ) } ${ out.duration.toFixed( 2 ) } s, ${ Object.keys( out.bones ).length } bones` +
 		( loco ? `, stride ${ ( out.stride * H / 100 ).toFixed( 2 ) } m (motion's scale), left foot forward at ${ out.phase }` : '' ) +
 		( out.takeoff !== undefined ? `, off the ground ${ out.takeoff }–${ out.land } s` : out.land !== undefined ? `, lands at ${ out.land } s` : '' ) +
-		( out.end !== undefined ? `, down ${ out.start }–${ out.end } s` : '' ) + ( out.turned ? ', turned round' : '' ) +
+		( out.end !== undefined && out.strike === undefined ? `, down ${ out.start }–${ out.end } s` : '' ) + ( out.turned ? ', turned round' : '' ) +
+		( out.strike !== undefined && ! out.hand ? `, swings ${ out.start }–${ out.end } s, the blow at ${ out.strike } s` : '' ) +
 		( out.hand ? `, ${ out.hand } fist out from ${ out.start } s, furthest at ${ out.strike } s, aimed ${ ( out.aim * 180 / Math.PI ).toFixed( 0 ) }° off straight` : '' ) );
 	return out;
 

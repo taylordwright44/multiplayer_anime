@@ -23,7 +23,8 @@ import { HERO_LAYER, HERO_SHADOW_LAYER } from './herolight.js';
 import { uniform, positionWorld, mrt, vec4, normalView } from 'three/tsl';
 import { VRMLoaderPlugin, MToonMaterialLoaderPlugin, VRMUtils, VRMSpringBoneJoint, VRMSpringBoneCollider, VRMSpringBoneColliderShapeSphere } from '@pixiv/three-vrm';
 import { MToonNodeMaterial } from '@pixiv/three-vrm/nodes';
-import { loadMoves, newPose, sample, blend, blendSplit, mirrored, upperBody } from './moves.js';
+import { loadMoves, newPose, sample, blend, blendSplit, mirrored, upperBody, over } from './moves.js';
+import { makeWeapon, weaponMaterials, WEAPONS } from './weapons.js';
 
 // Physics: the model's spring bones (VRMC_springBone: chains of bones in the hair and clothes, each tip a verlet
 // particle pulled back to its rest direction (stiffness), slowed by drag, pulled down by gravity, pushed out of
@@ -284,21 +285,104 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 	const s = { phase: 0, gait: 0, run: 0, air: 0, fly: 0, yaw: 0, breath: 0, blinkT: 2, blink: 0, lastX: null, lastZ: null,
 		swim: 0, stroke: 0, swimMove: 0, crouch: 0, fight: 0, block: 0,
 		spd: 0, u: 0, idleT: 0, airT: null, airDur: 1, fallT: 0, fallW: 0, landT: null, landClip: null, airTotal: 0, swimT: 0, wasGround: true, vy: 0,
-		jumpClip: null, uc: 0, flyT: 0, lx: 0, lz: 1, xf: 0, lastPunch: - 1, lastRoll: 0, rec: null, fist: 0, lastK: null };
+		jumpClip: null, uc: 0, flyT: 0, lx: 0, lz: 1, xf: 0, lastPunch: - 1, lastRoll: 0, rec: null, fist: 0, lastK: null,
+		armed: null, drawT: 9, fightKey: '' };
 
 	// the clips (moves.js; `moves`: a clip set's URL): idle, walk, run (and sprint) by speed, the feet on the ground;
 	// a jump and a fall in the air, the jump's landing after. Without them (or flying) the procedural moves below
 	const clipBones = set ? set.bones.map( ( n ) => bone( n ) ?? null ) : null;
 	const pose = set && newPose( set ), tmp = set && newPose( set ), part = set && newPose( set ), proc = set && newPose( set ), side = set && newPose( set );
+	const side2 = set && newPose( set ), back2 = set && newPose( set );
 	// the pose last put on the bones, and one held to fade out of (a move starting: the punch, the roll)
 	const last = set && newPose( set ), from = set && newPose( set ), meas = set && newPose( set );
 	const XFADE = 0.12; // (s)
 	const crossfade = () => { from.q.set( last.q ); from.h.set( last.h ); s.xf = 1; };
-	const C = set?.clips ?? {};
-	const gaits = [ C.walk, C.run, C.sprint ].filter( Boolean ); // (by speed: their clips' own speeds rise in that order)
+	// the clips in use: the body's own, or with a weapon in hand its set's over them (its idle, walk, run, strafes,
+	// attacks, block…; the body's for the rest: jumps, swimming…)
+	const baseC = set?.clips ?? {};
+	let C = baseC, gaits = [];
+	const gaitsOf = new Map();
+	const useClips = ( clips ) => {
+
+		C = clips;
+		// (by speed: their clips' own speeds rise in that order. A weapon's: its own walk and run only — the body's
+		// sprint pumps the arms across her, the blade through her: game.js keeps her to a run holding one)
+		if ( ! gaitsOf.has( clips ) ) gaitsOf.set( clips, ( clips === baseC ? [ clips.walk, clips.run, clips.sprint ] : [ clips.walk, clips.run ] ).filter( Boolean ) );
+		gaits = gaitsOf.get( clips );
+
+	};
+	useClips( baseC );
+	// a weapon's clips (public/anims/<weapon>.json, by the body's set), fetched the first time it's held
+	const weaponSets = new Map(); // name → clips (merged over the body's), or null while loading
+	const weaponClips = ( w ) => {
+
+		if ( ! set || ! moves || ! w || w === 'fists' ) return null;
+		if ( ! weaponSets.has( w ) ) {
+
+			weaponSets.set( w, null );
+			loadMoves( moves.replace( /[^/]+\.json$/, w + '.json' ) ).then( ( ws ) => weaponSets.set( w, over( ws, set ) ), ( e ) => console.warn( e ) );
+
+		}
+		return weaponSets.get( w );
+
+	};
+	for ( const w of WEAPONS ) weaponClips( w ); // (fetched now, while she loads: not the first time she takes one up)
+	// an attack's timing: the clip from a little before its swing to a little after, quicker than made
+	const ATTACK_RATE = 1.25;
+	const attackClip = ( W, combo ) => W[ 'slash' + ( ( ( combo % 3 ) + 3 ) % 3 + 1 ) ] ?? W.slash1;
+	const attackSpan = ( K ) => { const t0 = Math.max( 0, K.start - 0.3 ); return { t0, T: ( Math.min( K.duration, K.end + 0.35 ) - t0 ) / ATTACK_RATE, strike: ( K.strike - t0 ) / ATTACK_RATE }; };
+	// (s: the slam held, then rising out of it. Its moment: a little after the clip's fastest — there the blade's
+	// still across her; at SLAM_AT on, it points straight ahead, ready to be driven down: slamPose)
+	const SLAM_HOLD = 0.35, SLAM_RISE = 0.5, SLAM_AT = 0.07;
+	/** the jumping slash with `weapon` (its set's slashJump clip): { start, top, strike, duration } (clip s), or null */
+	const plungeTiming = ( weapon ) => {
+
+		const J = weaponClips( weapon )?.slashJump;
+		return J ? { start: Math.max( 0, J.top - 0.4 ), top: J.top, strike: J.strike + SLAM_AT, hold: SLAM_HOLD, duration: J.strike + SLAM_AT + SLAM_HOLD + SLAM_RISE } : null;
+
+	};
+	/** an attack with `weapon` (the combo'th): how long it lasts and when its blow lands (s) */
+	const attackTiming = ( weapon, combo = 0 ) => {
+
+		const W = weaponClips( weapon );
+		if ( ! W?.slash1 ) return { T: 0.7, strike: 0.3 };
+		const sp = attackSpan( attackClip( W, combo ) );
+		return { T: sp.T, strike: sp.strike };
+
+	};
 	const restHips = B.hips.position.clone();
 	const upper = set && upperBody( set );
 	const iHips = set ? set.bones.indexOf( 'hips' ) : - 1, iSpine = set ? set.bones.indexOf( 'spine' ) : - 1;
+	// a turn R (in her own frame: x her left, y up, z ahead) at a bone's joint, onto a pose: the bone's rotation
+	// becomes (parents' rotation)⁻¹ × R × (parents' rotation) × its own — what's below it turns with it, rigidly
+	const chainTo = { spine: [ 'hips' ], leftUpperArm: [ 'hips', 'spine', 'chest', 'upperChest', 'leftShoulder' ], rightUpperArm: [ 'hips', 'spine', 'chest', 'upperChest', 'rightShoulder' ] };
+	const qw = new THREE.Quaternion(), qj = new THREE.Quaternion(), qr = new THREE.Quaternion();
+	const turnAt = ( P, name, R ) => {
+
+		const i = set.bones.indexOf( name );
+		if ( i < 0 ) return;
+		qw.identity();
+		for ( const n of chainTo[ name ] ) { const j = set.bones.indexOf( n ); if ( j >= 0 ) qw.multiply( qj.fromArray( P.q, j * 4 ) ); }
+		qr.copy( qw ).invert().multiply( R ).multiply( qw );
+		qj.fromArray( P.q, i * 4 ).premultiply( qr ).normalize().toArray( P.q, i * 4 );
+
+	};
+	const X_AXIS = new THREE.Vector3( 1, 0, 0 ), qs = new THREE.Quaternion();
+	/** the greatsword's slam, onto a pose, by k (0–1): bowed forward from the spine (bend), turned (yaw), both arms
+	 * swung down about the shoulders' line (arm) — the blade driven down into the ground ahead (radians) */
+	// (measured: the tip in the ground ~1.2 m ahead of her, in line with her; her left hand still on the grip)
+	const SLAM = { bend: 0.6, yaw: - 0.3, arm: 0.45, drop: 0.12 };
+	const slamPose = ( P, k ) => {
+
+		if ( k <= 1e-3 ) return;
+		const o = SLAM;
+		turnAt( P, 'spine', qs.setFromAxisAngle( Y_AXIS, o.yaw * k ) );
+		turnAt( P, 'spine', qs.setFromAxisAngle( X_AXIS, o.bend * k ) );
+		turnAt( P, 'leftUpperArm', qs.setFromAxisAngle( X_AXIS, o.arm * k ) );
+		turnAt( P, 'rightUpperArm', qs.setFromAxisAngle( X_AXIS, o.arm * k ) );
+		P.h[ 1 ] -= o.drop * k; // (and down into the legs)
+
+	};
 	const qa = new THREE.Quaternion(), qb = new THREE.Quaternion(), qc = new THREE.Quaternion(), Y_AXIS = new THREE.Vector3( 0, 1, 0 ), qd = new THREE.Quaternion();
 	const v0 = vrm.meta?.metaVersion === '0', flip = v0 ? - 1 : 1, yaw0 = v0 ? Math.PI : 0;
 	const R = ( b, x = 0, y = 0, z = 0 ) => { if ( b ) b.rotation.set( x * flip, y, z * flip ); };
@@ -374,21 +458,32 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 			const j = Math.min( i + 1, gaits.length - 1 );
 			const w = i === j ? 0 : THREE.MathUtils.clamp( ( s.spd - v[ i ] ) / ( v[ j ] - v[ i ] ), 0, 1 );
 			const A = gaits[ i ], Bc = gaits[ j ];
-			const back = s.lz < 0 && C.back, lat = s.lx > 0 ? C.strafeL : C.strafeR;
+			// (backwards and sideways: a walking and a running clip where the set has both — a weapon's does — by speed)
+			const pair = ( a, b ) => {
+
+				if ( ! a ) return null;
+				if ( ! b ) return { a, b: a, w: 0, stride: a.stride * H, pace: 1 / a.duration };
+				const va = a.stride * H / a.duration, vb = b.stride * H / b.duration, k = THREE.MathUtils.clamp( ( s.spd - va ) / ( vb - va ), 0, 1 );
+				return { a, b, w: k, stride: ( a.stride * ( 1 - k ) + b.stride * k ) * H, pace: ( 1 - k ) / a.duration + k / b.duration };
+
+			};
+			const back = s.lz < 0 ? pair( C.back, C.backRun ) : null;
+			const lat = s.lx > 0 ? pair( C.strafeL, C.strafeRunL ) : pair( C.strafeR, C.strafeRunR );
 			const wl = lat ? s.lx * s.lx / ( s.lx * s.lx + s.lz * s.lz ) : 0;
-			let stride = back ? C.back.stride * H : ( A.stride * ( 1 - w ) + Bc.stride * w ) * H;
-			let pace = back ? 1 / C.back.duration : ( 1 - w ) / A.duration + w / Bc.duration; // (loops a second)
-			if ( wl > 1e-3 ) { stride += ( lat.stride * H - stride ) * wl; pace += ( 1 / lat.duration - pace ) * wl; }
+			let stride = back ? back.stride : ( A.stride * ( 1 - w ) + Bc.stride * w ) * H;
+			let pace = back ? back.pace : ( 1 - w ) / A.duration + w / Bc.duration; // (loops a second)
+			if ( wl > 1e-3 ) { stride += ( lat.stride - stride ) * wl; pace += ( lat.pace - pace ) * wl; }
 			s.u = ( s.u + dist / Math.max( stride, s.spd / ( 1.6 * pace ) ) ) % 1;
 			const at = ( c ) => ( ( s.u + c.phase ) % 1 ) * c.duration;
-			if ( back ) loco = sample( pose, C.back, at( C.back ) );
+			const both = ( out, pr, spare ) => { sample( out, pr.a, at( pr.a ) ); if ( pr.w > 1e-3 ) blend( out, sample( spare, pr.b, at( pr.b ) ), pr.w ); return out; };
+			if ( back ) loco = both( pose, back, back2 );
 			else {
 
 				loco = sample( pose, A, at( A ) );
 				if ( w > 1e-3 ) blend( loco, sample( part, Bc, at( Bc ) ), w );
 
 			}
-			if ( wl > 1e-3 ) blend( loco, sample( side, lat, at( lat ) ), wl );
+			if ( wl > 1e-3 ) blend( loco, both( side, lat, side2 ), wl );
 
 		}
 		const g = ground ? THREE.MathUtils.smoothstep( s.spd, 0.1, 0.9 ) : 0;
@@ -402,7 +497,7 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 		// landing (standing still: moving on, the gait takes over)
 		if ( ground && ! s.wasGround && s.air > 0.3 ) {
 
-			s.landClip = s.airTotal > HARD_FALL && C.hardLand ? C.hardLand : s.jumpClip ?? C.jump ?? null;
+			s.landClip = s.airTotal > HARD_FALL && C.hardLand && ! ( p.act?.plunge >= 0 ) ? C.hardLand : s.jumpClip ?? C.jump ?? null; // (a jumping slash lands as its own)
 			s.landT = s.landClip ? s.landClip.land : null;
 
 		}
@@ -488,10 +583,80 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 
 		}
 
+		// a weapon in hand: an attack plays its slash (the combo'th of the set's, in turn), blocking holds its block;
+		// the upper body always, the legs and hips too standing still (moving, the gait keeps them: the attack's hips
+		// turn goes to the spine). Each change (an attack starting, ending, blocking or not) fades over
+		const act = p.act ?? {};
+		if ( s.armed && C.slash1 ) {
+
+			let fp = null, key = '';
+			if ( act.plunge >= 0 && C.slashJump ) {
+
+				// the jumping slash (game.js runs its clip time: up to the wind-up's top, held there falling, the chop
+				// as she lands, the recovery): the whole body, in place (the clip's own leap forward taken out)
+				// past its blow: held there (the impact), then rising out of it to her stance (the clip's own sweep after it
+				// left out); the slam (slamPose) through the end of the chop and the hold
+				const J = C.slashJump, t = act.plunge;
+				const hit = J.strike + SLAM_AT;
+				fp = sample( pose, J, Math.min( t, hit ), false );
+				fp.h[ 0 ] = 0; fp.h[ 2 ] = 0;
+				slamPose( fp, THREE.MathUtils.smoothstep( t, hit - 0.16, hit ) );
+				const out = THREE.MathUtils.smoothstep( t, hit + SLAM_HOLD, hit + SLAM_HOLD + SLAM_RISE );
+				key = 'plunge';
+				if ( key !== s.fightKey ) { crossfade(); s.fightKey = key; }
+				blend( tmp, fp, ( 1 - s.swim ) * ( 1 - out ) );
+				fp = null;
+
+			} else if ( act.punch >= 0 ) {
+
+				const K = attackClip( C, act.combo ?? 0 ), sp = attackSpan( K );
+				fp = sample( pose, K, Math.min( sp.t0 + act.punch * ATTACK_RATE, K.duration ), false );
+				key = 'attack' + ( act.combo ?? 0 );
+
+			} else if ( act.block && ( C.blockIdle || C.block ) ) {
+
+				fp = C.blockIdle ? sample( pose, C.blockIdle, s.idleT ) : sample( pose, C.block, C.block.duration, false );
+				key = 'block';
+
+			}
+			if ( key !== s.fightKey ) { crossfade(); s.fightKey = key; }
+			if ( fp ) {
+
+				const f = 1 - s.swim, fLow = f * ( 1 - g ) * ( ground ? 1 : 0 );
+				if ( fLow < 1 - 1e-3 && iHips >= 0 && iSpine >= 0 ) {
+
+					qb.fromArray( fp.q, iHips * 4 );
+					qc.fromArray( tmp.q, iHips * 4 ).slerp( qb, fLow );
+					qd.fromArray( fp.q, iSpine * 4 ).premultiply( qb ).premultiply( qc.invert() ).toArray( fp.q, iSpine * 4 );
+
+				}
+				blendSplit( tmp, fp, upper, f, fLow );
+
+			}
+
+		}
+
+		// taking a weapon out: its draw on the upper body
+		if ( s.armed && C.draw && s.drawT < C.draw.duration ) {
+
+			const D = C.draw, w = THREE.MathUtils.smoothstep( s.drawT, 0, 0.08 ) * ( 1 - THREE.MathUtils.smoothstep( s.drawT, D.duration - 0.15, D.duration ) );
+			blendSplit( tmp, sample( part, D, s.drawT, false ), upper, w * ( 1 - s.swim ), 0 );
+
+		}
+		s.drawT += dt;
+
+		// hit (a sword's blow, game.js: act.hit s ago): the set's flinch on the upper body
+		if ( C.impact && act.hit >= 0 && act.hit < C.impact.duration ) {
+
+			const I = C.impact, w = THREE.MathUtils.smoothstep( act.hit, 0, 0.06 ) * ( 1 - THREE.MathUtils.smoothstep( act.hit, I.duration - 0.2, I.duration ) );
+			blendSplit( tmp, sample( part, I, act.hit, false ), upper, w * ( 1 - s.swim ), 0 );
+
+		}
+
 		// fighting: the punch clip's guard (its first frame) to block and between punches; a punch plays its fist's
 		// way out (the clip, or mirrored for the other fist) in the first third of the move, back to the guard after.
 		// The upper body always; the legs and hips too standing still (moving, the gait keeps them)
-		if ( C.punch && s.fight > 1e-3 ) {
+		if ( ! s.armed && C.punch && s.fight > 1e-3 ) {
 
 			// the clip punches with one fist (K0.hand); the other's punch is it mirrored. The guard (blocking, between
 			// punches) is always the clip's own; a change of clip fades over
@@ -602,6 +767,12 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 
 		// facing: toward the motion, or the given yaw
 		const a = p.act ?? {};
+		// the weapon in hand (act.weapon): its clips (once loaded) and its models
+		const W = weaponClips( a.weapon );
+		const armed = W ? a.weapon : null;
+		if ( armed !== s.armed ) { s.armed = armed; s.drawT = 0; s.fightKey = ''; if ( set ) crossfade(); }
+		useClips( W ?? baseC );
+		hold( a.weapon && a.weapon !== 'fists' ? a.weapon : 'fists' );
 		const rolling = a.roll > 0;
 		if ( aim && face !== null && ! rolling ) s.yaw = angleDamp( s.yaw, face, 16, dt );
 		else if ( dist > 1e-4 && speed > 0.3 ) s.yaw = angleDamp( s.yaw, Math.atan2( dx, dz ), rolling ? 30 : 12, dt );
@@ -621,7 +792,7 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 		s.crouch = damp( s.crouch, a.crouch ? 1 : 0, 12, dt );
 		const punching = a.punch >= 0;
 		// (a punch: at once — the punch itself fades in from where she was, poseFromClips' crossfade; blocking eases in)
-		s.fight = punching && set?.clips.punch ? 1 : damp( s.fight, punching || a.block || s.rec !== null ? 1 : 0, punching ? 14 : 8, dt );
+		s.fight = punching && C.punch ? 1 : damp( s.fight, punching || a.block || s.rec !== null ? 1 : 0, punching ? 14 : 8, dt );
 		s.block = damp( s.block, a.block ? 1 : 0, 18, dt );
 		s.fly = damp( s.fly, p.fly ? 1 : 0, 6, dt );
 		// stride: one full cycle (two steps) per ~1.5 m walking, ~2.6 m running
@@ -832,6 +1003,81 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 	};
 	const v3 = new THREE.Vector3();
 
+	// the weapon in her hands (weapons.js): the sword or greatsword in her right fist (blade forward out of it, edges
+	// up and down, as the rest pose holds it), the shield on the back of her left forearm — each placed once, from
+	// the rest pose, on the bone it moves with
+	const rawB = ( n ) => vrm.humanoid.getRawBoneNode( n );
+	const handR = rawB( 'rightHand' ), midR = rawB( 'rightMiddleProximal' ), armL = rawB( 'leftLowerArm' ), handL = rawB( 'leftHand' );
+	const mounts = ( () => {
+
+		if ( ! handR || ! armL || ! handL ) return null;
+		vrm.scene.updateMatrixWorld( true );
+		const sceneInv = vrm.scene.matrixWorld.clone().invert();
+		const at = ( b ) => new THREE.Vector3().setFromMatrixPosition( new THREE.Matrix4().multiplyMatrices( sceneInv, b.matrixWorld ) );
+		const restOf = ( b ) => new THREE.Matrix4().multiplyMatrices( sceneInv, b.matrixWorld );
+		const fwd = new THREE.Vector3( 0, 0, flip ), up = new THREE.Vector3( 0, 1, 0 );
+		const local = ( bone, X, Y, Z, pos ) => restOf( bone ).invert().multiply( new THREE.Matrix4().makeBasis( X, Y, Z ).setPosition( pos ) );
+		const fist = at( handR ).lerp( midR ? at( midR ) : at( handR ), 0.55 ).add( v3.set( 0, - 0.02, 0 ) );
+		const forearm = at( armL ).lerp( at( handL ), 0.6 ).add( v3.set( 0, 0.065, 0 ) );
+		return {
+			right: local( handR, up.clone(), fwd.clone(), new THREE.Vector3().crossVectors( up, fwd ), fist ),
+			left: local( armL, new THREE.Vector3().crossVectors( fwd, up ), fwd.clone(), up.clone(), forearm )
+		};
+
+	} )();
+	// every weapon made once (its materials too) and kept on her, the ones not in hand hidden: taking one up is
+	// only showing it. For their first few frames all are drawn, shrunk to nothing — so their shaders are built while
+	// she loads, not the first time one's taken up
+	const held = { name: 'fists', parts: [] };
+	const prepWeapon = ( m ) => { if ( lightsNode ) m.lightsNode = lightsNode; else m.receivedShadowPositionNode = shadowAt; };
+	const kit = new Map(); // weapon → [ groups on her bones ]
+	let warmFrames = 4;
+	if ( mounts ) {
+
+		const mats = weaponMaterials( prepWeapon );
+		for ( const name of WEAPONS ) {
+
+			const w = makeWeapon( name, mats ), parts = [];
+			for ( const [ model, bone, m ] of [ [ w.right, handR, mounts.right ], [ w.left, armL, mounts.left ] ] ) {
+
+				if ( ! model ) continue;
+				const g = new THREE.Group();
+				g.name = 'weapon';
+				m.decompose( g.position, g.quaternion, g.scale );
+				g.userData.scale = g.scale.clone();
+				g.scale.setScalar( 1e-4 ); // (warming: see above)
+				model.position.y -= model.userData.hold ?? 0;
+				g.add( model );
+				g.traverse( ( o ) => { o.layers.mask = bone.layers.mask; if ( o.isMesh ) { o.castShadow = o.receiveShadow = true; o.frustumCulled = false; } } );
+				bone.add( g );
+				parts.push( g );
+
+			}
+			kit.set( name, parts );
+
+		}
+
+	}
+	const hold = ( name ) => {
+
+		if ( warmFrames > 0 && -- warmFrames === 0 ) for ( const parts of kit.values() ) for ( const g of parts ) { g.scale.copy( g.userData.scale ); g.visible = false; }
+		if ( warmFrames > 0 || held.name === name && held.parts.length === ( kit.get( name )?.length ?? 0 ) ) return;
+		for ( const g of held.parts ) g.visible = false;
+		held.name = name; held.parts = kit.get( name ) ?? [];
+		for ( const g of held.parts ) g.visible = true;
+
+	};
+	/** the blade's tip and its grip (world), while a sword's held: where its blows land (game.js) */
+	const bladeAt = ( tip = new THREE.Vector3(), base = new THREE.Vector3() ) => {
+
+		const g = held.parts[ 0 ];
+		if ( ! g || held.name === 'fists' ) return null;
+		const model = g.children[ 0 ], L = held.name === 'greatsword' ? 1.2 : 0.8;
+		model.localToWorld( tip.set( 0, L, 0 ) ); model.localToWorld( base.set( 0, 0.1, 0 ) );
+		return { tip, base };
+
+	};
+
 	// her eyes' height (the camera in first person), from the rest pose
 	vrm.scene.updateMatrixWorld( true );
 	const eyeHeight = ( bone( 'leftEye' ) ?? B.head ).getWorldPosition( new THREE.Vector3() ).y + ( bone( 'leftEye' ) ? 0 : 0.08 );
@@ -843,6 +1089,6 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 	/** her size (1: as made): the model scaled, feet on the ground; the eyes' height follows */
 	const setHeight = ( k ) => { height = k; vrm.scene.scale.setScalar( k ); };
 
-	return { vrm, chest, object: vrm.scene, update, dispose, setFirstPerson, fists, setHits, eyes, get eyeHeight() { return eyeHeight * height; }, setHeight, meta: vrm.meta, setYaw: ( y ) => { s.yaw = y; }, get yaw() { return s.yaw; }, get state() { return s; } };
+	return { vrm, chest, object: vrm.scene, update, dispose, setFirstPerson, fists, setHits, eyes, attackTiming, plungeTiming, bladeAt, get weapon() { return held.name; }, get eyeHeight() { return eyeHeight * height; }, setHeight, meta: vrm.meta, setYaw: ( y ) => { s.yaw = y; }, get yaw() { return s.yaw; }, get state() { return s; } };
 
 }

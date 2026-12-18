@@ -50,7 +50,7 @@ export function createDummies( scene, heightAt, places ) {
 	 * a punch thrown by someone at (x, z), facing yaw (their body's: 0 = +Z): a dummy in front of them within reach
 	 * gets it as the fist lands. Returns whether one did
 	 */
-	function punch( x, z, yaw, reach = 1.3 ) {
+	function punch( x, z, yaw, reach = 1.3, delay = STRIKE_DELAY, force = 1 ) {
 
 		const fx = Math.sin( yaw ), fz = Math.cos( yaw );
 		let best = null, bd = reach + BAG_R;
@@ -60,7 +60,7 @@ export function createDummies( scene, heightAt, places ) {
 			if ( dist < bd && ( dx * fx + dz * fz ) / ( dist || 1 ) > 0.5 ) { bd = dist; best = d; }
 
 		}
-		if ( best ) best.pending.push( { t: STRIKE_DELAY, fx, fz } );
+		if ( best ) best.pending.push( { t: delay, fx: fx * force, fz: fz * force } );
 		return best !== null;
 
 	}

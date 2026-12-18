@@ -33,6 +33,7 @@ export function setupTouch( { player, look, toggleView, toggleFly, moves, openCr
 		<button class="btn block" aria-label="block">⛨</button>
 		<button class="btn roll" aria-label="dodge roll">↻</button>
 		<button class="btn crouch" aria-label="crouch">⤓</button>
+		<button class="btn weapon" aria-label="next weapon">🗡️</button>
 		<button class="btn creator" aria-label="character creator">👤</button>`;
 	document.body.appendChild( ui );
 	const stick = ui.querySelector( '.stick' ), knob = ui.querySelector( '.knob' );
@@ -104,6 +105,7 @@ export function setupTouch( { player, look, toggleView, toggleFly, moves, openCr
 	hold( ui.querySelector( '.punch' ), moves.punch );
 	hold( ui.querySelector( '.block' ), () => moves.block( true ), () => moves.block( false ) );
 	hold( ui.querySelector( '.roll' ), moves.roll );
+	if ( moves.nextWeapon ) hold( ui.querySelector( '.weapon' ), moves.nextWeapon ); else ui.querySelector( '.weapon' ).remove();
 	if ( openCreator ) hold( ui.querySelector( '.creator' ), openCreator ); else ui.querySelector( '.creator' ).remove();
 	hold( ui.querySelector( '.crouch' ), () => ui.querySelector( '.crouch' ).classList.toggle( 'active', moves.crouch() ) );
 

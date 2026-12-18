@@ -11,6 +11,7 @@
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
+    "@dgreenheck/three-pinata": "^2.0.1",
     "@dimforge/rapier3d-compat": "0.21.0",
     "@pixiv/three-vrm": "^3.6.1",
     "@poki/netlib": "0.0.21",

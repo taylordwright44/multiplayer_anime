@@ -10,9 +10,9 @@ export function createShoves( { radius = 0.35 } = {} ) {
 
 	const seen = new Map(); // other player id → { x, z, vx, vz } (their velocity, as I see them, eased)
 	const shove = { x: 0, z: 0 };
-	const from = ( dx, dz, speed ) => {
+	const from = ( dx, dz, speed, max = MAX ) => {
 
-		const l = Math.hypot( dx, dz ) || 1, v = Math.min( MAX, speed );
+		const l = Math.hypot( dx, dz ) || 1, v = Math.min( max, speed );
 		if ( v > Math.hypot( shove.x, shove.z ) ) { shove.x = dx / l * v; shove.z = dz / l * v; } // (the stronger one, not added up frame on frame)
 
 	};
@@ -21,6 +21,9 @@ export function createShoves( { radius = 0.35 } = {} ) {
 
 		get x() { return shove.x; }, get z() { return shove.z; },
 		get speed() { return Math.hypot( shove.x, shove.z ); },
+
+		/** a blow (a sword's, a punch's: game.js): knocked along (dx, dz) at `speed` m/s, easing off like any shove */
+		hit( dx, dz, speed ) { from( dx, dz, speed, 6 ); },
 
 		/**
 		 * each frame: me { x, y, z, vx, vz (my own moving), fly }; others [ { id, x, y, z, fly } ] (where I see them);

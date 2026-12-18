@@ -35,6 +35,24 @@ function prepare( json ) {
 
 }
 
+/**
+ * `set`'s clips with their bones in `base`'s order (a weapon's set used on a body's: the poses must line up; the same
+ * converter writes both, so usually they already do), base's clips under them: `set`'s own win, base's fill in the rest
+ */
+const merged = new WeakMap();
+export function over( set, base ) {
+
+	let byBase = merged.get( set );
+	if ( ! byBase ) merged.set( set, byBase = new WeakMap() );
+	if ( byBase.has( base ) ) return byBase.get( base );
+	const same = set.bones.length === base.bones.length && set.bones.every( ( b, i ) => b === base.bones[ i ] );
+	const clips = { ...base.clips };
+	for ( const [ k, c ] of Object.entries( set.clips ) ) clips[ k ] = same ? c : { ...c, q: base.bones.map( ( b ) => c.q[ set.bones.indexOf( b ) ] ?? null ) };
+	byBase.set( base, clips );
+	return clips;
+
+}
+
 export const newPose = ( set ) => ( { q: new Float32Array( set.bones.length * 4 ).fill( 0 ).map( ( v, i ) => ( i % 4 === 3 ? 1 : 0 ) ), h: new Float32Array( [ 0, 1, 0 ] ) } );
 
 /** the clip at time t (s; looped, or held at the ends with loop false) into pose `out` */

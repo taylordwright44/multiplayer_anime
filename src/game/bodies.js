@@ -1,8 +1,9 @@
-// The shared simulation's bodies drawn: a toon crate or ball per body, placed each frame where sim.pose says
+// The shared simulation's bodies drawn: a toon crate, ball or barrel (barrels.js) per body, placed each frame where sim.pose says
 // (as stepped if I run the world, else smoothed between snapshots).
 
 import * as THREE from 'three/webgpu';
 import { toon } from '../engine/world.js';
+import { makeBarrel } from './barrels.js';
 
 export function createBodiesView( scene, sim ) {
 
@@ -13,6 +14,7 @@ export function createBodiesView( scene, sim ) {
 
 	function make( b ) {
 
+		if ( b.desc.kind === 'barrel' ) { const g = makeBarrel(); g.name = 'body-' + b.id; scene.add( g ); return g; }
 		const ball = b.desc.shape === 'ball';
 		const m = new THREE.Mesh( ball ? ballGeo : boxGeo, ball ? ballMat : crateMat );
 		if ( ball ) m.scale.setScalar( b.desc.size[ 0 ] ); else m.scale.set( ...b.desc.size );

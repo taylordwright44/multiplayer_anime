@@ -67,6 +67,11 @@ body.creating #menu-btn { display: none; }
 #game-menu .back { display: none; font: 600 22px/1 system-ui, sans-serif; color: #fffdf4; background: rgba(255,255,255,.1); border: 0; border-radius: 8px; width: 34px; height: 34px; cursor: pointer; }
 #game-menu .summary { white-space: pre-line; font-size: 16px; line-height: 1.8; opacity: .92; }
 #game-menu .summary::first-line { font-size: 24px; font-weight: 700; }
+#game-menu .menu-invite { margin-top: 18px; padding: 14px 16px; border-radius: 10px; background: rgba(255,255,255,.07); display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+#game-menu .menu-invite .label { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; opacity: .75; }
+#game-menu .menu-invite .code { font: 800 34px/1 system-ui, sans-serif; letter-spacing: .18em; background: #ffd25a; color: #1b2a33; border-radius: 8px; padding: 6px 14px; user-select: all; }
+#game-menu .menu-invite .buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+#game-menu .menu-invite .hint { font-size: 13px; opacity: .7; }
 #game-menu .tabs { display: flex; gap: 4px; border-bottom: 1px solid rgba(255,255,255,.12); margin-bottom: 4px; }
 #game-menu .tabs button { font: 600 14px system-ui, sans-serif; color: inherit; background: none; border: 0; border-bottom: 3px solid transparent; padding: 8px 12px; opacity: .6; cursor: pointer; }
 #game-menu .tabs button.on { opacity: 1; border-bottom-color: #ffd25a; }
@@ -76,14 +81,14 @@ body.creating #menu-btn { display: none; }
 #game-menu .label { flex: 1 1 auto; min-width: 0; }
 #game-menu .choices { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; flex: 0 1 auto; }
 #game-menu .choices button { white-space: nowrap; }
-#game-menu .choices button, #game-menu .restart button { font: 13px system-ui, sans-serif; color: #fffdf4; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.18);
+#game-menu .choices button, #game-menu .restart button, #game-menu .menu-invite button { font: 13px system-ui, sans-serif; color: #fffdf4; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.18);
 	border-radius: 8px; padding: 6px 11px; min-height: 32px; cursor: pointer; }
-#game-menu .choices button:hover:not(:disabled) { background: rgba(255,255,255,.16); }
+#game-menu .choices button:hover:not(:disabled), #game-menu .menu-invite button:hover:not(:disabled) { background: rgba(255,255,255,.16); }
 #game-menu .choices button.on { background: #ffd25a; color: #1b2a33; border-color: #ffd25a; font-weight: 600; }
 #game-menu .choices button:disabled { opacity: .45; cursor: default; }
 #game-menu .restart { position: sticky; bottom: -22px; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 14px -4px 0; padding: 10px 12px;
 	background: #2e4350; border: 1px solid #ffd25a; border-radius: 10px; font-size: 13px; }
-#game-menu .restart button.primary { background: #ffd25a; color: #1b2a33; border-color: #ffd25a; font-weight: 600; white-space: nowrap; }
+#game-menu .restart button.primary, #game-menu .menu-invite button.primary { background: #ffd25a; color: #1b2a33; border-color: #ffd25a; font-weight: 600; white-space: nowrap; }
 #game-menu .restart button[hidden] { display: none; }
 #game-menu .key-row { display: flex; align-items: center; gap: 16px; padding: 6px 0; }
 #game-menu kbd { min-width: 96px; text-align: center; font: 600 13px ui-monospace, monospace; background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.25);
@@ -179,6 +184,19 @@ body.touch #start { z-index: 5; font-size: 22px; padding: 0 24px; text-align: ce
 #touch .block { width: 54px; height: 54px; right: calc(200px + env(safe-area-inset-right)); bottom: calc(60px + env(safe-area-inset-bottom)); font-size: 24px; }
 #touch .roll { width: 54px; height: 54px; right: calc(112px + env(safe-area-inset-right)); bottom: calc(176px + env(safe-area-inset-bottom)); font-size: 26px; }
 #touch .crouch { width: 54px; height: 54px; right: calc(34px + env(safe-area-inset-right)); bottom: calc(194px + env(safe-area-inset-bottom)); font-size: 24px; }
+#touch .weapon { width: 54px; height: 54px; right: calc(200px + env(safe-area-inset-right)); bottom: calc(136px + env(safe-area-inset-bottom)); font-size: 24px; }
+
+/* the weapon wheel (E held: game.js, wheel.js) */
+#wheel { position: fixed; left: 50%; top: 50%; width: 360px; height: 360px; margin: -180px 0 0 -180px; z-index: 8; pointer-events: none;
+	border-radius: 50%; background: radial-gradient(circle, rgba(18,24,30,.15) 0 22%, rgba(18,24,30,.55) 23% 70%, transparent 71%); }
+#wheel[hidden] { display: none; }
+#wheel .item { position: absolute; width: 104px; height: 104px; margin: -52px 0 0 -52px; border-radius: 50%; display: flex; flex-direction: column;
+	align-items: center; justify-content: center; gap: 2px; color: #fffdf4; font: 600 12px system-ui, sans-serif; text-align: center;
+	background: rgba(18,24,30,.6); border: 2px solid rgba(255,255,255,.35); transition: transform .08s, background .08s; }
+#wheel .item .icon { font-size: 34px; line-height: 1; }
+#wheel .item kbd { font: 600 10px system-ui, sans-serif; opacity: .7; }
+#wheel .item.current { border-color: rgba(255,255,255,.8); }
+#wheel .item.sel { background: rgba(255,210,90,.6); transform: scale(1.12); border-color: #fffdf4; }
 
 /* the start menu */
 #title { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center;

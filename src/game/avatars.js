@@ -12,10 +12,11 @@ import { createAppearance } from '../engine/appearance.js';
  * @param {THREE.WebGPURenderer} o.renderer
  * @param {THREE.DirectionalLight} o.sun
  * @param {Function} o.baseModel — ( base name ) → [ url, options ] (main: the creator's bases)
- * @param {Function} [o.onPunch] — ( x, z, yaw ): one of them throws a punch (as their moves come in)
+ * @param {Function} [o.onSlam] — ( x, z, yaw, pose ): one of them lands a jumping slash
+ * @param {Function} [o.onPunch] — ( x, z, yaw, act, hero, id ): one of them throws a punch or swings (as their moves come in)
  * @param {boolean} [o.toon]
  */
-export function createAvatars( { scene, renderer, sun, baseModel, toon = true, onPunch = null } ) {
+export function createAvatars( { scene, renderer, sun, baseModel, toon = true, onPunch = null, onSlam = null } ) {
 
 	const avatars = new Map(); // id → { hero, base, look, loading, tag, proxy }
 	const tags = document.createElement( 'div' );
@@ -87,11 +88,17 @@ export function createAvatars( { scene, renderer, sun, baseModel, toon = true, o
 
 				const fresh = L.punch < 0 || A.punch < L.punch - 0.15;
 				L.punch = fresh ? A.punch : Math.min( Math.max( L.punch + dt, A.punch ), A.punchT );
-				if ( fresh ) onPunch?.( P.x, P.z, a.hero.yaw ); // (a punch of theirs starting: dummy.js)
+				if ( fresh ) onPunch?.( P.x, P.z, a.hero.yaw, A, a.hero, id ); // (a punch or swing of theirs starting: game.js)
 
 			} else L.punch = - 1;
 			if ( A.roll > 0 ) { L.roll = L.roll <= 0 || A.roll > L.roll + 0.15 ? A.roll : Math.max( Math.min( L.roll - dt, A.roll ), 1e-3 ); } else L.roll = 0;
-			X.act = { ...A, punch: L.punch, roll: L.roll };
+			// (their jumping slash: its clip time, run on at the rate they send; its slam, when their count of them moves)
+			if ( A.plunge >= 0 ) { L.plunge = L.plunge >= 0 && Math.abs( L.plunge - A.plunge ) < 0.3 ? Math.min( Math.max( L.plunge + dt * ( A.plRate ?? 0 ), A.plunge ), A.plunge + 0.3 ) : A.plunge; } else L.plunge = - 1;
+			if ( L.slam !== undefined && A.slam !== undefined && A.slam !== L.slam ) onSlam?.( P.x, P.z, a.hero.yaw, P );
+			L.slam = A.slam;
+			// (hit: their flinch, its clock run on here too)
+			if ( A.hit >= 0 ) L.hit = L.hit >= 0 && L.hit <= A.hit + 0.3 && L.hit >= A.hit - 0.3 ? L.hit + dt : A.hit; else L.hit = - 1;
+			X.act = { ...A, punch: L.punch, roll: L.roll, hit: L.hit, plunge: L.plunge };
 			a.hero.update( dt, X, { face: P.yaw, aim: !! P.aim } );
 
 			v.set( P.x, P.y + a.hero.eyeHeight + 0.35, P.z ).project( camera );
@@ -124,7 +131,8 @@ export function poseOf( player, hero, aim ) {
 		x: + player.x.toFixed( 3 ), y: + player.y.toFixed( 3 ), z: + player.z.toFixed( 3 ),
 		yaw: + ( hero ? hero.yaw : player.yaw + Math.PI ).toFixed( 3 ),
 		g: player.onGround ? 1 : 0, fly: player.fly ? 1 : 0, swim: player.swim ? 1 : 0, ck: + player.crouchK.toFixed( 2 ), aim: aim ? 1 : 0,
-		act: { crouch: a.crouch, roll: + a.roll.toFixed( 3 ), rollT: a.rollT, punch: + a.punch.toFixed( 3 ), punchT: a.punchT, side: a.side, block: a.block }
+		act: { crouch: a.crouch, roll: + a.roll.toFixed( 3 ), rollT: a.rollT, punch: + a.punch.toFixed( 3 ), punchT: + a.punchT.toFixed( 3 ), side: a.side, block: a.block,
+			weapon: a.weapon, combo: a.combo, hit: + a.hit.toFixed( 3 ), plunge: + a.plunge.toFixed( 3 ), plRate: + a.plRate.toFixed( 2 ), slam: a.slam }
 	};
 
 }
