@@ -13,7 +13,7 @@ export const loadLook = () => {
 };
 
 const SLIDERS = [
-	[ 'height', 'height' ], [ 'build', 'build (slim – muscular)' ], [ 'bust', 'bust' ], [ 'waist', 'waist' ], [ 'hips', 'hips' ], [ 'thighs', 'thighs' ]
+	[ 'height', 'height' ], [ 'build', 'build (slim – muscular)' ], [ 'bust', 'bust' ], [ 'waist', 'waist' ], [ 'hips', 'hips' ], [ 'glutes', 'glutes' ], [ 'thighs', 'thighs' ]
 ];
 // colour presets per group (null: as made)
 const SWATCHES = {
@@ -91,7 +91,7 @@ export function createCreator( { appearance, onClose = () => {}, onBase = null, 
 			const row = h( 'label', 'slider' );
 			row.append( h( 'span', null, label ) );
 			const input = document.createElement( 'input' );
-			Object.assign( input, { type: 'range', min: - 1, max: 1, step: 0.05, value: look[ key ] } );
+			Object.assign( input, { type: 'range', min: - 1, max: key === 'bust' ? 2 : 1, step: 0.05, value: look[ key ] } ); // (the bust: up to twice as far)
 			input.addEventListener( 'input', () => { look[ key ] = + input.value; update(); } );
 			row.append( input );
 			panel.append( row );
@@ -153,6 +153,9 @@ export function createCreator( { appearance, onClose = () => {}, onBase = null, 
 	const api = {
 		/** another character (a dropped VRM): its own appearance, the same look applied to it */
 		setAppearance( a ) { appearance = a; look = appearance.apply( look ); if ( ! panel.hidden ) render(); },
+		/** the look, as now; and set it (tests, tools: as if the sliders were moved) */
+		get look() { return structuredClone( look ); },
+		setLook( l ) { look = appearance.apply( l ); save(); if ( ! panel.hidden ) render(); },
 		get open() { return ! panel.hidden; },
 		toggle( v = panel.hidden ) { if ( v ) render(); panel.hidden = ! v; if ( ! v ) onClose(); }
 	};

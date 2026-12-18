@@ -6,16 +6,18 @@
 //   widens about it, its child bones don't inherit it, and nothing shears when the joints bend. Clothes are skinned
 //   to the same bones, so they follow. Build (arms, chest, shoulders, neck, legs), bust (the bust bones, where the
 //   model has them), waist, hips, thighs; height scales the whole model (character.js keeps her feet and eyes right).
+//   Glutes: the models have no bones there, so the mesh itself (its rest shape, which the skinning then moves) is
+//   pushed out behind each hip joint, fading out around it: a shape of its own, like a morph.
 // - parts: the long hair shown or hidden (a mesh by material name; the scalp cap, HairBack, stays).
 //
-// look = { base: 'girl' | 'boy' (creator.js BASES); height, build, bust, waist, hips, thighs: numbers (0: as made); colours: { hair, skin, eyes, top, bottoms,
+// look = { base: 'girl' | 'boy' (creator.js BASES); height, build, bust (−1 to 2), waist, hips, glutes, thighs: numbers (0: as made); colours: { hair, skin, eyes, top, bottoms,
 // shoes: '#rrggbb' or null (as made) }; hide: { hair: boolean } }
 
 import * as THREE from 'three/webgpu';
 import { texture, uv, vec2, vec3, vec4, max, min, mix, uniform } from 'three/tsl';
 
 export const DEFAULT_LOOK = {
-	base: 'girl', height: 0, build: 0, bust: 0, waist: 0, hips: 0, thighs: 0,
+	base: 'girl', height: 0, build: 0, bust: 0, waist: 0, hips: 0, glutes: 0, thighs: 0,
 	colours: { hair: null, skin: null, eyes: null, top: null, bottoms: null, shoes: null },
 	hide: { hair: false }
 };
@@ -131,6 +133,75 @@ export function createAppearance( hero ) {
 
 	};
 
+	// ---- glutes: each vertex behind a hip joint gets a direction to move (its rest shape, in the skeleton's bind space),
+	// the most at the cheek's middle and fading to nothing around it; the slider moves it that far
+	const glutes = []; // [ { attr, base: Float32Array, idx: [ vertex ], dir: Float32Array (xyz per idx) } ]
+	if ( skeleton ) {
+
+		const at = ( b ) => { const i = skeleton.bones.indexOf( b ); return i < 0 ? null : new THREE.Vector3().setFromMatrixPosition( bind[ i ].clone().invert() ); };
+		const hipsP = at( raw( 'hips' ) ), legL = at( raw( 'leftUpperLeg' ) ), legR = at( raw( 'rightUpperLeg' ) ), knee = at( raw( 'leftLowerLeg' ) );
+		const foot = at( raw( 'leftFoot' ) ), toe = at( raw( 'leftToes' ) );
+		if ( hipsP && legL && legR && knee && foot && toe ) {
+
+			const L = legL.distanceTo( knee ); // (the thigh's length: sizes the shape to the model)
+			const up = new THREE.Vector3( 0, 1, 0 ), back = toe.clone().sub( foot ).setY( 0 ).normalize().negate();
+			const side = new THREE.Vector3().crossVectors( up, back ).normalize();
+			const centres = [ legL, legR ].map( ( p ) => p.clone().addScaledVector( back, 0.02 * L ).addScaledVector( up, - 0.12 * L ) );
+			const R = { side: 0.36 * L, up: 0.42 * L, back: 0.5 * L }; // (how far around the cheek it reaches)
+			const seen = new Set(), v = new THREE.Vector3(), d = new THREE.Vector3();
+			vrm.scene.traverse( ( o ) => {
+
+				if ( ! o.isSkinnedMesh || ! o.geometry.attributes.position ) return;
+				if ( [].concat( o.material ).some( ( m ) => /HAIR/i.test( m.name ) ) ) return; // (hair hanging behind her stays as it is)
+				const attr = o.geometry.attributes.position;
+				if ( seen.has( attr ) ) return; // (primitives sharing one vertex list: moved once)
+				seen.add( attr );
+				const idx = [], dir = [];
+				for ( let i = 0; i < attr.count; i ++ ) {
+
+					v.fromBufferAttribute( attr, i ).applyMatrix4( o.bindMatrix );
+					let w = 0;
+					d.set( 0, 0, 0 );
+					for ( const c of centres ) {
+
+						const r = v.clone().sub( c ), b = r.dot( back ), s = r.dot( side ), u = r.dot( up );
+						const e = ( s / R.side ) ** 2 + ( u / R.up ) ** 2 + ( b / R.back ) ** 2;
+						if ( e >= 1 || b <= 0 ) continue;
+						// (the most at the back of the cheek: none at the side of the hip or between the legs)
+						const k = ( 1 - e ) ** 2 * THREE.MathUtils.smoothstep( b, 0, 0.25 * L );
+						if ( k <= w ) continue;
+						w = k;
+						// out, rounded: mostly back, a little to its own side and down
+						d.copy( back ).addScaledVector( side, 0.35 * Math.sign( s ) * Math.min( 1, Math.abs( s ) / R.side * 2 ) ).addScaledVector( up, - 0.15 ).normalize();
+
+					}
+					if ( w <= 1e-3 ) continue;
+					d.multiplyScalar( w * 0.16 * L ); // (at most ~6 cm for her)
+					d.applyMatrix3( new THREE.Matrix3().setFromMatrix4( o.bindMatrixInverse ) );
+					idx.push( i ); dir.push( d.x, d.y, d.z );
+
+				}
+				if ( idx.length ) glutes.push( { attr, base: Float32Array.from( idx.flatMap( ( i ) => [ attr.getX( i ), attr.getY( i ), attr.getZ( i ) ] ) ), idx, dir: Float32Array.from( dir ) } );
+
+			} );
+
+		}
+
+	}
+	let glutesNow = 0;
+	const setGlutes = ( g = 0 ) => {
+
+		if ( g === glutesNow ) return;
+		glutesNow = g;
+		for ( const { attr, base, idx, dir } of glutes ) {
+
+			for ( let j = 0; j < idx.length; j ++ ) attr.setXYZ( idx[ j ], base[ j * 3 ] + dir[ j * 3 ] * g, base[ j * 3 + 1 ] + dir[ j * 3 + 1 ] * g, base[ j * 3 + 2 ] + dir[ j * 3 + 2 ] * g );
+			attr.needsUpdate = true;
+
+		}
+
+	};
+
 	const parts = {};
 	vrm.scene.traverse( ( o ) => {
 
@@ -158,6 +229,7 @@ export function createAppearance( hero ) {
 		}
 
 		setBody( look );
+		setGlutes( look.glutes );
 		hero.setHeight( 1 + look.height * 0.1 );
 		for ( const [ p, list ] of Object.entries( parts ) ) for ( const o of list ) o.visible = ! look.hide[ p ];
 		return look;

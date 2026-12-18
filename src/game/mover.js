@@ -1,0 +1,109 @@
+// My character's movement through the world: Rapier's character controller (KinematicCharacterController), in a
+// small world of my own — not the shared one (sim.js), which only one player steps. It holds what she can bump into
+// near her: the trees, bushes, rocks and lanterns (world.colliders: circles, so tall cylinders), the crates and balls
+// where I see them, and the training dummies. She slides along them, steps up onto anything low (≤ 30 cm), and stands
+// on crates.
+//
+// The ground itself isn't in it: game.js keeps her on the terrain's exact height (groundAt: the hills, the bridges'
+// decks, the wading depth in water), as the world is drawn. The controller handles everything above the ground.
+//
+// Each player moves themselves (positions over the network as before); the shared world's copy of me, the capsule
+// that pushes the crates (physics.js setPlayer), is a little wider than this one, so walking into a crate still
+// shoves it on whoever's machine runs the world.
+
+import { initPhysics, rapier } from '../sim/physics.js';
+
+const CELL = 16; // m: obstacle cells kept around her (3 × 3)
+const STEP = 0.3, SNAP = 0.2; // m: steps she walks up; how far down she keeps to what she's standing on
+
+export async function createMover( { heightAt, obstacles, radius = 0.35, height = 1.6 } ) {
+
+	await initPhysics();
+	const R = rapier();
+	const world = new R.World( { x: 0, y: 0, z: 0 } );
+	const half = height / 2 - radius;
+	const body = world.createRigidBody( R.RigidBodyDesc.kinematicPositionBased() );
+	const me = world.createCollider( R.ColliderDesc.capsule( half, radius ), body );
+	const kcc = world.createCharacterController( 0.02 );
+	kcc.setUp( { x: 0, y: 1, z: 0 } );
+	kcc.setSlideEnabled( true );
+	kcc.enableAutostep( STEP, 0.15, true );
+	kcc.enableSnapToGround( SNAP );
+	kcc.setMaxSlopeClimbAngle( 50 * Math.PI / 180 );
+	kcc.setMinSlopeSlideAngle( 40 * Math.PI / 180 );
+
+	// obstacles by cell, made as she comes near, dropped when she's gone
+	const grid = new Map();
+	const cellKey = ( i, j ) => ( i + 4096 ) * 8192 + j + 4096;
+	for ( const o of obstacles ) {
+
+		const k = cellKey( Math.floor( o[ 0 ] / CELL ), Math.floor( o[ 1 ] / CELL ) );
+		if ( ! grid.has( k ) ) grid.set( k, [] );
+		grid.get( k ).push( o );
+
+	}
+	const cells = new Map(); // key → colliders
+	const keepCells = ( x, z ) => {
+
+		const ci = Math.floor( x / CELL ), cj = Math.floor( z / CELL ), want = new Set();
+		for ( let i = - 1; i <= 1; i ++ ) for ( let j = - 1; j <= 1; j ++ ) {
+
+			const k = cellKey( ci + i, cj + j );
+			want.add( k );
+			if ( cells.has( k ) ) continue;
+			cells.set( k, ( grid.get( k ) ?? [] ).map( ( [ ox, oz, r ] ) =>
+				world.createCollider( R.ColliderDesc.cylinder( 3, r ).setTranslation( ox, heightAt( ox, oz ) + 2.5, oz ) ) ) );
+
+		}
+		for ( const [ k, list ] of cells ) if ( ! want.has( k ) ) { for ( const c of list ) world.removeCollider( c, false ); cells.delete( k ); }
+
+	};
+
+	// the things that move (crates, balls) and the other things to bump into: by key, placed each frame
+	const things = new Map(); // key → { collider, seen }
+	let frame = 0;
+	/** desc: { shape: 'box' | 'ball' | 'cylinder', size: [ x, y, z ] | [ r ] | [ r, h ] }; pose: [ x, y, z, qx, qy, qz, qw ] */
+	const setThing = ( key, desc, pose ) => {
+
+		let t = things.get( key );
+		if ( ! t ) {
+
+			const shape = desc.shape === 'ball' ? R.ColliderDesc.ball( desc.size[ 0 ] )
+				: desc.shape === 'cylinder' ? R.ColliderDesc.cylinder( desc.size[ 1 ] / 2, desc.size[ 0 ] )
+					: R.ColliderDesc.cuboid( desc.size[ 0 ] / 2, desc.size[ 1 ] / 2, desc.size[ 2 ] / 2 );
+			t = { collider: world.createCollider( shape ) };
+			things.set( key, t );
+
+		}
+		t.collider.setTranslation( { x: pose[ 0 ], y: pose[ 1 ], z: pose[ 2 ] } );
+		t.collider.setRotation( pose.length > 3 ? { x: pose[ 3 ], y: pose[ 4 ], z: pose[ 5 ], w: pose[ 6 ] } : { x: 0, y: 0, z: 0, w: 1 } );
+		t.seen = frame;
+
+	};
+
+	return {
+
+		setThing,
+
+		/**
+		 * moves her (feet at x, y, z) by d ({ x, y, z }) as far as the things around her let her: where she ends up,
+		 * and whether she's standing on one of them
+		 */
+		move( x, y, z, d ) {
+
+			frame ++;
+			for ( const [ k, t ] of things ) if ( t.seen < frame - 1 ) { world.removeCollider( t.collider, false ); things.delete( k ); } // (gone)
+			keepCells( x, z );
+			body.setTranslation( { x, y: y + height / 2, z }, true );
+			world.step(); // (no gravity, nothing dynamic: only brings its search structure up to date with the moves above)
+			kcc.computeColliderMovement( me, d );
+			const m = kcc.computedMovement();
+			return { x: x + m.x, y: y + m.y, z: z + m.z, onThing: kcc.computedGrounded() };
+
+		},
+
+		dispose() { kcc.free(); world.free(); }
+
+	};
+
+}

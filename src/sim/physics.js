@@ -17,6 +17,8 @@ const GRAVITY = - 16; // (the player's own jump uses 16 m/s²: things fall alike
 const ROLL_BARE = 0.02, ROLL_GRASS = 0.05;
 
 let ready = null;
+/** the Rapier module, once initPhysics has loaded it (null before) */
+export const rapier = () => RAPIER;
 export const initPhysics = () => ( ready ??= import( '@dimforge/rapier3d-compat' ).then( async ( m ) => { RAPIER = m.default; await RAPIER.init(); warmUp(); } ) );
 
 // Rapier's first step in a page costs ~55 ms (its WebAssembly compiled on first use; later ones: < 1 ms, any world).
@@ -163,14 +165,16 @@ export function createPhysics( ground ) {
 
 	}
 
-	// players: kinematic capsules (0.35 m radius, 1.6 m tall) moved to where they are; gone after 2 s unseen
+	// players: kinematic capsules (1.6 m tall, 0.45 m radius: 10 cm wider than the one each player moves with,
+	// game/mover.js, which stops at a crate — so this one reaches into it and shoves it) moved to where they are;
+	// gone after 2 s unseen
 	function setPlayer( id, x, y, z, now ) {
 
 		let p = players.get( id );
 		if ( ! p ) {
 
 			const body = world.createRigidBody( RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation( x, y + 0.8, z ) );
-			const collider = world.createCollider( RAPIER.ColliderDesc.capsule( 0.45, 0.35 ), body );
+			const collider = world.createCollider( RAPIER.ColliderDesc.capsule( 0.35, 0.45 ), body );
 			p = { body, collider };
 			players.set( id, p );
 

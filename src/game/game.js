@@ -48,6 +48,7 @@ import { createAvatars, poseOf } from './avatars.js';
 import { createBodiesView } from './bodies.js';
 import { createDummies } from './dummy.js';
 import { createLockOn } from './lockon.js';
+import { createMover } from './mover.js';
 import { createSessionUI } from '../ui/session-ui.js';
 import { createChat } from '../ui/chat.js';
 import { createGameMenu } from '../ui/game-menu.js';
@@ -728,6 +729,17 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	player.y = groundAt( player.x, player.z );
 	if ( q.has( 'y' ) ) { player.fly = true; player.y += num( 'y', 0 ); }
 	const RADIUS = 0.35;
+	// her movement: Rapier's character controller (mover.js), once loaded (the shared world loaded Rapier already);
+	// until then (or if it fails) the old way: pushed out of circles (collide)
+	let mover = null;
+	createMover( { heightAt: world.heightAt, obstacles: world.colliders, radius: RADIUS } ).then( ( m ) => { mover = m; }, ( e ) => console.warn( 'mover:', e ) );
+	// what she can bump into, besides the trees and rocks: the crates and balls as I see them, the dummies
+	const placeThings = () => {
+
+		for ( const b of sim.bodies.values() ) mover.setThing( 'body-' + b.id, b.desc, sim.where( b ) );
+		for ( const d of dummies?.list ?? [] ) mover.setThing( d.key, { shape: 'cylinder', size: [ d.radius, d.height ] }, [ d.x, d.y + d.height / 2, d.z ] );
+
+	};
 	let EYE = hero ? hero.eyeHeight : 1.65;
 	// the camera: third person (behind her, orbiting with the mouse, pulled in where the ground is in the way) or
 	// first person (her eyes; she's then seen only by her shadow). V switches; URL cam=1 starts in first person
@@ -820,7 +832,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		if ( stunned ) a.crouch = false;
 		const fighting = a.block || a.punch >= 0;
 		const run = ( k.has( 'ShiftLeft' ) || k.has( 'ShiftRight' ) || ( st?.run ?? false ) ) && ! a.crouch && ! a.block;
-		const speed = player.fly ? ( run ? 160 : 20 ) : player.swim ? ( run ? 4 : 2.4 ) : a.crouch ? 1.2 : ( run ? 9.9 : 2 ) * ( fighting ? 0.5 : 1 );
+		const speed = player.fly ? ( run ? 160 : 20 ) : player.swim ? ( run ? 4 : 2.4 ) : a.crouch ? 1.2 : ( run ? 9.9 : 2 ) * ( fighting ? 0.7 : 1 );
 		if ( a.punch >= 0 && ( a.punch += dt ) > a.punchT ) a.punch = - 1;
 		player.crouchK += ( ( a.crouch ? 1 : 0 ) - player.crouchK ) * ( 1 - Math.exp( - 12 * dt ) );
 		let fx = 0, fz = 0;
@@ -830,36 +842,50 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		if ( ! amount && st ) { const m = Math.hypot( st.x, st.y ); if ( m > 0.12 ) { fx = st.x; fz = st.y; amount = Math.min( 1, ( m - 0.12 ) / 0.8 ); } }
 		if ( stunned ) amount = 0;
 		const len = Math.hypot( fx, fz ) || 1, s = Math.sin( player.yaw ), c = Math.cos( player.yaw );
+		let mx, mz; // (this frame's step along the ground)
 		if ( a.roll > 0 ) {
 
 			// rolling: its own direction, a burst easing off; the keys wait
 			const v = 8 * ( 1 - 0.65 * ( 1 - a.roll / a.rollT ) );
-			player.x += a.rx * v * dt; player.z += a.rz * v * dt;
+			mx = a.rx * v * dt; mz = a.rz * v * dt;
 			a.roll = Math.max( 0, a.roll - dt );
 
 		} else {
 
-			player.x += ( fx * c + fz * s ) / len * speed * amount * dt;
-			player.z += ( - fx * s + fz * c ) / len * speed * amount * dt;
+			mx = ( fx * c + fz * s ) / len * speed * amount * dt;
+			mz = ( - fx * s + fz * c ) / len * speed * amount * dt;
 
 		}
-		if ( ! player.fly ) collide();
-		else { const lim = world.half - 4; player.x = THREE.MathUtils.clamp( player.x, - lim, lim ); player.z = THREE.MathUtils.clamp( player.z, - lim, lim ); }
-		const ground = groundAt( player.x, player.z, player.y );
+		const lim = world.half - 4;
 		if ( player.fly ) {
 
+			player.x = THREE.MathUtils.clamp( player.x + mx, - lim, lim ); player.z = THREE.MathUtils.clamp( player.z + mz, - lim, lim );
 			if ( k.has( 'Space' ) ) player.y += speed * dt;
 			if ( k.has( 'KeyC' ) ) player.y -= speed * dt;
-			player.y = Math.max( player.y, ground );
+			player.y = Math.max( player.y, groundAt( player.x, player.z, player.y ) );
 
 		} else {
 
-			if ( player.onGround && ! player.swim && a.roll <= 0 && ! stunned && k.has( 'Space' ) ) { player.vy = 5.2; player.onGround = false; }
+			if ( player.onGround && ! player.swim && a.roll <= 0 && ! stunned && k.has( 'Space' ) ) { player.vy = 5.8; player.onGround = false; }
 			player.vy -= 16 * dt;
-			player.y += player.vy * dt;
+			// the step: through what's around her (mover.js: slides along it, steps up onto it, stands on it)
+			let onThing = false;
+			if ( mover ) {
+
+				placeThings();
+				const dy = player.vy * dt, r = mover.move( player.x, player.y, player.z, { x: mx, y: dy, z: mz } );
+				if ( dy > 0 && r.y - player.y < dy * 0.5 ) player.vy = 0; // (her head hit something)
+				player.x = THREE.MathUtils.clamp( r.x, - lim, lim ); player.z = THREE.MathUtils.clamp( r.z, - lim, lim ); player.y = r.y;
+				onThing = r.onThing && player.vy <= 0;
+
+			} else { player.x += mx; player.z += mz; collide(); player.y += player.vy * dt; }
+			// the ground: the terrain, the bridges, the wading depth (exact, as drawn: not in the controller's world)
+			const ground = groundAt( player.x, player.z, player.y );
 			const wasUp = ! player.onGround;
 			if ( player.y <= ground ) { player.y = ground; player.vy = 0; player.onGround = true; }
-			else if ( player.onGround && player.y - ground < 0.4 ) player.y = ground; // walking downhill
+			else if ( onThing ) { player.vy = 0; player.onGround = true; } // (on a crate, say)
+			else if ( player.onGround && player.y - ground < 0.4 ) { player.y = ground; player.vy = 0; } // walking downhill
+			else player.onGround = false; // (off an edge)
 			// deep water (the ground there is the wading depth): swimming, unless on a bridge's deck
 			player.swim = SEA - world.heightAt( player.x, player.z ) > SWIM_DEPTH && player.y <= SEA - SWIM_DEPTH + 0.01 && world.deckAt( player.x, player.z ) < player.y - 0.7;
 			if ( player.swim ) a.roll = 0;
@@ -1630,7 +1656,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	session?.setReady(); // (now I can be chosen to run the world; the host takes it at once)
 
 	frame();
-	window.__game = { lockOn, get dummies() { return dummies; }, get voice() { return voice; }, talk, camera, minimap, fullMap, mapMs, mapMarkers, get waypoint() { return waypoint; }, get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
+	window.__game = { lockOn, groundAt, get mover() { return mover; }, get dummies() { return dummies; }, get voice() { return voice; }, talk, camera, minimap, fullMap, mapMs, mapMarkers, get waypoint() { return waypoint; }, get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
 	window.__forest = { csm, get gpu() { return { render: gpuRender, compute: gpuCompute }; }, setCharacter, get hero() { return hero; }, renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { timeAct( { hour: h } ); sim.clock.hour = hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { timeAct( { dayStep: d - day } ); sim.clock.day = day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
 	window.renderer = renderer; // tools/page-eval.mjs waits for it
 	requestAnimationFrame( loop );
