@@ -91,6 +91,7 @@ export function createAvatars( { scene, renderer, sun, baseModel, toon = true } 
 				const text = p.name + ( p.away ? ' · away' : '' );
 				if ( a.tag.textContent !== text ) a.tag.textContent = text;
 				a.tag.classList.toggle( 'away', p.away );
+				a.tag.classList.toggle( 'talking', !! p.talking );
 
 			}
 

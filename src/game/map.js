@@ -188,6 +188,7 @@ export function createMinimap( { layers, onClick = null } ) {
 
 	const root = document.createElement( 'div' );
 	root.id = 'minimap';
+	root.className = 'waiting'; // (until the first drawing: no empty disc and pill on the loading screen)
 	root.innerHTML = '<canvas></canvas><div class="coords"><span class="xz"></span><span class="wp"></span></div>';
 	document.body.appendChild( root );
 	const cv = root.querySelector( 'canvas' ), ctx = cv.getContext( '2d' );
@@ -299,6 +300,7 @@ export function createMinimap( { layers, onClick = null } ) {
 
 			const t = `X ${ fmt( x ) }   Z ${ fmt( z ) }   ${ bearingName( heading ) }`;
 			if ( t !== shownXZ ) { xz.textContent = t; shownXZ = t; }
+			root.classList.remove( 'waiting' );
 			const w = waypoint ? `◆ ${ waypoint >= 1000 ? ( waypoint / 1000 ).toFixed( 1 ) + ' km' : Math.round( waypoint ) + ' m' }` : '';
 			if ( w !== shownWp ) { wp.textContent = w; wp.hidden = ! w; shownWp = w; }
 

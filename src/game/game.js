@@ -40,6 +40,7 @@ import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
 import { createWorld, sunDirUniform, sunColorUniform, skyZenithUniform, skyHorizonUniform, SEA, cloudsOn, cloudCover, leafLight, cloudField, CLOUD_ALT, CLOUD_EDGE } from '../engine/world.js';
 import { createSim, startingBodies } from '../sim/sim.js';
 import { connect } from '../net/coop.js';
+import { createVoice } from '../net/voice.js';
 import { Session } from '../net/session.js';
 import { NetlibTransport } from '../net/transport.js';
 import { createAvatars, poseOf } from './avatars.js';
@@ -48,6 +49,7 @@ import { createSessionUI } from '../ui/session-ui.js';
 import { createChat } from '../ui/chat.js';
 import { createGameMenu } from '../ui/game-menu.js';
 import { loadParams, saveSetting, clearSettings } from './settings.js';
+import { saved } from './name.js';
 import { paintMap, createMinimap, createFullMap } from './map.js';
 
 const q = loadParams(); // (the saved settings, then the URL's: settings.js)
@@ -134,7 +136,7 @@ const START_HOUR = 15.5; // (the moon's phase counts days from here: the same on
 export async function startGame( { seed, session = null, welcomeSnap = null, name = 'player', cheats = false } ) {
 
 	start.classList.remove( 'hidden' );
-	hud.textContent = 'loading…';
+	hud.textContent = ''; // (the loading screen says what's happening)
 
 
 	if ( ! navigator.gpu ) {
@@ -157,10 +159,26 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	document.body.prepend( renderer.domElement );
 	await renderer.init();
 
-	start.textContent = 'generating the world…';
+	// the loading screen: what's happening and a bar (f: 0 … 1 of the whole load; null keeps the bar where it is)
+	let loadBar = null, loadText = null;
+	const loading = ( text, f = null ) => {
+
+		if ( ! loadBar || ! start.contains( loadBar ) ) {
+
+			start.innerHTML = '<div class="loading"><div class="what"></div><div class="bar"><i></i></div><div class="seed"></div></div>';
+			loadBar = start.querySelector( '.bar i' ); loadText = start.querySelector( '.what' );
+			start.querySelector( '.seed' ).textContent = 'world seed ' + seed;
+
+		}
+
+		loadText.textContent = text;
+		if ( f != null ) loadBar.style.width = ( Math.max( 0, Math.min( 1, f ) ) * 100 ).toFixed( 1 ) + '%';
+
+	};
+	loading( 'generating the world', 0 );
 	await new Promise( ( r ) => setTimeout( r, 0 ) );
 	const t0 = performance.now();
-	const world = await createWorld( { seed, cell: cfg.cell, grassLevel: cfg.grass, grassWind: cfg.wind, grassThin: q.has( 'thin' ) ? num( 'thin', 10 ) : null, treeRing: num( 'treeRing', 3 ), impostors: cfg.impostors, bushShadows: ( q.get( 'bushShadows' ) ?? ( touch ? '0' : '1' ) ) === '1', canopyGrass: num( 'canopyGrass', touch ? 0.65 : 0.45 ), viewHeight: cfg.height, pipeline, renderer, onProgress: ( t ) => { start.textContent = 'generating the world… ' + t; } } );
+	const world = await createWorld( { seed, cell: cfg.cell, grassLevel: cfg.grass, grassWind: cfg.wind, grassThin: q.has( 'thin' ) ? num( 'thin', 10 ) : null, treeRing: num( 'treeRing', 3 ), impostors: cfg.impostors, bushShadows: ( q.get( 'bushShadows' ) ?? ( touch ? '0' : '1' ) ) === '1', canopyGrass: num( 'canopyGrass', touch ? 0.65 : 0.45 ), viewHeight: cfg.height, pipeline, renderer, onProgress: ( t, f ) => loading( t, f == null ? null : f * 0.8 ) } );
 	const buildMs = performance.now() - t0;
 	const { scene, sun } = world;
 	// the sun's shadow map: 4096² over 140 m (3.4 cm texels); touch screens 2048² (6.8 cm), shadow= to choose
@@ -214,7 +232,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	}
 	let shadowN = 0;
 	// the player's character (character.js); without it (failed to load), first person only
-	start.textContent = 'loading the character…';
+	loading( 'loading the character', 0.84 );
 	const here = BASE;
 	// her own key light (herolight.js): the sun copied, with a small sharp shadow map of the world only; she casts
 	// into the sun's map from her own layers. heroLight=0: the scene's sun on her as on the rest (and its coarse
@@ -527,14 +545,19 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// ---------------------------------------------------------------- the shared simulation
 	// the clock (time of day, days) and the crates and balls: one player's machine runs it (session.js chooses), the
 	// others apply its snapshots. Solo: mine, always. Its ground: the world's terrain, trunks and rocks
-	start.textContent = 'loading physics…';
+	loading( 'loading physics', 0.9 );
 	// (grassAt: the meadows' grass, from the seed — the same on every machine: it slows a rolling ball)
 	const ground = { heightAt: world.heightAt, trunks: world.colliders, sea: SEA, grassAt: ( x, z ) => world.bioAt( x, z, 2 ) };
 	// (the clock carries the fog and the cloud cover too: cheats change them for everyone; cover null: the weather's)
 	const sim = await createSim( { physics: true, ground, clock: { hour: cfg.time, day: 0, rate: SPEEDS[ speed ].rate, scrub: 0, fog: fogIndex, cover: q.has( 'cover' ) ? num( 'cover', 0.5 ) : null } } );
 	sim.prediction = q.get( 'predict' ) !== '0'; // (predict=0: my pushes wait for whoever runs the world — to compare)
 	let coop = null;
-	const ui = createSessionUI( { onOpen: () => openToFriends(), onPanel: () => ( menu.isOpen && menu.page === 'players' ? menu.close() : openMenu( 'players' ) ) } );
+	// voice chat (voice.js): over the players' connections, when the host turned it on (session.config.voice); my
+	// microphone push-to-talk (T, or the 🎤 button), open, or off — Settings → Game
+	let voice = null;
+	const VOICE_VOLS = [ 0, 0.5, 1, 1.5 ];
+	let micInput = [ 'ptt', 'open', 'off' ].includes( q.get( 'mic' ) ) ? q.get( 'mic' ) : 'ptt', voiceVol = VOICE_VOLS[ THREE.MathUtils.clamp( num( 'voiceVol', 2 ), 0, 3 ) ];
+	const ui = createSessionUI( { voice: () => voice, onOpen: () => openToFriends(), onPanel: () => ( menu.isOpen && menu.page === 'players' ? menu.close() : openMenu( 'players' ) ) } );
 	// chat: while its line is open, the keys are for typing (she stops where she is); after, back to walking. A line
 	// starting with ! is a command (below: !help)
 	let onCommand = null, onConfig = null;
@@ -548,6 +571,9 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		session = s;
 		coop = connect( s, sim );
+		voice?.close();
+		voice = createVoice( { transport: s.t, session: s, players: coop.players } );
+		voice.input = micInput; voice.volume = voiceVol;
 		ui.attach( s );
 		chat.attach( s );
 		s.on( 'config', () => onConfig?.() ); // (cheats allowed or not)
@@ -558,10 +584,12 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	if ( ! session || session.isOwner ) startingBodies( sim, ground, world.spawn );
 	if ( welcomeSnap ) sim.apply( welcomeSnap, performance.now(), true );
 	if ( session ) attach( session ); else sim.start( null );
-	// a solo world opened to friends (Baldur's Gate style): a session hosted now, with this world as it is
+	// a solo world opened to friends (Baldur's Gate style): a session hosted now, with this world as it is; voice chat
+	// as last chosen on the title screen
+	const hostVoice = () => { try { return JSON.parse( saved( 'world' ) )?.voice ?? 'proximity'; } catch { return 'proximity'; } };
 	const openToFriends = async () => {
 
-		const s = await Session.host( { transport: new NetlibTransport(), name, look: loadLook(), seed, config: { physics: true, cheats: soloCheats } } );
+		const s = await Session.host( { transport: new NetlibTransport(), name, look: loadLook(), seed, config: { physics: true, cheats: soloCheats, voice: hostVoice() } } );
 		sim.stop(); // (the session decides who runs it: me, as soon as I'm ready — at once)
 		attach( s );
 		s.setReady();
@@ -894,7 +922,16 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		menu.refresh();
 
 	};
-	onConfig = cheatsChanged;
+	let voiceShown = session?.config.voice ?? null;
+	onConfig = () => {
+
+		cheatsChanged();
+		const v = session?.config.voice ?? 'none';
+		if ( voiceShown !== null && v !== voiceShown ) chat.system( v === 'none' ? 'Voice chat is off' : `Voice chat: ${ v }${ micInput === 'ptt' ? ' — hold T to talk' : '' }` );
+		voiceShown = v;
+		updateVoiceHud();
+
+	};
 	const setCheats = ( on ) => {
 
 		if ( ! canAllowCheats() ) return;
@@ -1066,8 +1103,12 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		{ label: 'All settings', action: () => { if ( confirm( 'Put every setting back to its default?' ) ) { clearSettings(); restartGame(); } }, text: 'reset to defaults' }
 	];
 	const gameRows = [
+		{ heading: 'controls' },
 		{ label: 'Camera', options: [ 'third person', 'first person' ], get: () => ( thirdPerson ? 0 : 1 ), set: ( i ) => { setView( i === 0 ); saveSetting( 'cam', i ); } },
 		{ label: 'Look sensitivity', options: SENS.map( ( s ) => s + '×' ), get: () => near( SENS, sens ), set: ( i ) => { sens = SENS[ i ]; saveSetting( 'sens', sens ); } },
+		{ heading: 'voice chat' },
+		{ label: 'Microphone', options: [ 'push to talk (T)', 'open', 'off' ], get: () => [ 'ptt', 'open', 'off' ].indexOf( micInput ), set: ( i ) => { micInput = [ 'ptt', 'open', 'off' ][ i ]; if ( voice ) voice.input = micInput; saveSetting( 'mic', micInput ); updateVoiceHud(); }, hint: 'open: always on (headphones help)' },
+		{ label: 'Voices', options: [ 'off', '50 %', '100 %', '150 %' ], get: () => VOICE_VOLS.indexOf( voiceVol ), set: ( i ) => { voiceVol = VOICE_VOLS[ i ]; if ( voice ) voice.volume = voiceVol; saveSetting( 'voiceVol', i ); } },
 		{ heading: 'minimap' },
 		{ label: 'Minimap', options: onOff, get: () => ( minimap.visible ? 1 : 0 ), set: ( i ) => toggleMinimap( i === 1 ), hint: 'M' },
 		{ label: 'Zoom', options: [ 'close', 'medium', 'far' ], get: () => MAP_ZOOMS.indexOf( minimap.mPerPx ), set: ( i ) => { minimap.mPerPx = MAP_ZOOMS[ i ]; saveSetting( 'mapZoom', i ); } },
@@ -1080,10 +1121,10 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	controls.className = 'controls';
 	const keyRows = touch ? [
 		[ 'left thumb', 'move (push further: run)' ], [ '⤒', 'jump' ], [ '✊', 'punch' ], [ '⛨', 'block (hold)' ], [ '↻', 'dodge roll' ], [ '⤓', 'crouch' ],
-		[ '👁', 'third / first person' ], [ 'right side', 'look around' ], [ '💬', 'chat' ], [ '👥', 'players' ], [ 'minimap', 'the full map' ], [ '☰', 'this menu' ]
+		[ '👁', 'third / first person' ], [ 'right side', 'look around' ], [ '💬', 'chat' ], [ '🎤', 'push to talk (hold)' ], [ '👥', 'players' ], [ 'minimap', 'the full map' ], [ '☰', 'this menu' ]
 	] : [
 		[ 'W A S D', 'move' ], [ 'Shift', 'run' ], [ 'Space', 'jump' ], [ 'C', 'crouch (hold)' ], [ 'Z', 'dodge roll' ], [ 'left click', 'punch' ],
-		[ 'right click', 'block (hold)' ], [ 'V', 'third / first person' ], [ 'M', 'minimap on / off' ], [ 'Enter', 'chat' ], [ 'Tab', 'players' ], [ 'Esc', 'this menu' ]
+		[ 'right click', 'block (hold)' ], [ 'V', 'third / first person' ], [ 'M', 'minimap on / off' ], [ 'T', 'push to talk (hold)' ], [ 'Enter', 'chat' ], [ 'Tab', 'players' ], [ 'Esc', 'this menu' ]
 	];
 	for ( const [ k, what ] of keyRows ) {
 
@@ -1099,6 +1140,30 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	tip.className = 'tip';
 	tip.textContent = 'The full map is in this menu (or click the minimap): click it to set a waypoint — your friends see it in your colour. Deep water: you swim. When the host allows cheats, type !help in the chat for the commands (flying, time of day, the moon, the weather).';
 	controls.append( tip );
+	// ---------------------------------------------------------------- the voice HUD: a pill (bottom right; a button to
+	// hold on a touch screen) — hold T to talk / talking / open mic / microphone blocked; hidden without voice chat
+	const voiceHud = document.createElement( 'button' );
+	voiceHud.id = 'voice-hud'; voiceHud.hidden = true;
+	document.body.appendChild( voiceHud );
+	const talk = ( on ) => { voice?.talk( on ); updateVoiceHud(); };
+	for ( const t of [ 'click', 'mousedown' ] ) voiceHud.addEventListener( t, ( e ) => e.stopPropagation() );
+	voiceHud.addEventListener( 'pointerdown', ( e ) => { e.preventDefault(); e.stopPropagation(); voiceHud.setPointerCapture?.( e.pointerId ); talk( true ); } );
+	for ( const t of [ 'pointerup', 'pointercancel', 'lostpointercapture' ] ) voiceHud.addEventListener( t, () => talk( false ) );
+	let voiceHudText = '';
+	function updateVoiceHud() {
+
+		const st = voice?.state ?? 'none';
+		const on = st !== 'none' && st !== 'unavailable' && micInput !== 'off';
+		voiceHud.hidden = ! on;
+		if ( ! on ) return;
+		const tx = voice.transmitting;
+		const text = st === 'denied' ? '🎤 microphone blocked' : st === 'asking' ? '🎤 allow the microphone…' : micInput === 'open' ? ( voice.speaking ? '🎤 talking' : '🎤 open mic' ) : tx ? '🎤 talking' : touch ? '🎤 hold to talk' : '🎤 hold T to talk';
+		if ( text !== voiceHudText ) { voiceHud.textContent = text; voiceHudText = text; }
+		voiceHud.classList.toggle( 'live', tx );
+		voiceHud.classList.toggle( 'blocked', st === 'denied' );
+
+	}
+
 	// ---------------------------------------------------------------- the map (map.js): the minimap (M) and the menu's
 	// Map page, painted from the world's grids — the far land darker, under the world. Players in their colours (by
 	// when they joined); a waypoint, set on the full map, goes out in my pose: the others see it in my colour
@@ -1159,7 +1224,9 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		pages: {
 			players: { title: 'Players', el: players, rows: [
 				{ label: 'Allow cheats', options: onOff, get: () => ( cheatsOn() ? 1 : 0 ), set: ( i ) => setCheats( i === 1 ), disabled: () => ! canAllowCheats(),
-					hint: 'chat commands for everyone here: flying, time of day, moon, weather (!help)' + ( canAllowCheats() ? '' : ' — the host decides' ) }
+					hint: 'chat commands for everyone here: flying, time of day, moon, weather (!help)' + ( canAllowCheats() ? '' : ' — the host decides' ) },
+				{ label: 'Voice chat', options: [ 'none', 'proximity', 'global' ], get: () => [ 'none', 'proximity', 'global' ].indexOf( session?.config.voice ?? 'none' ), set: ( i ) => session?.setConfig( { voice: [ 'none', 'proximity', 'global' ][ i ] } ),
+					disabled: () => ! session?.isOwner, show: () => !! session, hint: 'proximity: voices come from the characters and fade with distance' }
 			] },
 			settings: { title: 'Settings', tabs: { Graphics: graphicsRows, Game: gameRows } },
 			controls: { title: 'Controls', el: controls },
@@ -1180,7 +1247,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		if ( creator?.open ) toggleCreator( false );
 		menu.open( page );
 		menuOpenedAt = performance.now();
-		player.keys.clear(); moves.block( false );
+		player.keys.clear(); moves.block( false ); talk( false );
 		start.classList.add( 'hidden' );
 		if ( document.pointerLockElement ) document.exitPointerLock();
 
@@ -1332,12 +1399,13 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			case 'KeyZ': if ( ! e.repeat ) moves.roll(); break;
 			case 'KeyV': setView( ! thirdPerson ); break;
 			case 'KeyM': if ( ! e.repeat ) toggleMinimap(); break;
+			case 'KeyT': if ( ! e.repeat ) talk( true ); break;
 
 		}
 
 	} );
-	window.addEventListener( 'keyup', ( e ) => { player.keys.delete( e.code ); } );
-	window.addEventListener( 'blur', () => { player.keys.clear(); moves.block( false ); } );
+	window.addEventListener( 'keyup', ( e ) => { player.keys.delete( e.code ); if ( e.code === 'KeyT' ) talk( false ); } );
+	window.addEventListener( 'blur', () => { player.keys.clear(); moves.block( false ); talk( false ); } );
 
 	// ---------------------------------------------------------------- frame
 	const frame = () => {
@@ -1432,6 +1500,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		if ( coop ) coop.frame( dt, now, me ); else { sim.setPlayer( 'me', me.x, me.y, me.z ); sim.update( dt, now ); }
 		avatars.update( dt, coop?.players ?? new Map(), camera, innerWidth, innerHeight );
 		bodiesView.update( now );
+		voice?.update( camera );
+		if ( n % 6 === 0 ) updateVoiceHud();
 		if ( n % 2 === 0 ) minimap.draw( { x: player.x, z: player.z, heading: - player.yaw, markers: mapMarkers(), waypoint: waypoint && Math.hypot( waypoint[ 0 ] - player.x, waypoint[ 1 ] - player.z ) } );
 		world.time.value += dt;
 		// the clock is the shared one; the weather follows it (the same sky for everyone: ~310 s of weather a game hour)
@@ -1471,7 +1541,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// the first seconds, the world meanwhile drawn without GPU culling: ~300 ms frames) and compile the scene's
 	// shaders in the background, for the scene pass's target and outputs (otherwise compiled in the first frames,
 	// twice — the standard pipeline's, then the meshlet pipeline's — stalling the GPU for seconds each time)
-	start.textContent = 'preparing shaders…';
+	loading( 'preparing shaders', 0.94 );
 	camera.position.set( player.x, player.y + EYE, player.z );
 	camera.rotation.set( player.pitch, player.yaw, 0 );
 	camera.updateMatrixWorld();
@@ -1488,7 +1558,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	session?.setReady(); // (now I can be chosen to run the world; the host takes it at once)
 
 	frame();
-	window.__game = { minimap, fullMap, mapMs, mapMarkers, get waypoint() { return waypoint; }, get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
+	window.__game = { get voice() { return voice; }, talk, camera, minimap, fullMap, mapMs, mapMarkers, get waypoint() { return waypoint; }, get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
 	window.__forest = { csm, get gpu() { return { render: gpuRender, compute: gpuCompute }; }, setCharacter, get hero() { return hero; }, renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { timeAct( { hour: h } ); sim.clock.hour = hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { timeAct( { dayStep: d - day } ); sim.clock.day = day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
 	window.renderer = renderer; // tools/page-eval.mjs waits for it
 	requestAnimationFrame( loop );

@@ -18,6 +18,9 @@ const FLAGS = [ '--enable-unsafe-webgpu', '--ozone-platform=x11', '--use-angle=v
 
 const profile = mkdtempSync( join( tmpdir(), 'cel-coop-chrome-' ) );
 const chrome = spawn( process.env.CHROME ?? 'google-chrome', [ ...FLAGS, '--no-first-run', '--no-default-browser-check', `--remote-debugging-port=${ PORT }`, `--user-data-dir=${ profile }`, '--window-size=1280,760', 'about:blank' ], { stdio: 'ignore', env: { ...process.env, __GL_SHADER_DISK_CACHE: '0' } } );
+// closing Chrome: asked, then forced if it's still there 3 s later
+const quit = async () => { if ( chrome.exitCode !== null || chrome.signalCode ) return; chrome.kill(); for ( let i = 0; i < 30 && chrome.exitCode === null && ! chrome.signalCode; i ++ ) await sleep( 100 ); if ( chrome.exitCode === null && ! chrome.signalCode ) chrome.kill( 'SIGKILL' ); };
+for ( const sig of [ 'SIGINT', 'SIGTERM' ] ) process.on( sig, () => { try { chrome.kill( 'SIGKILL' ); } catch { /* gone */ } process.exit( 130 ); } );
 const json = async ( path, method = 'GET' ) => ( await fetch( `http://127.0.0.1:${ PORT }${ path }`, { method } ) ).json();
 async function cdp( wsUrl ) {
 
@@ -49,7 +52,7 @@ const front = async ( name ) => { await fetch( `http://127.0.0.1:${ PORT }/json/
 const waitFor = async ( tab, expr, ms = 120000 ) => { const t0 = Date.now(); while ( Date.now() - t0 < ms ) { const v = await tab.evaluate( expr ).catch( () => null ); if ( v ) return v; await sleep( 500 ); } throw new Error( 'timed out: ' + expr ); };
 const state = ( name ) => tabs[ name ].evaluate( `(() => { const g = window.__game, s = g?.session; return g && { vis: document.visibilityState, runs: s ? ( s.authority === s.me ? 'me' : s.member( s.authority )?.name ?? 'nobody' ) : 'solo', tick: g.sim.tick, running: g.sim.running, others: g.avatars.count, seen: [ ...g.avatars.avatars.values() ].filter( ( a ) => a.hero ).length, members: s?.members.length }; })()` );
 const fails = [];
-setTimeout( () => { console.log( 'the whole run timed out (6 min)' ); chrome.kill(); process.exit( 2 ); }, 360000 ).unref();
+setTimeout( async () => { console.log( 'the whole run timed out (6 min)' ); await quit(); rmSync( profile, { recursive: true, force: true } ); process.exit( 2 ); }, 360000 ).unref();
 const check = ( ok, what ) => { console.log( ( ok ? '  ok   ' : '  FAIL ' ) + what ); if ( ! ok ) fails.push( what ); };
 
 try {
@@ -206,8 +209,7 @@ try {
 } finally {
 
 	for ( const t of Object.values( tabs ) ) t.close();
-	chrome.kill();
-	await sleep( 800 );
+	await quit();
 	rmSync( profile, { recursive: true, force: true } );
 	console.log( fails.length ? `${ fails.length } FAILED` : 'all passed' );
 	process.exit( fails.length ? 1 : 0 );

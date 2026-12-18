@@ -69,6 +69,8 @@ export class NetlibTransport extends Emitter {
 
 	}
 
+	// a player's RTCPeerConnection (voice.js adds the microphone to it; Netlib's Peer.conn, public in its typings)
+	peerConnection( peerId ) { return this.net.peers.get( peerId )?.conn ?? null; }
 	send( peerId, channel, data ) { if ( this.net.peers.has( peerId ) ) this.net.send( channel, peerId, data ); }
 	broadcast( channel, data ) { this.net.broadcast( channel, data ); }
 	drop( peerId ) { this.net.peers.get( peerId )?.close( 'dropped' ); }

@@ -5,7 +5,7 @@
 
 const esc = ( s ) => String( s ).replace( /[&<>"]/g, ( c ) => ( { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' } )[ c ] );
 
-export function createSessionUI( { onOpen = null, onPanel = null, onLeave = () => location.assign( location.pathname ) } = {} ) {
+export function createSessionUI( { voice = () => null, onOpen = null, onPanel = null, onLeave = () => location.assign( location.pathname ) } = {} ) {
 
 	const root = document.createElement( 'div' );
 	root.id = 'party-ui';
@@ -62,7 +62,11 @@ export function createSessionUI( { onOpen = null, onPanel = null, onLeave = () =
 			const state = m.id === s.me ? 'you' : ! st?.ready ? 'loading…' : st.active ? 'here' : 'away (tabbed out)';
 			const runs = s.authority === m.id ? ' <span class="runs" title="this player\'s machine runs the world right now">★ runs the world</span>' : '';
 			const kick = s.isOwner && m.id !== s.me ? `<button class="kick" data-id="${ esc( m.id ) }">kick</button>` : '';
-			return `<div class="member"><span class="name">${ esc( m.name ) }${ m.id === s.ownerId ? ' <span class="host">host</span>' : '' }</span><span class="state">${ state }${ runs }</span>${ kick }</div>`;
+			// voice: who's talking; a mute for each of the others (here only: they don't know)
+			const v = voice(), on = v && v.mode !== 'none';
+			const talking = on && ( m.id === s.me ? v.speaking : v.talking( m.id ) ) ? ' <span class="talking" title="talking">🎤</span>' : '';
+			const mute = on && m.id !== s.me ? `<button class="mute${ v.muted( m.id ) ? ' on' : '' }" data-id="${ esc( m.id ) }" title="${ v.muted( m.id ) ? 'unmute' : 'mute' } their voice">${ v.muted( m.id ) ? '🔇' : '🔈' }</button>` : '';
+			return `<div class="member"><span class="name">${ esc( m.name ) }${ m.id === s.ownerId ? ' <span class="host">host</span>' : '' }${ talking }</span><span class="state">${ state }${ runs }</span>${ mute }${ kick }</div>`;
 
 		} ).join( '' );
 		const html = `
@@ -76,6 +80,7 @@ export function createSessionUI( { onOpen = null, onPanel = null, onLeave = () =
 		lastHtml = html;
 		panel.innerHTML = html;
 		panel.querySelector( '.copy' ).onclick = async ( e ) => { try { await navigator.clipboard.writeText( inviteLink() ); e.target.textContent = 'copied'; } catch { prompt( 'Invite link:', inviteLink() ); } };
+		for ( const b of panel.querySelectorAll( '.mute' ) ) b.onclick = () => { voice()?.mute( b.dataset.id ); lastHtml = ''; render(); };
 		for ( const b of panel.querySelectorAll( '.kick' ) ) b.onclick = () => { const m = s.member( b.dataset.id ); if ( confirm( `Remove ${ m?.name } from the session?` ) ) s.kick( b.dataset.id ); };
 		const auto = panel.querySelector( '.auto input' );
 		if ( auto ) auto.onchange = () => { s.autoAccept = auto.checked; };
@@ -122,7 +127,7 @@ export function createSessionUI( { onOpen = null, onPanel = null, onLeave = () =
 
 	}
 
-	setInterval( render, 1000 ); // (presence changes)
+	setInterval( render, 250 ); // (presence, who's talking: re-drawn only when something changed)
 	return { attach, toast, toggle, panel, get open() { return ! panel.hidden; } };
 
 }

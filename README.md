@@ -3,7 +3,15 @@
 The cel-shaded open world from [cel-forest](../cel-forest) turned into a game for up to 4 players, in the browser:
 peer-to-peer, with no game server, so it can be hosted as a static site (GitHub Pages).
 
-- **Start menu:** play solo, host a game (a new world, or one from a seed), or join one with a code.
+- **Start menu:** play solo, host a game, or join one with a code. A world seed is filled in at random (🎲 for
+  another); type any number or words instead, and the same seed always makes the same world. Every seed works: the
+  terrain always keeps the spawn a dry, gentle meadow (`test/seed.test.js` checks 300 random seeds). The host's
+  choices (voice chat, cheats, letting people in) are kept in the browser for next time.
+- **Voice chat:** the host picks none, proximity (each voice comes from its character, panned and fading out by
+  40 m) or global (everyone at full volume). Hold T (🎤 on a phone) to talk, or choose an open mic in Settings → Game,
+  where there is also a voice volume. Each player can mute anyone in the Players page, and a 🎤 by a name shows who's
+  talking. The audio goes straight between the players over the same WebRTC connections as the game (`src/net/voice.js`).
+  Netlib has no voice API, so this adds the microphone to Netlib's own connections: after a Netlib update, check that file first.
 - **Game menu (Esc, or ☰ on a phone):** resume, character, players (the session, invites, kick, allow cheats),
   settings (graphics and game; kept in the browser), controls, quit. Losing the mouse (Esc, tabbing away) opens it.
 - **Map:** a minimap (top right, M to hide) that turns with the camera, with a compass ring, your coordinates and
@@ -49,7 +57,7 @@ npm run build      # the static site, in dist/
 ```
 
 URL shortcuts: `?solo=1&seed=7`, `?host=1&seed=7&auto=1` (host now, let everyone in), `?join=CODE&name=Ben`,
-`cheats=1` (allowed). The settings' names work in the URL too and win over the saved ones (see the top of
+`cheats=1` (allowed), `voice=none|proximity|global`, `mic=ptt|open|off`. The settings' names work in the URL too and win over the saved ones (see the top of
 `src/game/game.js`), e.g. `fps=2` for the full performance readout.
 `t=loop` swaps Netlib for a same-browser transport (tabs of one browser; no internet), and `lag=100` adds a 100 ms
 delay each way to it. `predict=0` turns prediction off, to compare. `netlog` logs changes of authority to the
@@ -69,6 +77,8 @@ with several tabs without loading the 3D world.
 - `node tools/lab-tabs.mjs [--netlib]`: three tabs of the network lab in one Chrome window, switched to the front in
   turn (real visibility changes and real background throttling).
 - `node tools/game-tabs.mjs [--netlib]`: the real game with two players (host and guest tabs).
+- `node tools/voice-tabs.mjs`: voice chat between two tabs over real Netlib, with Chrome's fake microphone: hearing
+  both ways, push-to-talk, proximity and global, mute, voice turned off. Needs the internet.
 - `node tools/predict-windows.mjs [--lag=100]`: host and guest in two windows side by side, both visible, with a
   network delay. It times the guest's punch on their own screen with and without prediction, then checks that both
   end up with the crate in the same place.
@@ -90,7 +100,9 @@ src/game/avatars.js    the other players' characters and name tags
 src/game/bodies.js     the shared crates and balls, drawn
 src/game/map.js        the map: painted from the world's grids; the minimap and the full map
 src/game/settings.js   the player's settings, kept in the browser (read like URL options)
+src/game/seed.js       world seeds: random, typed numbers or words
 src/net/transport.js   Netlib (and a same-browser loopback for tests)
+src/net/voice.js       voice chat over the players' WebRTC connections
 src/net/session.js     roster, admission, presence, authority terms and handovers
 src/net/election.js    who should run the world (a pure function)
 src/net/coop.js        session ↔ simulation glue, poses, snapshot cadence
