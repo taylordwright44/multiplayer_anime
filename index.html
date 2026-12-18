@@ -119,6 +119,15 @@ body:not(.cheats) #touch .fly { display: none; }
 #minimap .coords span { background: rgba(16, 24, 31, .78); border: 1px solid rgba(255,255,255,.22); border-radius: 999px; padding: 5px 10px; white-space: pre; }
 #minimap .coords span[hidden] { display: none; }
 #minimap .coords .wp { color: #ffd25a; }
+/* the sky bar (ui/skybar.js): the moon, the weather, the time */
+#minimap .skybar { display: flex; align-items: center; gap: 7px; padding: 3px 11px 3px 7px; background: rgba(16, 24, 31, .78);
+	border: 1px solid rgba(255,255,255,.22); border-radius: 999px; color: #f4f1e6; font: 600 13px/1 system-ui, sans-serif;
+	font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+#minimap .skybar span { display: flex; }
+#minimap .skybar svg { display: block; filter: drop-shadow(0 1px 1px rgba(0,0,0,.35)); }
+#minimap .skybar .clock { padding-left: 2px; border-left: 1px solid rgba(255,255,255,.18); padding-left: 8px; }
+body.touch #minimap .skybar { font-size: 11px; gap: 5px; }
+body.touch #minimap .skybar svg { width: 15px; height: 15px; }
 body.creating #minimap { display: none; }
 body.touch #minimap { width: 136px; }
 body.touch #minimap canvas { width: 136px; height: 136px; }

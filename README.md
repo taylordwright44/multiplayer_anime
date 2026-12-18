@@ -21,11 +21,21 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
 - **The host owns the session:** they let people in (or not), kick, and end it. When the host leaves, the session
   ends, as in Baldur's Gate 3. A solo world can be opened to friends from the menu's Players page (Tab).
 - **Day and night are part of the world**, the same for everyone: one shared clock (a day in 24 minutes) drives the
-  sun, the moon and its phase (a lunar month of 8 days), the weather and the fog.
+  sun, the moon and its phase (a lunar month of 8 days), the weather and the fog. Fronts come through now and then:
+  the cloud thickens, the light greys and dims, then rain (about a quarter of the time) with the grass blown hard and
+  the far hills misted, and at worst a thunderstorm with lightning (struck by the wall clock: everyone sees the same
+  bolts). About one morning in four (likelier after a wet night) a low fog lies in the valley at dawn and burns off
+  by mid-morning. Fireflies over the grass from sunset into the night (not in the rain); now and then a shooting star.
+- **The time and weather for game code:** `env` (`src/game/environment.js`; `window.env` in the console) answers
+  `env.isNight`, `env.period`, `env.moon.isFull`, `env.raining`, `env.storm`, `env.foggy`, `env.weather`, `env.wind`…, forecasts
+  any time (`env.forecast( day, hour )`: the weather is worked out from the clock, so it is known ahead), and has
+  events, the same on every machine: `env.on( 'fullmoon' | 'sunset' | 'sunrise' | 'night' | 'rainstart' | 'stormstart'
+  | 'fogstart' | 'lightning' | 'hour' | 'newday' | 'weather' …, fn )`. Shared things (a werewolf pack) are spawned where
+  `env.runsWorld` is true, on the one machine that runs the world. The file's header lists it all.
 - **Cheats (as Minecraft's "allow cheats"):** off unless the host allows them, on the title screen, in the Players
   page or with `!cheats on`. Then anyone in the world can type chat commands (`!help`): `!fly`, `!tp x z`,
-  `!time 6:30` / `noon` / `night`, `!timespeed stop|normal|fast`, `!day +1`, `!moon full`, `!fog mist`,
-  `!weather clear|overcast|auto`, and `!pos` (always allowed). Clock and weather changes are for everyone.
+  `!time 6:30` / `noon` / `night`, `!timespeed stop|normal|fast`, `!day +1`, `!moon full`, `!fog mist` (`!fog auto`: the mornings' own),
+  `!weather clear|cloudy|overcast|rain|storm|auto`, and `!pos` (always allowed). Clock and weather changes are for everyone.
 - **The world follows whoever is playing.** A browser throttles a hidden tab, so the shared simulation (physics,
   the world clock, later NPCs) runs on one player's machine at a time: the host's when they're in front, otherwise
   another player's who is. It hands over instantly with the full state. If everyone tabs out, the world pauses

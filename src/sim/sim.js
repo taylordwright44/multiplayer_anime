@@ -493,15 +493,17 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 
 			case 'time': // the clock and the weather (cheats: game.js's !commands): { hour }, { rate } (game hours per
 				// second), { scrub } (hours per second added, held), { dayStep } (± days: the moon's phase follows),
-				// { fog } (0 off … 3 thick), { cover } (cloud cover 0–1; null: the weather's own). The owner, or anyone
+				// { fog } (0 off … 3 thick; null: morning fog as it comes), { cover } (cloud cover 0–1; null: the weather's own), { weather } (a fixed
+				// weather by name, environment.js FIXED; null: as it comes). The owner, or anyone
 				// while the owner allows cheats
 				if ( from !== ownerId && ! cheats ) return;
 				if ( Number.isFinite( act.hour ) ) sim.clock.hour = act.hour;
 				if ( Number.isFinite( act.rate ) ) sim.clock.rate = Math.min( Math.max( act.rate, 0 ), 2 );
 				if ( Number.isFinite( act.scrub ) ) sim.clock.scrub = act.scrub;
 				if ( Number.isFinite( act.dayStep ) ) sim.clock.day += Math.round( act.dayStep );
-				if ( Number.isInteger( act.fog ) && act.fog >= 0 && act.fog <= 3 ) sim.clock.fog = act.fog;
+				if ( act.fog === null || ( Number.isInteger( act.fog ) && act.fog >= 0 && act.fog <= 3 ) ) sim.clock.fog = act.fog; // (null: the mornings' own)
 				if ( act.cover === null || ( Number.isFinite( act.cover ) && act.cover >= 0 && act.cover <= 1 ) ) sim.clock.cover = act.cover;
+				if ( act.weather === null || [ 'clear', 'cloudy', 'overcast', 'rain', 'storm' ].includes( act.weather ) ) sim.clock.weather = act.weather;
 				wrapClock();
 				break;
 

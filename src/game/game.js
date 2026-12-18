@@ -25,7 +25,7 @@
 // (Space / C up / down, Shift fast), the time of day and its speed, the day (the moon's phase), fog, the weather.
 
 import * as THREE from 'three/webgpu';
-import { Fn, abs, texture, screenUV, uniform, vec2, vec3, vec4, float, mix, max, min, pow, exp, sin, floor, fract, length, hash, smoothstep, dot, normalize, normalView, mrt, output, neutralToneMapping, saturation, perspectiveDepthToViewZ, color, select, positionView } from 'three/tsl';
+import { Fn, abs, atan, cos, texture, screenUV, uniform, vec2, vec3, vec4, float, mix, max, min, pow, exp, sin, floor, fract, length, hash, smoothstep, dot, normalize, normalView, mrt, output, neutralToneMapping, saturation, perspectiveDepthToViewZ, color, select, positionView } from 'three/tsl';
 import { MeshletDrawingPipeline } from 'three/addons/pipelines/MeshletDrawingPipeline.js';
 import { createDevice } from '../engine/lib/device.js';
 import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
@@ -39,7 +39,7 @@ import { createCreator, loadLook, BASES } from '../engine/creator.js';
 import { createHeroLight, HERO_LAYER, HERO_SHADOW_LAYER } from '../engine/herolight.js';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
-import { createWorld, sunDirUniform, sunColorUniform, skyZenithUniform, skyHorizonUniform, SEA, cloudsOn, cloudCover, leafLight, cloudField, CLOUD_ALT, CLOUD_EDGE } from '../engine/world.js';
+import { createWorld, sunDirUniform, sunColorUniform, skyZenithUniform, skyHorizonUniform, SEA, cloudsOn, cloudCover, leafLight, cloudField, CLOUD_ALT, CLOUD_EDGE, windStrength, windPhase } from '../engine/world.js';
 import { createSim, startingBodies } from '../sim/sim.js';
 import { connect } from '../net/coop.js';
 import { createVoice } from '../net/voice.js';
@@ -51,6 +51,10 @@ import { WEAPONS, REACH } from '../engine/weapons.js';
 import { createBodiesView } from './bodies.js';
 import { createDebris } from './barrels.js';
 import { createSlamFx } from './slamfx.js';
+import { createFireflies, firefliesAt, createMeteors } from './nightfx.js';
+import { createRain } from './rain.js';
+import { createSkybar } from '../ui/skybar.js';
+import { env, attachEnvironment, updateEnvironment, weatherAt, weatherName, FIXED, lightningAt, flashOf, fogAt } from './environment.js';
 import { createDummies } from './dummy.js';
 import { createLockOn } from './lockon.js';
 import { createMover } from './mover.js';
@@ -317,6 +321,10 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// the sky's sun and moon; sunDirUniform / sunColorUniform (world.js) are the key light, sun or moon, past the hills
 	const uSunDir = uniform( new THREE.Vector3( 0, 1, 0 ) ), uSunCol = uniform( new THREE.Color() );
 	const uMoonDir = uniform( new THREE.Vector3( 0, - 1, 0 ) ), uNight = uniform( 0 );
+	const meteors = createMeteors(); // (shooting stars: nightfx.js)
+	// bad weather (environment.js): uDark how grey and dim (0 … ~0.8: overcast, rain), uFlash lightning's light, uBolt
+	// the bolt (compass angle, top elevation, shape seed, brightness)
+	const uDark = uniform( 0 ), uFlash = uniform( 0 ), uBolt = uniform( new THREE.Vector4( 0, 0.3, 0, 0 ) );
 	const uMoonAge = uniform( 0.5 ), uMoonLit = uniform( 1 ); // (age 0 new … 0.5 full; its light 0 … 1)
 	const uHaze = uniform( num( 'haze', 2600 ) );
 	// height fog: density ρ(y) = density · exp( −( y − base ) / falloff ), integrated exactly along each view ray
@@ -363,7 +371,9 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		c = mix( c, c.mul( vec3( 1.3, 0.92, 0.66 ) ).add( vec3( 0.14, 0.05, 0 ) ), uGolden.mul( pow( float( 1 ).sub( up ), 2.5 ) ).mul( side.mul( 0.6 ).add( 0.4 ) ).mul( 0.85 ) );
 		const m = max( dot( dir, uMoonDir ), 0 );
 		c = c.add( color( 0x8ea4d6 ).mul( pow( m, 24 ).mul( 0.22 ).add( pow( m, 400 ).mul( 0.5 ) ) ).mul( uNight ).mul( uMoonLit ) );
-		return c;
+		// bad weather: the sky (and with it the haze over the land) greyed and dimmed; lightning lights it all
+		c = mix( c, vec3( dot( c, vec3( 0.3, 0.55, 0.15 ) ) ).mul( vec3( 0.86, 0.9, 0.98 ) ).mul( 0.55 ), uDark );
+		return c.add( vec3( 0.55, 0.6, 0.78 ).mul( uFlash ) );
 
 	} );
 
@@ -407,7 +417,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		const star = smoothstep( 0.3, 0.08, length( fract( sc ).sub( 0.5 ) ) ).mul( smoothstep( 0.988, 0.996, hs ) )
 			.mul( sin( world.time.mul( 2.3 ).add( h2.mul( 60 ) ) ).mul( 0.3 ).add( 0.7 ) ).mul( h2.mul( 1.6 ).add( 0.4 ) );
 		// (stars a little brighter on dark-moon nights)
-		const night = vec3( 0.9, 0.95, 1.1 ).mul( star ).mul( smoothstep( 0.03, 0.25, dir.y ) ).mul( float( 1 ).sub( disc ) ).mul( mix( 1.35, 0.85, uMoonLit ) ).add( moon ).mul( uNight );
+		const night = vec3( 0.9, 0.95, 1.1 ).mul( star ).mul( smoothstep( 0.03, 0.25, dir.y ) ).mul( float( 1 ).sub( disc ) ).mul( mix( 1.35, 0.85, uMoonLit ) ).add( moon )
+			.add( meteors.node( dir ).mul( smoothstep( 0.02, 0.1, dir.y ) ).mul( float( 1 ).sub( disc ) ) ).mul( uNight );
 		let sky = skyColor( dir ).add( uSunCol.mul( 9 ).mul( smoothstep( 0.99955, 0.9997, dot( dir, uSunDir ) ) ).mul( uSkyDay ) ).add( night );
 		// by day, a pale moon: its lit side only, washed into the blue
 		sky = mix( sky, vec3( 0.93, 0.95, 1.0 ), disc.mul( litSide ).mul( float( 1 ).sub( uNight ) ).mul( 0.4 ).mul( smoothstep( 0.0, 0.08, uMoonDir.y ) ) );
@@ -432,7 +443,16 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		cc = mix( nightC, cc, smoothstep( - 0.03, 0.1, uSunDir.y ) ); // (not uSkyDay: it never quite reaches 0 at night)
 		const cloudHaze = smoothstep( 3000, 26000, ct ).mul( 0.85 );
 		cc = mix( cc, skyColor( normalize( vec3( dir.x, max( dir.y, 0.02 ).mul( 0.3 ), dir.z ) ) ), cloudHaze );
+		// storm clouds: dark and grey, lit from inside by lightning
+		cc = mix( cc, vec3( dot( cc, vec3( 0.33 ) ) ).mul( 0.42 ), uDark.mul( 0.9 ) ).add( vec3( 0.6, 0.62, 0.8 ).mul( uFlash ).mul( 0.8 ) );
 		sky = mix( sky, cc, calpha );
+		// the bolt: a jagged line from under the clouds down to the horizon at its compass angle, in front of them
+		const bEl = atan( dir.y, length( dir.xz ) ), bAz = atan( dir.z, dir.x );
+		const bu = float( 1 ).sub( bEl.div( uBolt.y ) ); // 0 at its top … 1 at the ground
+		const zig = sin( bu.mul( 23 ).add( uBolt.z ) ).add( sin( bu.mul( 57 ).add( uBolt.z.mul( 2 ) ) ).mul( 0.6 ) ).add( sin( bu.mul( 131 ).add( uBolt.z.mul( 3 ) ) ).mul( 0.3 ) ).mul( 0.022 ).mul( bu.add( 0.3 ) );
+		const dA = bAz.sub( uBolt.x ).sub( zig ), bd = abs( atan( sin( dA ), cos( dA ) ) ).mul( cos( bEl ) );
+		const inBolt = smoothstep( - 0.01, 0.02, bu ).mul( smoothstep( 1.02, 0.98, bu ) );
+		const boltLight = vec3( 3.5, 3.5, 4.5 ).mul( smoothstep( 0.003, 0.0008, bd ).add( smoothstep( 0.014, 0.0, bd ).mul( 0.25 ) ) ).mul( inBolt ).mul( uBolt.w );
 
 		// outlines: a pixel nearer than a neighbour by > 6 % of its depth (silhouette) or with a normal turning > ~40°
 		const z = perspectiveDepthToViewZ( d, uNear, uFar ).negate();
@@ -463,6 +483,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		}
 
+		c = c.mul( float( 1 ).sub( uDark.mul( 0.3 ) ) ); // (bad weather: the land dimmer under it)
 		// aerial haze: distant land fades to the horizon blue (the layered look of far ranges); thinner with altitude
 		const hz = max( z.sub( 40 ), 0 ).div( uHaze ).mul( exp( max( dir.y.mul( z ), 0 ).div( - 900 ) ).mul( 0.6 ).add( 0.4 ) );
 		const haze = float( 1 ).sub( exp( hz.negate() ) );
@@ -476,6 +497,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		const toward = pow( max( dot( dir, uSunDir ), 0 ), 6 ).mul( uSkyDay ).mul( 0.8 );
 		const fogCol = hazeCol.mul( 1.02 ).add( uSunCol.mul( toward ) ).add( color( 0x8ea4d6 ).mul( pow( max( dot( dir, uMoonDir ), 0 ), 8 ).mul( 0.15 ).mul( uNight ).mul( uMoonLit ) ) );
 		out = mix( out, fogCol, fog );
+		out = out.add( boltLight.mul( float( 1 ).sub( fog.mul( 0.6 ) ) ).mul( select( isSky, float( 1 ), float( 0 ) ) ) ); // (through the rain's mist)
 		// alpha: how open the sky is here (the sun shafts' mask and the flare use it)
 		return vec4( out, select( isSky, float( 1 ).sub( calpha ), float( 1 ) ) );
 
@@ -561,7 +583,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// (grassAt: the meadows' grass, from the seed — the same on every machine: it slows a rolling ball)
 	const ground = { heightAt: world.heightAt, trunks: world.colliders, sea: SEA, grassAt: ( x, z ) => world.bioAt( x, z, 2 ) };
 	// (the clock carries the fog and the cloud cover too: cheats change them for everyone; cover null: the weather's)
-	const sim = await createSim( { physics: true, ground, clock: { hour: cfg.time, day: 0, rate: SPEEDS[ speed ].rate, scrub: 0, fog: fogIndex, cover: q.has( 'cover' ) ? num( 'cover', 0.5 ) : null } } );
+	const sim = await createSim( { physics: true, ground, clock: { hour: cfg.time, day: 0, rate: SPEEDS[ speed ].rate, scrub: 0, fog: q.has( 'fog' ) ? fogIndex : null, cover: q.has( 'cover' ) ? num( 'cover', 0.5 ) : null } } );
 	sim.prediction = q.get( 'predict' ) !== '0'; // (predict=0: my pushes wait for whoever runs the world — to compare)
 	let coop = null;
 	// voice chat (voice.js): over the players' connections, when the host turned it on (session.config.voice); my
@@ -620,6 +642,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	sim.onBreak = ( e ) => debris.breakBarrel( e, e.dir );
 	// a greatsword slam's release of force (anyone's): the shockwave, the dust, the camera shaken nearby
 	const slamFx = createSlamFx( scene, world.heightAt );
+	const fireflies = createFireflies( scene, world );
 	const slamBurst = ( x, z ) => slamFx.burst( x, z, [ camera.position.x, camera.position.y, camera.position.z ] );
 	// a training dummy (a punching bag) by the crates ahead of the spawn: the same place for everyone
 	dummies = createDummies( scene, world.heightAt, [ { x: world.spawn.x + 2.6, z: world.spawn.z - 7.5 } ] );
@@ -627,15 +650,64 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// waves; faster while time runs), and thinner at night — mostly clear skies for the stars. cover= fixes it
 	leafLight.value = num( 'leafLight', leafLight.value );
 	const weather0 = num( 'weather', 0 );
-	let weatherClock = weather0;
-	const updateWeather = () => {
+	// fronts now and then (environment.js weatherAt): the cloud thickening to overcast, rain, at worst a thunderstorm —
+	// the light dimmed and greyed, the grass blown hard, a mist, lightning. The same for everyone (the shared clock), or
+	// fixed by the !weather cheat (sim.clock.weather). What's drawn eases toward it (a fixed change rolls in over seconds)
+	const nightAt = ( h ) => 1 - THREE.MathUtils.smoothstep( sunAt( h ).dir.y, - 0.1, 0.05 );
+	const naturalWeather = ( d, h ) => weatherAt( d * 24 + h, { offset: weather0, night: nightAt( h ) } );
+	const weatherNow = () => {
 
-		const w = 0.5 + 0.32 * Math.sin( weatherClock / 430 + 2.2 ) + 0.2 * Math.sin( weatherClock / 170 + 4.4 );
-		const night = 1 - THREE.MathUtils.smoothstep( sunAt( hour ).dir.y, - 0.1, 0.05 );
-		cloudCover.value = sim.clock.cover ?? THREE.MathUtils.smoothstep( w, 0.22, 0.95 ) * ( 1 - 0.7 * night );
+		const fixed = FIXED[ sim.clock.weather ];
+		if ( fixed ) return fixed;
+		const W = naturalWeather( day, hour );
+		return sim.clock.cover != null ? { ...W, clouds: sim.clock.cover } : W;
+
+	};
+	const shown = { ...weatherNow(), fog: 0 };
+	let bolt = null;
+	const rain = createRain( scene );
+	const updateWeather = ( dt = 0 ) => {
+
+		const W = weatherNow(), k = dt === 0 ? 1 : 1 - Math.exp( - dt / 2.5 );
+		for ( const key of [ 'clouds', 'rain', 'storm', 'wind' ] ) shown[ key ] += ( W[ key ] - shown[ key ] ) * k;
+		cloudCover.value = shown.clouds;
+		uDark.value = 0.4 * THREE.MathUtils.smoothstep( shown.clouds, 0.7, 1 ) + 0.28 * shown.rain + 0.2 * shown.storm;
+		windStrength.value = shown.wind;
+		windPhase.value += dt * 1.6 * ( 1 + 1.6 * Math.max( 0, shown.wind - 0.15 ) );
+		// rain mist: the far hills fading
+		// and fog: the !fog cheat's, else the morning's own (environment.js fogAt: a low valley fog, thinning and lifting
+		// as it burns off)
+		const fixedFog = sim.clock.fog != null;
+		shown.fog += ( ( fixedFog ? 0 : fogAt( day, hour, { offset: weather0 } ) ) - shown.fog ) * k;
+		const lift = THREE.MathUtils.smoothstep( hour, 7, 10.5 );
+		// (a layer over the ground where the player is: the valley floor in it, the hilltops above; as it burns off it
+		// thins and rises a little before it goes)
+		const floor = world.heightAt( camera.position.x, camera.position.z );
+		const morning = { density: 0.022 * shown.fog ** 1.5, base: floor + 4 + 8 * lift, falloff: 9 + 5 * lift };
+		const f = fixedFog ? FOGS[ fogIndex ] : morning, m = shown.rain;
+		const mist = 0.0016 * m;
+		uFogDensity.value = Math.max( f.density, mist );
+		uFogBase.value = f.density > mist ? f.base : 60; uFogFalloff.value = f.density > mist ? f.falloff : 400;
+		// lightning
+		bolt = lightningAt( Date.now() / 1000, shown.storm );
+		const near = bolt ? 0.35 + 0.65 * THREE.MathUtils.clamp( 1 - bolt.distance / 4400, 0, 1 ) : 0;
+		uFlash.value = bolt ? flashOf( bolt.age ) * near * 0.6 : 0;
+		uBolt.value.set( bolt?.az ?? 0, bolt?.el ?? 0.3, bolt?.seed ?? 0, bolt ? flashOf( bolt.age ) * near : 0 );
 
 	};
 	updateWeather();
+	// the world's time and weather for game code (environment.js: env, window.env)
+	attachEnvironment( {
+		hour: () => hour, day: () => day,
+		sunHeight: ( d, h ) => sunAt( h ).dir.y,
+		moonAge, phaseName, moonLit: moonLitFraction, moonHeight: ( d, h, age ) => moonAt( h, age ).dir.y,
+		weather: weatherNow, natural: naturalWeather,
+		lightning: () => bolt,
+		fog: () => sim.clock.fog != null ? [ 0, 0.3, 0.6, 1 ][ sim.clock.fog ] ?? 0 : fogAt( day, hour, { offset: weather0 } ),
+		naturalFog: ( d, h ) => fogAt( d, h, { offset: weather0 } ),
+		runsWorld: () => sim.running
+	} );
+	window.env = env;
 
 	// is the sun / moon above the hills, seen from the eye? The steepest terrain slope along its compass direction
 	// (out to the map's edge, where hills ring it 30 m high) against its elevation; soft over its disc (~0.03 rad).
@@ -685,9 +757,9 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		keyBody = k === s ? 'sun' : 'moon';
 		sunDirUniform.value.copy( k.dir );
 		sun.color.copy( k.col );
-		sun.intensity = c;
+		sun.intensity = c * ( 1 - 0.75 * uDark.value );
 		sunColorUniform.value.copy( k.col ).multiplyScalar( Math.min( 1, c / 1.2 ) ); // rim light
-		hemi.intensity = 0.25 + 1.1 * uSkyDay.value;
+		hemi.intensity = ( 0.25 + 1.1 * uSkyDay.value ) * ( 1 - 0.5 * uDark.value ) + 1.6 * uFlash.value;
 		// golden hour: the sky fill peach above and warm below
 		uGolden.value = s.golden * ( keyBody === 'sun' ? 1 : 0 );
 		hemi.color.copy( HEMI_SKY ).lerp( GOLD_SKY, uGolden.value * 0.6 );
@@ -696,7 +768,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		skyHorizonUniform.value.copy( SKY_HOR_NIGHT ).lerp( SKY_HOR_DAY, uSkyDay.value ).lerp( SKY_HOR_GOLD, uGolden.value * 0.5 );
 		hemi.groundColor.copy( HEMI_GROUND ).lerp( GOLD_GROUND, uGolden.value * 0.5 );
 		// shafts from whichever lights the scene; the moon's boosted (its light is faint, its shafts are the point)
-		const e = c * vis * ( k === s ? 1 : 3 );
+		const e = c * vis * ( k === s ? 1 : 3 ) * ( 1 - uDark.value );
 		godrays.setSun( k.dir, [ k.col.r * e, k.col.g * e, k.col.b * e ] );
 		exposure.value = 1 + 1.5 * ( 1 - uSkyDay.value );
 
@@ -1258,7 +1330,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 	};
 	const MOONS = { new: 0, crescent: 0.125, first: 0.25, quarter: 0.25, half: 0.25, gibbous: 0.375, full: 0.5, waning: 0.625, last: 0.75 };
-	const FOG_NAMES = [ 'off', 'haze', 'mist', 'thick' ], COVERS = { clear: 0, cloudy: 0.5, overcast: 0.95, auto: null };
+	const FOG_NAMES = [ 'off', 'haze', 'mist', 'thick' ], WEATHERS = [ ...Object.keys( FIXED ), 'auto' ];
 	const TIME_SPEEDS = { stop: 0, stopped: 0, normal: 1, fast: 2 };
 	const COMMANDS = [
 		[ 'help', '', 'this list' ],
@@ -1270,8 +1342,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		[ 'timespeed', 'stop | normal | fast', 'how fast the day goes' ],
 		[ 'day', '+n | -n', 'days on or back (the moon follows)' ],
 		[ 'moon', 'new | crescent | first | gibbous | full | last', 'the next night with that moon' ],
-		[ 'fog', FOG_NAMES.join( ' | ' ), '' ],
-		[ 'weather', Object.keys( COVERS ).join( ' | ' ), 'cloud cover' ]
+		[ 'fog', FOG_NAMES.join( ' | ' ) + ' | auto', 'auto: morning fog as it comes' ],
+		[ 'weather', WEATHERS.join( ' | ' ), 'the weather (auto: as it comes)' ]
 	];
 	const CHEAT_FREE = new Set( [ 'help', 'cheats', 'pos' ] );
 	const command = ( text ) => {
@@ -1354,8 +1426,9 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			}
 			case 'fog': {
 
+				if ( args[ 0 ] === 'auto' ) { timeAct( { fog: null } ); say( 'Fog: as it comes (some mornings)' ); break; }
 				const i = FOG_NAMES.indexOf( args[ 0 ] );
-				if ( i < 0 ) { say( `!fog ${ FOG_NAMES.join( ', ' ) }` ); break; }
+				if ( i < 0 ) { say( `!fog ${ FOG_NAMES.join( ', ' ) }, auto` ); break; }
 				timeAct( { fog: i } );
 				say( `Fog: ${ FOGS[ i ].name }` );
 				break;
@@ -1363,8 +1436,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			}
 			case 'weather': {
 
-				if ( ! ( args[ 0 ] in COVERS ) ) { say( `!weather ${ Object.keys( COVERS ).join( ', ' ) }` ); break; }
-				timeAct( { cover: COVERS[ args[ 0 ] ] } );
+				if ( ! WEATHERS.includes( args[ 0 ] ) ) { say( `!weather ${ WEATHERS.join( ', ' ) } (now: ${ env.weather })` ); break; }
+				timeAct( { weather: args[ 0 ] === 'auto' ? null : args[ 0 ], cover: null } );
 				say( args[ 0 ] === 'auto' ? 'The weather changes by itself again' : `Weather: ${ args[ 0 ] }` );
 				break;
 
@@ -1497,6 +1570,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 	};
 	const minimap = createMinimap( { layers: mapLayers, onClick: () => openMenu( 'map' ) } );
+	// under it: the moon, the weather, the time (ui/skybar.js)
+	const skybar = createSkybar( document.getElementById( 'minimap' ) );
 	const MAP_ZOOMS = [ 0.8, 1.4, 2.6 ]; // m per px: close, medium, far
 	minimap.mPerPx = MAP_ZOOMS[ THREE.MathUtils.clamp( num( 'mapZoom', 1 ), 0, 2 ) ];
 	minimap.northUp = q.get( 'mapNorth' ) === '1';
@@ -1939,15 +2014,19 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		bodiesView.update( now );
 		debris.update( dt );
 		slamFx.update( dt );
+		fireflies.update( dt, firefliesAt( hour ) * ( 1 - THREE.MathUtils.smoothstep( shown.rain, 0.03, 0.2 ) ), camera ); // (none in the rain)
+		rain.update( dt, shown.rain, camera, [ 0.93 * shown.wind * 5, 0.37 * shown.wind * 5 ], 0.3 + 0.7 * uSkyDay.value * ( 1 - 0.4 * uDark.value ) + 2 * uFlash.value );
+		meteors.update( uNight.value > 0.7 );
 		voice?.update( camera );
 		if ( n % 6 === 0 ) updateVoiceHud();
+		if ( n % 10 === 0 ) skybar.update( { moonAge: moonAge(), phase: phaseName( moonAge() ), weather: env.weather, night: env.isNight, foggy: env.foggy, time: fmtHour( hour ) } );
 		if ( n % 2 === 0 ) minimap.draw( { x: player.x, z: player.z, heading: - player.yaw, markers: mapMarkers(), waypoint: waypoint && Math.hypot( waypoint[ 0 ] - player.x, waypoint[ 1 ] - player.z ) } );
 		world.time.value += dt;
 		// the clock is the shared one; the weather follows it (the same sky for everyone: ~310 s of weather a game hour)
 		hour = sim.clock.hour; day = sim.clock.day; speed = speedOf( sim.clock.rate );
-		if ( ( sim.clock.fog ?? 0 ) !== fogIndex ) { fogIndex = sim.clock.fog ?? 0; applyFog(); }
-		weatherClock = weather0 + ( day * 24 + hour ) * 310;
-		updateWeather();
+		fogIndex = sim.clock.fog ?? 0; // (null: the mornings' own fog, updateWeather)
+		updateWeather( dt );
+		updateEnvironment();
 
 		applySun( dt ); // every frame: the hills hide the sun or moon as the player moves
 
@@ -1964,7 +2043,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			const ct = world.counts;
 			hud.textContent = showStats === 0 ? '' : showStats === 1 ? `${ fps.toFixed( 0 ) } fps   CPU ${ cpuMs.toFixed( 1 ) } ms${ gpuText() }` : [
 				`${ fps.toFixed( 0 ) } fps   CPU ${ cpuMs.toFixed( 1 ) } ms${ gpuText() } (render ${ gpuRender.toFixed( 1 ) }, compute ${ gpuCompute.toFixed( 1 ) })   ${ W }×${ H }   pipeline ${ cfg.pipeline }${ info ? `   clusters ${ info.clusters }   triangles ${ ( info.triangles / 1e6 ).toFixed( 2 ) } M` : '' }`,
-				`day ${ day + 1 } ${ fmtHour( hour ) } (${ SPEEDS[ speed ].name })   moon: ${ phaseName( moonAge() ) } ${ ( moonLitFraction( moonAge() ) * 100 ).toFixed( 0 ) } % lit   light: ${ keyBody } (sun ${ ( sunVis * 100 ).toFixed( 0 ) } % / moon ${ ( moonVis * 100 ).toFixed( 0 ) } % above the hills)   fog: ${ FOGS[ fogIndex ].name }   clouds ${ ( cloudCover.value * 100 ).toFixed( 0 ) } %${ sim.clock.cover == null ? ' (weather)' : '' }`,
+				`day ${ day + 1 } ${ fmtHour( hour ) } (${ SPEEDS[ speed ].name })   moon: ${ phaseName( moonAge() ) } ${ ( moonLitFraction( moonAge() ) * 100 ).toFixed( 0 ) } % lit   light: ${ keyBody } (sun ${ ( sunVis * 100 ).toFixed( 0 ) } % / moon ${ ( moonVis * 100 ).toFixed( 0 ) } % above the hills)   fog: ${ sim.clock.fog != null ? FOGS[ fogIndex ].name : 'morning ' + ( shown.fog * 100 ).toFixed( 0 ) + ' %' }   weather: ${ env.weather }${ sim.clock.weather ? ' (fixed)' : '' }, clouds ${ ( cloudCover.value * 100 ).toFixed( 0 ) } %, rain ${ ( shown.rain * 100 ).toFixed( 0 ) } %, wind ${ ( shown.wind * 100 ).toFixed( 0 ) } %`,
 				`view ${ ( camera.far / 1000 ).toFixed( 1 ) } km   LOD ${ pipeline.isMeshletDrawingPipeline ? pipeline.lodThreshold : '–' } px   at ${ player.x.toFixed( 0 ) }, ${ player.z.toFixed( 0 ) }  altitude ${ player.y.toFixed( 0 ) } m${ player.fly ? ' (flying)' : '' }`,
 				`world ${ world.size / 1000 } km: ${ ct.tiles } terrain tiles   trees ${ ct.broadleaf + ct.conifer }   grass blades ${ ( world.tufts / 1e6 ).toFixed( 2 ) } M   generated in ${ ( buildMs / 1000 ).toFixed( 1 ) } s`
 			].join( '\n' );
@@ -1997,7 +2076,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	session?.setReady(); // (now I can be chosen to run the world; the host takes it at once)
 
 	frame();
-	window.__game = { lockOn, groundAt, moves, equip, wheel, get debris() { return debris; }, get slamFx() { return slamFx; }, get mover() { return mover; }, get dummies() { return dummies; }, get voice() { return voice; }, talk, camera, minimap, fullMap, mapMs, mapMarkers, get waypoint() { return waypoint; }, get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
+	window.__game = { lockOn, groundAt, moves, equip, wheel, get debris() { return debris; }, get slamFx() { return slamFx; }, fireflies, meteors, get mover() { return mover; }, get dummies() { return dummies; }, get voice() { return voice; }, talk, camera, minimap, fullMap, mapMs, mapMarkers, get waypoint() { return waypoint; }, get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
 	window.__forest = { csm, get gpu() { return { render: gpuRender, compute: gpuCompute }; }, setCharacter, get hero() { return hero; }, renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { timeAct( { hour: h } ); sim.clock.hour = hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { timeAct( { dayStep: d - day } ); sim.clock.day = day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
 	window.renderer = renderer; // tools/page-eval.mjs waits for it
 	requestAnimationFrame( loop );

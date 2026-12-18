@@ -78,6 +78,10 @@ const terrainSun = () => {
 // its cloud. (The cloud shadows began as the scrolling cloud texture of the stylized-grass demo,
 // github.com/James-Smyth/three-grass-demo.)
 export const windTime = uniform( 0 ); // seconds (the wind, the clouds)
+// how hard the wind blows in the grass (0 still … 1 a storm), and the phase of its gusts: advanced by the game, faster
+// as the wind rises (a phase, not time × speed: a change of speed doesn't jump the blades)
+export const windStrength = uniform( 0.15 );
+export const windPhase = uniform( 0 );
 export const cloudsOn = uniform( 1 ); // 0: a clear sky
 export const cloudCover = uniform( 0.5 );
 export const leafLight = uniform( 2.2 );
@@ -961,8 +965,9 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	// (grassWind false: none — still grass and flowers, a lighter vertex shader: phones)
 	const swayAt = ( p ) => {
 
-		const phase = time.mul( 1.6 ).sub( p.x.mul( 0.3 ) ).sub( p.y.mul( 0.12 ) );
-		return sin( phase ).mul( 0.2 ).add( sin( phase.mul( 2.3 ).add( positionGeometry.x.mul( 9 ) ) ).mul( 0.05 ) ).add( 0.1 );
+		// (windStrength 0.15, a breeze: as it always was; a storm: blades flattened further and whipping)
+		const phase = windPhase.sub( p.x.mul( 0.3 ) ).sub( p.y.mul( 0.12 ) ), k = windStrength.sub( 0.15 ).max( 0 );
+		return sin( phase ).mul( k.mul( 0.2 ).add( 0.2 ) ).add( sin( phase.mul( 2.3 ).add( positionGeometry.x.mul( 9 ) ) ).mul( k.mul( 0.12 ).add( 0.05 ) ) ).add( k.mul( 0.3 ).add( 0.1 ) );
 
 	};
 
@@ -1008,7 +1013,8 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		const k = growOf( set ).mul( smoothstep( rank.mul( 0.8 ), rank.add( 0.001 ), keep ) );
 		const d = grassWind ? SWAY.mul( swayAt( wp.xz ) ).mul( bend ) : vec2( 0 );
 		const xz = rootW.add( positionGeometry.xz.sub( rootG ).mul( k.mul( widen ) ) ).add( d.mul( k ) );
-		m.positionNode = vec3( xz.x, wp.y.sub( positionGeometry.y.mul( float( 1 ).sub( k ) ) ), xz.y );
+		// (a blade pushed far over bows: its tip drops, so a gale doesn't stretch it)
+		m.positionNode = vec3( xz.x, wp.y.sub( positionGeometry.y.mul( float( 1 ).sub( k ) ) ).sub( dot( d, d ).mul( 0.4 ).mul( k ) ), xz.y );
 		const mesh = instanced( geo, m, [], null, null, { cast: false, capacity: GN * GN * PPC } );
 		mesh.frustumCulled = false;
 		return Object.assign( set, { mesh } );
@@ -1195,6 +1201,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	return {
 		scene, sun, time, treeMeshes, forest, colliders,
 		// (for the menu's benchmark)
+		wind: { strength: windStrength, phase: windPhase },
 		parts: { rocks: [ rockMesh ], grass: grassSets.map( ( s ) => s.mesh ), flowers: flowerSets }, heightAt, height: heightAt, deckAt, bioAt, half: HALF, size: WORLD, outer: OUTER, cell, update,
 		updateTerrainShadow, terrainShadowNode, 
 		spawn: { x: 1.5, z: 14, yaw: 0 },
