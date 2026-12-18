@@ -1,8 +1,12 @@
 // My character's movement through the world: Rapier's character controller (KinematicCharacterController), in a
 // small world of my own — not the shared one (sim.js), which only one player steps. It holds what she can bump into
 // near her: the trees, bushes, rocks and lanterns (world.colliders: circles, so tall cylinders), the crates and balls
-// where I see them, and the training dummies. She slides along them, steps up onto anything low (≤ 30 cm), and stands
-// on crates.
+// where I see them, the training dummies, and the other players. She slides along them, steps up onto anything low
+// (≤ 30 cm), and stands on crates.
+//
+// The other players: capsules a little slimmer than her (shoulder to shoulder, not a gap), where I see them (~100 ms
+// behind). Nobody pushes anybody (each player moves only themselves). Two already inside each other (joining at the
+// same spot, a lag spike) ease apart instead of sticking; a head is slippery (she slides off it).
 //
 // The ground itself isn't in it: game.js keeps her on the terrain's exact height (groundAt: the hills, the bridges'
 // decks, the wading depth in water), as the world is drawn. The controller handles everything above the ground.
@@ -15,6 +19,8 @@ import { initPhysics, rapier } from '../sim/physics.js';
 
 const CELL = 16; // m: obstacle cells kept around her (3 × 3)
 const STEP = 0.3, SNAP = 0.2; // m: steps she walks up; how far down she keeps to what she's standing on
+const OTHER_R = 0.28; // m: the other players' capsules' radius
+const PART = 8, SLIDE = 2.5; // overlapping players part at this rate (1/s); off a head at this speed (m/s)
 
 export async function createMover( { heightAt, obstacles, radius = 0.35, height = 1.6 } ) {
 
@@ -62,7 +68,7 @@ export async function createMover( { heightAt, obstacles, radius = 0.35, height 
 	// the things that move (crates, balls) and the other things to bump into: by key, placed each frame
 	const things = new Map(); // key → { collider, seen }
 	let frame = 0;
-	/** desc: { shape: 'box' | 'ball' | 'cylinder', size: [ x, y, z ] | [ r ] | [ r, h ] }; pose: [ x, y, z, qx, qy, qz, qw ] */
+	/** desc: { shape: 'box' | 'ball' | 'cylinder' | 'capsule', size: [ x, y, z ] | [ r ] | [ r, h ] }; pose: [ x, y, z, qx, qy, qz, qw ] (the middle) */
 	const setThing = ( key, desc, pose ) => {
 
 		let t = things.get( key );
@@ -70,7 +76,8 @@ export async function createMover( { heightAt, obstacles, radius = 0.35, height 
 
 			const shape = desc.shape === 'ball' ? R.ColliderDesc.ball( desc.size[ 0 ] )
 				: desc.shape === 'cylinder' ? R.ColliderDesc.cylinder( desc.size[ 1 ] / 2, desc.size[ 0 ] )
-					: R.ColliderDesc.cuboid( desc.size[ 0 ] / 2, desc.size[ 1 ] / 2, desc.size[ 2 ] / 2 );
+					: desc.shape === 'capsule' ? R.ColliderDesc.capsule( desc.size[ 1 ] / 2 - desc.size[ 0 ], desc.size[ 0 ] )
+						: R.ColliderDesc.cuboid( desc.size[ 0 ] / 2, desc.size[ 1 ] / 2, desc.size[ 2 ] / 2 );
 			t = { collider: world.createCollider( shape ) };
 			things.set( key, t );
 
@@ -81,24 +88,59 @@ export async function createMover( { heightAt, obstacles, radius = 0.35, height 
 
 	};
 
+	// the other players (feet at x, y, z)
+	const others = new Map(); // key → { x, y, z, collider }
+	const setPlayer = ( key, x, y, z ) => {
+
+		setThing( key, { shape: 'capsule', size: [ OTHER_R, height ] }, [ x, y + height / 2, z ] );
+		others.set( key, { x, y, z, t: things.get( key ) } );
+
+	};
+	let slide = { x: 0, z: 0 }; // (off a head: carried into the next step)
+
 	return {
 
-		setThing,
+		setThing, setPlayer,
 
 		/**
 		 * moves her (feet at x, y, z) by d ({ x, y, z }) as far as the things around her let her: where she ends up,
 		 * and whether she's standing on one of them
 		 */
-		move( x, y, z, d ) {
+		move( x, y, z, d, dt = 1 / 60 ) {
 
 			frame ++;
-			for ( const [ k, t ] of things ) if ( t.seen < frame - 1 ) { world.removeCollider( t.collider, false ); things.delete( k ); } // (gone)
+			for ( const [ k, t ] of things ) if ( t.seen < frame - 1 ) { world.removeCollider( t.collider, false ); things.delete( k ); others.delete( k ); } // (gone)
 			keepCells( x, z );
+			// inside another player already: not an obstacle (she'd be stuck), and the two of us ease apart
+			const inside = new Set(), want = { x: d.x + slide.x * dt, y: d.y, z: d.z + slide.z * dt };
+			slide = { x: 0, z: 0 };
+			for ( const o of others.values() ) {
+
+				const dx = x - o.x, dz = z - o.z, dist = Math.hypot( dx, dz ), gap = radius + OTHER_R - dist;
+				if ( gap <= 0.01 || y >= o.y + height - 0.05 || y + height <= o.y ) continue;
+				inside.add( o.t.collider.handle );
+				const k = gap * ( 1 - Math.exp( - PART * dt ) ), ux = dist > 1e-3 ? dx / dist : 1, uz = dist > 1e-3 ? dz / dist : 0;
+				const into = want.x * ux + want.z * uz; // (no walking further in meanwhile)
+				if ( into < 0 ) { want.x -= ux * into; want.z -= uz * into; }
+				want.x += ux * k; want.z += uz * k;
+
+			}
 			body.setTranslation( { x, y: y + height / 2, z }, true );
 			world.step(); // (no gravity, nothing dynamic: only brings its search structure up to date with the moves above)
-			kcc.computeColliderMovement( me, d );
+			kcc.computeColliderMovement( me, want, undefined, undefined, inside.size ? ( c ) => ! inside.has( c.handle ) : undefined );
 			const m = kcc.computedMovement();
-			return { x: x + m.x, y: y + m.y, z: z + m.z, onThing: kcc.computedGrounded() };
+			const out = { x: x + m.x, y: y + m.y, z: z + m.z, onThing: kcc.computedGrounded() };
+			// on someone's head: not standing (she falls on), and slides off it, away from their middle
+			for ( const o of others.values() ) {
+
+				const dx = out.x - o.x, dz = out.z - o.z, dist = Math.hypot( dx, dz );
+				if ( out.y < o.y + height - 0.3 || out.y > o.y + height + 0.25 || dist > radius + OTHER_R + 0.05 ) continue;
+				out.onThing = false;
+				const ux = dist > 1e-3 ? dx / dist : 1, uz = dist > 1e-3 ? dz / dist : 0;
+				slide = { x: ux * SLIDE, z: uz * SLIDE };
+
+			}
+			return out;
 
 		},
 

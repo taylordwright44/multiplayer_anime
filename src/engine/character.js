@@ -21,7 +21,7 @@ import { DECODERS } from './paths.js';
 import { enhanceShading } from './toonshade.js';
 import { HERO_LAYER, HERO_SHADOW_LAYER } from './herolight.js';
 import { uniform, positionWorld, mrt, vec4, normalView } from 'three/tsl';
-import { VRMLoaderPlugin, MToonMaterialLoaderPlugin, VRMUtils, VRMSpringBoneJoint } from '@pixiv/three-vrm';
+import { VRMLoaderPlugin, MToonMaterialLoaderPlugin, VRMUtils, VRMSpringBoneJoint, VRMSpringBoneCollider, VRMSpringBoneColliderShapeSphere } from '@pixiv/three-vrm';
 import { MToonNodeMaterial } from '@pixiv/three-vrm/nodes';
 import { loadMoves, newPose, sample, blend, blendSplit, mirrored, upperBody } from './moves.js';
 
@@ -33,6 +33,8 @@ import { loadMoves, newPose, sample, blend, blendSplit, mirrored, upperBody } fr
 //   landings still swing it all
 // - gravity on the hair (the model's is ~0: it streamed out level) and the shirt
 // - her chest bones (J_Sec_*_Bust1/2, in the model but without springs) get springs: a damped bounce
+// - the other characters' fists (setHits: game.js gives them each frame) are colliders for all of it: a punch through
+//   her hair, clothes or chest pushes them aside, and they swing back
 export const PHYSICS = {
 	hair: { gravityPower: 0.45, dragForce: 0.32 },
 	clothes: { gravityPower: 0.2 },
@@ -237,6 +239,8 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 	// physics (above): tune the model's springs, add the chest's, all in a frame that follows her over the ground
 	const physicsFrame = new THREE.Object3D();
 	const sbm = vrm.springBoneManager;
+	const hitGroup = { name: 'hits', colliders: [] }; // (others' fists: setHits)
+	const FIST_R = 0.08;
 	if ( sbm ) {
 
 		for ( const j of sbm.joints ) {
@@ -251,11 +255,12 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 
 			const b1 = vrm.scene.getObjectByName( `J_Sec_${ side }_Bust1` ), b2 = vrm.scene.getObjectByName( `J_Sec_${ side }_Bust2` );
 			if ( ! b1 || ! b2 || has( b1 ) ) continue;
-			sbm.addJoint( new VRMSpringBoneJoint( b1, b2, { ...PHYSICS.chest, hitRadius: 0 } ) );
-			sbm.addJoint( new VRMSpringBoneJoint( b2, null, { ...PHYSICS.chest, hitRadius: 0 } ) );
+			// (hitRadius: what reaches the chest's tips, which sit inside it — a fist at the skin moves them)
+			sbm.addJoint( new VRMSpringBoneJoint( b1, b2, { ...PHYSICS.chest, hitRadius: 0.05 } ) );
+			sbm.addJoint( new VRMSpringBoneJoint( b2, null, { ...PHYSICS.chest, hitRadius: 0.05 } ) );
 
 		}
-		for ( const j of sbm.joints ) j.center = physicsFrame;
+		for ( const j of sbm.joints ) { j.center = physicsFrame; j.colliderGroups = [ ...j.colliderGroups, hitGroup ]; }
 		sbm.setInitState(); // (the rest pose: as loaded, before any posing)
 
 	}
@@ -792,8 +797,40 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 
 	};
 
-	/** first person: only her shadow (layer 1: seen by the sun's shadow camera, not the main camera) */
-	const setFirstPerson = ( on ) => vrm.scene.traverse( ( o ) => o.layers.set( lightsNode ? ( on ? HERO_SHADOW_LAYER : HERO_LAYER ) : ( on ? 1 : 0 ) ) );
+	/**
+	 * first person: her body seen (looking down: her chest, arms, legs), her head and hair not — only their shadow
+	 * (layer 1: seen by the sun's shadow camera, not the main camera)
+	 */
+	const HEAD = /Face|Eye|HAIR/i; // (the head: the Face mesh — face, eyes, the head's skin — and the hair, by material)
+	const setFirstPerson = ( on ) => vrm.scene.traverse( ( o ) => {
+
+		const head = on && o.isMesh && HEAD.test( [].concat( o.material )[ 0 ]?.name ?? '' );
+		o.layers.set( lightsNode ? ( head ? HERO_SHADOW_LAYER : HERO_LAYER ) : ( head ? 1 : 0 ) );
+
+	} );
+
+	// her fists (world), for the others' physics: a little past each hand, at the knuckles
+	const fistBones = [ 'left', 'right' ].map( ( h ) => vrm.humanoid.getRawBoneNode( h + 'MiddleProximal' ) ?? vrm.humanoid.getRawBoneNode( h + 'Hand' ) );
+	const fistsOut = [ new THREE.Vector3(), new THREE.Vector3() ];
+	const fists = () => { fistBones.forEach( ( b, i ) => b?.getWorldPosition( fistsOut[ i ] ) ); return fistBones[ 0 ] && fistBones[ 1 ] ? fistsOut : []; };
+	/** the other characters' fists (world positions, this frame): colliders for her hair, clothes and chest */
+	const setHits = ( points ) => {
+
+		const C = hitGroup.colliders;
+		while ( C.length < points.length ) C.push( new VRMSpringBoneCollider( new VRMSpringBoneColliderShapeSphere( { radius: FIST_R } ) ) );
+		C.length = points.length;
+		points.forEach( ( p, i ) => { C[ i ].position.copy( p ); C[ i ].updateWorldMatrix( false, false ); } );
+
+	};
+	// her eyes (world): the first-person camera
+	const eyeBones = [ 'leftEye', 'rightEye' ].map( ( n ) => vrm.humanoid.getRawBoneNode( n ) ).filter( Boolean );
+	const eyes = ( out = new THREE.Vector3() ) => {
+
+		if ( eyeBones.length === 2 ) return eyeBones[ 0 ].getWorldPosition( out ).add( eyeBones[ 1 ].getWorldPosition( v3 ) ).multiplyScalar( 0.5 );
+		return B.head.getWorldPosition( out ).add( v3.set( 0, 0.08 * height, 0 ) );
+
+	};
+	const v3 = new THREE.Vector3();
 
 	// her eyes' height (the camera in first person), from the rest pose
 	vrm.scene.updateMatrixWorld( true );
@@ -806,6 +843,6 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 	/** her size (1: as made): the model scaled, feet on the ground; the eyes' height follows */
 	const setHeight = ( k ) => { height = k; vrm.scene.scale.setScalar( k ); };
 
-	return { vrm, chest, object: vrm.scene, update, dispose, setFirstPerson, get eyeHeight() { return eyeHeight * height; }, setHeight, meta: vrm.meta, setYaw: ( y ) => { s.yaw = y; }, get yaw() { return s.yaw; }, get state() { return s; } };
+	return { vrm, chest, object: vrm.scene, update, dispose, setFirstPerson, fists, setHits, eyes, get eyeHeight() { return eyeHeight * height; }, setHeight, meta: vrm.meta, setYaw: ( y ) => { s.yaw = y; }, get yaw() { return s.yaw; }, get state() { return s; } };
 
 }

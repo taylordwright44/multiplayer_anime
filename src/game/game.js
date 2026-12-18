@@ -49,6 +49,7 @@ import { createBodiesView } from './bodies.js';
 import { createDummies } from './dummy.js';
 import { createLockOn } from './lockon.js';
 import { createMover } from './mover.js';
+import { createShoves } from './shove.js';
 import { createSessionUI } from '../ui/session-ui.js';
 import { createChat } from '../ui/chat.js';
 import { createGameMenu } from '../ui/game-menu.js';
@@ -733,11 +734,30 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// until then (or if it fails) the old way: pushed out of circles (collide)
 	let mover = null;
 	createMover( { heightAt: world.heightAt, obstacles: world.colliders, radius: RADIUS } ).then( ( m ) => { mover = m; }, ( e ) => console.warn( 'mover:', e ) );
+	// shoves (shove.js): other players running into me, crates and balls coming at me, as I see them
+	const shoves = createShoves( { radius: RADIUS } );
+	const shoveStep = ( dt, mx, mz ) => {
+
+		const others = [];
+		for ( const [ id, p ] of coop?.players ?? [] ) if ( p.pose && ! p.left ) others.push( { id, x: p.pose.x, y: p.pose.y, z: p.pose.z, fly: !! p.pose.fly } );
+		const bodies = [];
+		for ( const b of sim.bodies.values() ) {
+
+			const s = sim.where( b );
+			bodies.push( { x: s[ 0 ], y: s[ 1 ], z: s[ 2 ], vx: s[ 7 ], vz: s[ 9 ], r: b.desc.shape === 'ball' ? b.desc.size[ 0 ] : b.desc.size[ 0 ] * 0.6, mass: b.desc.mass } );
+
+		}
+		return shoves.update( dt, { x: player.x, y: player.y, z: player.z, vx: mx / dt, vz: mz / dt, fly: player.fly || player.swim }, others, bodies );
+
+	};
+
 	// what she can bump into, besides the trees and rocks: the crates and balls as I see them, the dummies
 	const placeThings = () => {
 
 		for ( const b of sim.bodies.values() ) mover.setThing( 'body-' + b.id, b.desc, sim.where( b ) );
 		for ( const d of dummies?.list ?? [] ) mover.setThing( d.key, { shape: 'cylinder', size: [ d.radius, d.height ] }, [ d.x, d.y + d.height / 2, d.z ] );
+		// the other players, where I see them (solid: mover.js; not while they or I fly)
+		if ( ! player.fly ) for ( const [ id, p ] of coop?.players ?? [] ) if ( p.pose && ! p.left && ! p.pose.fly ) mover.setPlayer( 'player-' + id, p.pose.x, p.pose.y, p.pose.z );
 
 	};
 	let EYE = hero ? hero.eyeHeight : 1.65;
@@ -745,6 +765,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// first person (her eyes; she's then seen only by her shadow). V switches; URL cam=1 starts in first person
 	let thirdPerson = hero !== null && q.get( 'cam' ) !== '1', camDist = 3.6, frameDt = 1 / 60, camLift = 0, camClose = 0, camShoulder = 0;
 	const CAM_DIST = 3.8, CAM_TILT = 0.2;
+	const eyeAt = new THREE.Vector3(), eyeOff = new THREE.Vector3(), tmpV = new THREE.Vector3(); // (first person: frame())
 	let CAM_HEIGHT = hero ? hero.eyeHeight + 0.05 : 1.5; // (looking a little down on her, over the grass)
 	const setView = ( third ) => { thirdPerson = third && hero !== null; hero?.setFirstPerson( ! thirdPerson ); };
 	setView( thirdPerson );
@@ -856,6 +877,9 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			mz = ( - fx * s + fz * c ) / len * speed * amount * dt;
 
 		}
+		// a shove (shove.js): on top of her own moves, easing off
+		const sh = shoveStep( dt, mx, mz );
+		mx += sh.x; mz += sh.z;
 		const lim = world.half - 4;
 		if ( player.fly ) {
 
@@ -873,8 +897,9 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			if ( mover ) {
 
 				placeThings();
-				const dy = player.vy * dt, r = mover.move( player.x, player.y, player.z, { x: mx, y: dy, z: mz } );
+				const dy = player.vy * dt, r = mover.move( player.x, player.y, player.z, { x: mx, y: dy, z: mz }, dt );
 				if ( dy > 0 && r.y - player.y < dy * 0.5 ) player.vy = 0; // (her head hit something)
+				if ( dy < 0 && r.y - player.y > dy * 0.5 && ! r.onThing ) player.vy = Math.max( player.vy, - 2 ); // (held up, not standing: sliding off a head)
 				player.x = THREE.MathUtils.clamp( r.x, - lim, lim ); player.z = THREE.MathUtils.clamp( r.z, - lim, lim ); player.y = r.y;
 				onThing = r.onThing && player.vy <= 0;
 
@@ -1468,6 +1493,10 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const frame = () => {
 
 		if ( hero ) { EYE = hero.eyeHeight; CAM_HEIGHT = EYE + 0.05; } // (her height: the creator)
+		// the other players as drawn (their feet): the camera stays out of them
+		const bodiesNear = [];
+		for ( const p of coop?.players.values() ?? [] ) if ( p.pose && ! p.left ) bodiesNear.push( p.pose );
+		const inBody = ( x, y, z, P, r ) => Math.hypot( x - P.x, z - P.z ) < r && y > P.y - 0.2 && y < P.y + 1.9;
 		if ( thirdPerson ) {
 
 			const pitch = THREE.MathUtils.clamp( player.pitch - CAM_TILT, - 1.25, 0.9 ), cp = Math.cos( pitch );
@@ -1486,6 +1515,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 				const t = want * i / 24;
 				// (above the ground, and above the water: its surface is seen from above only — under it, she'd swim in the sky)
 				if ( Math.max( groundAt( tx - fx * t, tz - fz * t ) + 0.4, SEA + 0.3 ) > ty - fy * t ) { d = Math.max( 0.7, t - want / 24 ); break; }
+				// (and in front of another player, not inside them)
+				if ( bodiesNear.some( ( P ) => inBody( tx - fx * t, ty - fy * t, tz - fz * t, P, 0.42 ) ) ) { d = Math.max( 0.5, t - want / 24 ); break; }
 
 			}
 			camDist = d < camDist ? d : camDist + ( d - camDist ) * ( 1 - Math.exp( - 4 * frameDt ) ); // in at once, out gently
@@ -1494,10 +1525,36 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		} else {
 
-			camera.position.set( player.x, player.y + EYE - 0.55 * player.crouchK, player.z );
+			// first person: at her eyes as she moves (her head bobs, leans into a punch, crouches), a few cm forward —
+			// her body seen below, her head not (character.js setFirstPerson). Eased a little against the clips' jitter
+			if ( hero ) {
+
+				hero.eyes( eyeAt ).sub( tmpV.set( player.x, player.y, player.z ) );
+				eyeAt.x += - Math.sin( player.yaw ) * 0.06; eyeAt.z += - Math.cos( player.yaw ) * 0.06;
+				if ( eyeOff.lengthSq() === 0 || eyeOff.distanceTo( eyeAt ) > 1 ) eyeOff.copy( eyeAt ); else eyeOff.lerp( eyeAt, 1 - Math.exp( - 25 * frameDt ) );
+				camera.position.set( player.x + eyeOff.x, player.y + eyeOff.y, player.z + eyeOff.z );
+
+			} else camera.position.set( player.x, player.y + EYE - 0.55 * player.crouchK, player.z );
 			camera.rotation.set( player.pitch, player.yaw, 0 );
 
 		}
+		// the near plane: 0.5 m (the far distance's depth precision), nearer only while a body is that close — another
+		// player, or her (the camera pulled in on a slope); in first person, close enough for her own arms
+		let near = 0.5;
+		if ( ! thirdPerson && hero ) near = 0.05;
+		else {
+
+			const c = camera.position, all = thirdPerson && hero ? [ ...bodiesNear, player ] : bodiesNear;
+			for ( const P of all ) {
+
+				const dy = Math.max( 0, P.y + 0.3 - c.y, c.y - ( P.y + 1.5 ) ); // (to the middle line of their body, 0.3–1.5 m up)
+				near = Math.min( near, Math.hypot( Math.hypot( c.x - P.x, c.z - P.z ), dy ) - 0.35 );
+
+			}
+			near = Math.max( 0.08, near );
+
+		}
+		if ( Math.abs( near - camera.near ) > 1e-3 ) { camera.near = near; camera.updateProjectionMatrix(); uNear.value = near; }
 		camera.updateMatrixWorld();
 		uProjInv.value.copy( camera.projectionMatrixInverse );
 		uCamWorld.value.copy( camera.matrixWorld );
@@ -1588,8 +1645,11 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		// facing her aim: blocking, punching, or locked on (unless running, flying or swimming: then the way she goes)
 		const running = player.keys.has( 'ShiftLeft' ) || player.keys.has( 'ShiftRight' ) || !! player.stick?.run;
 		const locked = !! lockT && ! running && ! player.fly && ! player.swim;
-		const aim = player.act.block || player.act.punch >= 0 || locked;
-		const faceYaw = locked ? Math.atan2( lockT.pos.x - player.x, lockT.pos.z - player.z ) : player.yaw + Math.PI;
+		// (shoved, and not steering: she keeps facing where she was and stumbles aside or back)
+		const shoved = shoves.speed > 0.5 && ! [ 'KeyW', 'KeyA', 'KeyS', 'KeyD' ].some( ( c ) => player.keys.has( c ) ) && ! ( player.stick && Math.hypot( player.stick.x, player.stick.y ) > 0.12 );
+		// (first person: always the way I look — her body under the camera, not turned toward where she steps)
+		const aim = player.act.block || player.act.punch >= 0 || locked || ( shoved && !! hero ) || ( ! thirdPerson && !! hero );
+		const faceYaw = locked ? Math.atan2( lockT.pos.x - player.x, lockT.pos.z - player.z ) : shoved && hero && ! player.act.block && player.act.punch < 0 ? hero.yaw : player.yaw + Math.PI;
 		hero?.update( dt, player, { face: thirdPerson && ! aim ? null : faceYaw, aim } );
 		dummies?.update( dt );
 		// the shared world: stepped here if I run it (else its snapshots came in); my pose out, the others' in
@@ -1597,6 +1657,14 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		if ( waypoint ) me.wp = waypoint; // (the others draw it on their maps)
 		if ( coop ) coop.frame( dt, now, me ); else { sim.setPlayer( 'me', me.x, me.y, me.z ); sim.update( dt, now ); }
 		avatars.update( dt, coop?.players ?? new Map(), camera, innerWidth, innerHeight );
+		// everyone's fists move everyone else's hair, clothes and chest (character.js setHits): on my screen, as I see them
+		{
+
+			const chars = [ hero, ...[ ...avatars.avatars.values() ].map( ( a ) => a.hero ) ].filter( Boolean );
+			const fists = chars.map( ( h ) => [ ...h.fists() ].map( ( v ) => v.clone() ) );
+			chars.forEach( ( h, i ) => h.setHits( fists.filter( ( f, j ) => j !== i ).flat() ) );
+
+		}
 		bodiesView.update( now );
 		voice?.update( camera );
 		if ( n % 6 === 0 ) updateVoiceHud();
