@@ -12,9 +12,10 @@ import { createAppearance } from '../engine/appearance.js';
  * @param {THREE.WebGPURenderer} o.renderer
  * @param {THREE.DirectionalLight} o.sun
  * @param {Function} o.baseModel — ( base name ) → [ url, options ] (main: the creator's bases)
+ * @param {Function} [o.onPunch] — ( x, z, yaw ): one of them throws a punch (as their moves come in)
  * @param {boolean} [o.toon]
  */
-export function createAvatars( { scene, renderer, sun, baseModel, toon = true } ) {
+export function createAvatars( { scene, renderer, sun, baseModel, toon = true, onPunch = null } ) {
 
 	const avatars = new Map(); // id → { hero, base, look, loading, tag, proxy }
 	const tags = document.createElement( 'div' );
@@ -79,7 +80,18 @@ export function createAvatars( { scene, renderer, sun, baseModel, toon = true } 
 			const P = p.pose, X = a.proxy;
 			X.x = P.x; X.y = P.y; X.z = P.z;
 			X.fly = !! P.fly; X.swim = !! P.swim; X.onGround = P.g !== 0; X.crouchK = P.ck ?? 0;
-			X.act = P.act ?? {};
+			// their punch and roll clocks come with each update (several frames apart): run on here between them, so
+			// the moves play smoothly; a new one (its clock behind ours) starts over
+			const A = P.act ?? {}, L = a.clock ??= { punch: - 1, roll: 0 };
+			if ( A.punch >= 0 ) {
+
+				const fresh = L.punch < 0 || A.punch < L.punch - 0.15;
+				L.punch = fresh ? A.punch : Math.min( Math.max( L.punch + dt, A.punch ), A.punchT );
+				if ( fresh ) onPunch?.( P.x, P.z, a.hero.yaw ); // (a punch of theirs starting: dummy.js)
+
+			} else L.punch = - 1;
+			if ( A.roll > 0 ) { L.roll = L.roll <= 0 || A.roll > L.roll + 0.15 ? A.roll : Math.max( Math.min( L.roll - dt, A.roll ), 1e-3 ); } else L.roll = 0;
+			X.act = { ...A, punch: L.punch, roll: L.roll };
 			a.hero.update( dt, X, { face: P.yaw, aim: !! P.aim } );
 
 			v.set( P.x, P.y + a.hero.eyeHeight + 0.35, P.z ).project( camera );

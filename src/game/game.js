@@ -18,7 +18,8 @@
 //      fps=0|1|2 (the readout: none, fps, everything)  sens= (look sensitivity, default 1)  cam=1 (first person)
 //      view=1 (the sun-shaft mask)  cheats=1 (solo: cheats allowed)
 // Settings chosen in the game menu are kept in the browser under these same names (settings.js); the URL wins.
-// Keys: WASD move, Shift run, Space jump, C crouch, Z dodge roll, left click punch, right click (held) block, V third /
+// Keys: WASD move, Shift run, Space jump, C crouch, Z dodge roll, left click punch, right click (held) block, Q lock on
+// (lockon.js; the training dummy ahead of the spawn: dummy.js), V third /
 // first person, M minimap, Enter chat, Tab players, Esc the menu (Map: the full map). Cheats (allowed by the host): chat commands, !help — flying
 // (Space / C up / down, Shift fast), the time of day and its speed, the day (the moon's phase), fog, the weather.
 
@@ -28,7 +29,7 @@ import { MeshletDrawingPipeline } from 'three/addons/pipelines/MeshletDrawingPip
 import { createDevice } from '../engine/lib/device.js';
 import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import { GodRays } from '../engine/lib/godrays.js';
-import { loadCharacter } from '../engine/character.js';
+import { loadCharacter, HARD_FALL } from '../engine/character.js';
 import { BASE } from '../engine/paths.js';
 import { isTouch, setupTouch } from '../engine/touch.js';
 import { runBenchmark } from '../engine/bench.js';
@@ -45,6 +46,8 @@ import { Session } from '../net/session.js';
 import { NetlibTransport } from '../net/transport.js';
 import { createAvatars, poseOf } from './avatars.js';
 import { createBodiesView } from './bodies.js';
+import { createDummies } from './dummy.js';
+import { createLockOn } from './lockon.js';
 import { createSessionUI } from '../ui/session-ui.js';
 import { createChat } from '../ui/chat.js';
 import { createGameMenu } from '../ui/game-menu.js';
@@ -249,10 +252,10 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const baseModel = ( name ) => {
 
 		const b = BASES[ name ] ?? BASES.girl;
-		return [ here + 'models/' + b.file + '.vrm', { hair: b.hair ? here + 'models/' + b.hair + '.vrm' : null, chest: b.chest ?? true } ];
+		return [ here + 'models/' + b.file + '.vrm', { hair: b.hair ? here + 'models/' + b.hair + '.vrm' : null, chest: b.chest ?? true, moves: here + 'anims/' + ( b.moves ?? 'female' ) + '.json' } ];
 
 	};
-	const [ heroUrl, heroOpts ] = avatar ? [ here + 'models/' + avatar + '.vrm', {} ] : baseModel( loadLook().base );
+	const [ heroUrl, heroOpts ] = avatar ? [ here + 'models/' + avatar + '.vrm', { moves: here + 'anims/female.json' } ] : baseModel( loadLook().base );
 	let hero = await loadCharacter( heroUrl, renderer, { light: sun, toon, ...heroLights, ...heroOpts } ).catch( ( e ) => { console.warn( 'character:', e ); return null; } );
 	if ( hero ) scene.add( hero.object );
 	// her look (appearance.js), changed in the character creator (creator.js, B), kept in the browser
@@ -283,7 +286,9 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 	const camera = new THREE.PerspectiveCamera( 68, cfg.width / cfg.height, 0.5, cfg.far );
 	// the other players, and the shared crates and balls (once the simulation is made, below)
-	const avatars = createAvatars( { scene, renderer, sun, baseModel, toon } );
+	// (their punches reach the training dummies on my screen too)
+	const avatars = createAvatars( { scene, renderer, sun, baseModel, toon, onPunch: ( x, z, yaw ) => dummies?.punch( x, z, yaw ) } );
+	let dummies = null; // (dummy.js: made with the world's bodies, below)
 	let bodiesView = null;
 	camera.rotation.order = 'YXZ';
 	if ( heroLight ) camera.layers.enable( HERO_LAYER ); // (her layer: herolight.js)
@@ -603,6 +608,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const timeAct = ( a ) => act( { type: 'time', ...a } );
 	const speedOf = ( rate ) => SPEEDS.reduce( ( b, s, i ) => ( Math.abs( s.rate - rate ) < Math.abs( SPEEDS[ b ].rate - rate ) ? i : b ), 0 );
 	bodiesView = createBodiesView( scene, sim );
+	// a training dummy (a punching bag) by the crates ahead of the spawn: the same place for everyone
+	dummies = createDummies( scene, world.heightAt, [ { x: world.spawn.x + 2.6, z: world.spawn.z - 7.5 } ] );
 	// weather: how cloudy, drifting between clear spells and broken-to-heavy cloud over tens of minutes (two slow
 	// waves; faster while time runs), and thinner at night — mostly clear skies for the stars. cover= fixes it
 	leafLight.value = num( 'leafLight', leafLight.value );
@@ -702,9 +709,10 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const player = { x: world.spawn.x, z: world.spawn.z, y: 0, vy: 0, yaw: world.spawn.yaw, pitch: 0.05, fly: false, keys: new Set(), onGround: true, swim: false, crouchK: 0,
 		// the moves (character.js poses them): crouch (C held, or the touch button), a dodge roll (Z: s left of it,
 		// its direction), punches (left click: s since it began, which fist), a block (right button held)
-		act: { crouch: false, crouchToggle: false, roll: 0, rollT: 0.62, rx: 0, rz: 0, punch: - 1, punchT: 0.36, side: 1, block: false } };
+		act: { crouch: false, crouchToggle: false, roll: 0, rollT: 0.62, rx: 0, rz: 0, punch: - 1, punchT: 0.36, side: 1, block: false, stun: 0 }, airT: 0 };
 	// swimming: in water deeper than this (m), she floats there (her feet this far down), not wading
 	const SWIM_DEPTH = 1.3;
+	const STUN = 1.0; // (s: after a hard landing)
 	// (players side by side at the spawn: by when they joined)
 	player.x += 1.4 * ( session?.member( session.me )?.order ?? 0 );
 	if ( q.has( 'pos' ) ) { const [ x, z ] = q.get( 'pos' ).split( ',' ).map( Number ); player.x = x; player.z = z; }
@@ -723,7 +731,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	let EYE = hero ? hero.eyeHeight : 1.65;
 	// the camera: third person (behind her, orbiting with the mouse, pulled in where the ground is in the way) or
 	// first person (her eyes; she's then seen only by her shadow). V switches; URL cam=1 starts in first person
-	let thirdPerson = hero !== null && q.get( 'cam' ) !== '1', camDist = 3.6, frameDt = 1 / 60, camLift = 0, camClose = 0;
+	let thirdPerson = hero !== null && q.get( 'cam' ) !== '1', camDist = 3.6, frameDt = 1 / 60, camLift = 0, camClose = 0, camShoulder = 0;
 	const CAM_DIST = 3.8, CAM_TILT = 0.2;
 	let CAM_HEIGHT = hero ? hero.eyeHeight + 0.05 : 1.5; // (looking a little down on her, over the grass)
 	const setView = ( third ) => { thirdPerson = third && hero !== null; hero?.setFirstPerson( ! thirdPerson ); };
@@ -753,7 +761,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		const file = [ ...e.dataTransfer.files ].find( ( f ) => /\.vrm$/i.test( f.name ) );
 		if ( ! file ) return;
 		const url = URL.createObjectURL( file );
-		const ok = await setCharacter( url );
+		const ok = await setCharacter( url, { moves: here + 'anims/female.json' } );
 		URL.revokeObjectURL( url );
 		if ( ! ok ) hud.textContent = `couldn't load ${ file.name } as a VRM (see the console)`;
 
@@ -788,6 +796,15 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		}
 
+		// the training dummies' bases
+		for ( const d of dummies?.list ?? [] ) {
+
+			if ( player.y > d.y + d.height ) continue;
+			const dx = player.x - d.x, dz = player.z - d.z, dd = Math.hypot( dx, dz ), m = d.radius + RADIUS;
+			if ( dd < m && dd > 1e-6 ) { player.x = d.x + dx / dd * m; player.z = d.z + dz / dd * m; }
+
+		}
+
 		const lim = world.half - 4;
 		player.x = THREE.MathUtils.clamp( player.x, - lim, lim ); player.z = THREE.MathUtils.clamp( player.z, - lim, lim );
 
@@ -797,9 +814,13 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		const k = player.keys, st = player.stick, a = player.act;
 		a.crouch = ! player.fly && ! player.swim && ( k.has( 'KeyC' ) || a.crouchToggle );
+		// stunned (a hard landing: down on one knee, getting up): no moving, jumping, punching, blocking or rolling
+		if ( a.stun > 0 ) { a.stun = Math.max( 0, a.stun - dt ); a.block = false; a.crouchToggle = false; }
+		const stunned = a.stun > 0;
+		if ( stunned ) a.crouch = false;
 		const fighting = a.block || a.punch >= 0;
 		const run = ( k.has( 'ShiftLeft' ) || k.has( 'ShiftRight' ) || ( st?.run ?? false ) ) && ! a.crouch && ! a.block;
-		const speed = player.fly ? ( run ? 160 : 20 ) : player.swim ? ( run ? 4 : 2.4 ) : a.crouch ? 2 : 4.5 * ( run ? 2.2 : 1 ) * ( fighting ? 0.5 : 1 );
+		const speed = player.fly ? ( run ? 160 : 20 ) : player.swim ? ( run ? 4 : 2.4 ) : a.crouch ? 1.2 : ( run ? 9.9 : 2 ) * ( fighting ? 0.5 : 1 );
 		if ( a.punch >= 0 && ( a.punch += dt ) > a.punchT ) a.punch = - 1;
 		player.crouchK += ( ( a.crouch ? 1 : 0 ) - player.crouchK ) * ( 1 - Math.exp( - 12 * dt ) );
 		let fx = 0, fz = 0;
@@ -807,6 +828,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		// keys: full speed; the touch joystick (touch.js): as far as it's tilted (a small dead zone)
 		let amount = fx || fz ? 1 : 0;
 		if ( ! amount && st ) { const m = Math.hypot( st.x, st.y ); if ( m > 0.12 ) { fx = st.x; fz = st.y; amount = Math.min( 1, ( m - 0.12 ) / 0.8 ); } }
+		if ( stunned ) amount = 0;
 		const len = Math.hypot( fx, fz ) || 1, s = Math.sin( player.yaw ), c = Math.cos( player.yaw );
 		if ( a.roll > 0 ) {
 
@@ -832,14 +854,19 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		} else {
 
-			if ( player.onGround && ! player.swim && a.roll <= 0 && k.has( 'Space' ) ) { player.vy = 5.2; player.onGround = false; }
+			if ( player.onGround && ! player.swim && a.roll <= 0 && ! stunned && k.has( 'Space' ) ) { player.vy = 5.2; player.onGround = false; }
 			player.vy -= 16 * dt;
 			player.y += player.vy * dt;
+			const wasUp = ! player.onGround;
 			if ( player.y <= ground ) { player.y = ground; player.vy = 0; player.onGround = true; }
 			else if ( player.onGround && player.y - ground < 0.4 ) player.y = ground; // walking downhill
 			// deep water (the ground there is the wading depth): swimming, unless on a bridge's deck
 			player.swim = SEA - world.heightAt( player.x, player.z ) > SWIM_DEPTH && player.y <= SEA - SWIM_DEPTH + 0.01 && world.deckAt( player.x, player.z ) < player.y - 0.7;
 			if ( player.swim ) a.roll = 0;
+			// a hard landing (in the air over HARD_FALL s, onto land, not water): stunned a moment (character.js plays
+			// the hard landing clip by the same rule)
+			if ( wasUp && player.onGround && ! player.swim && player.airT > HARD_FALL ) { a.stun = STUN; a.punch = - 1; a.roll = 0; }
+			player.airT = player.onGround || player.swim ? 0 : player.airT + dt;
 
 		}
 
@@ -850,10 +877,11 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		punch: () => {
 
 			const a = player.act;
-			if ( player.fly || player.swim || a.roll > 0 || ( a.punch >= 0 && a.punch < a.punchT * 0.6 ) ) return;
+			if ( player.fly || player.swim || a.roll > 0 || a.stun > 0 || ( a.punch >= 0 && a.punch < a.punchT * 0.6 ) ) return;
 			a.punch = 0; a.side = - a.side;
 			// a crate or ball in front of her, within reach: knocked away (whoever runs the world does it)
 			const y = hero?.yaw ?? player.yaw + Math.PI, fx = Math.sin( y ), fz = Math.cos( y );
+			dummies?.punch( player.x, player.z, y );
 			let best = null, bd = 1.5;
 			for ( const b of sim.bodies.values() ) {
 
@@ -873,7 +901,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		roll: () => {
 
 			const a = player.act;
-			if ( player.fly || player.swim || ! player.onGround || a.roll > 0 ) return;
+			if ( player.fly || player.swim || ! player.onGround || a.roll > 0 || a.stun > 0 ) return;
 			// toward where she's steered (keys or stick, relative to the camera), else the way she faces
 			const k = player.keys, st = player.stick;
 			let fx = ( k.has( 'KeyD' ) ? 1 : 0 ) - ( k.has( 'KeyA' ) ? 1 : 0 ), fz = ( k.has( 'KeyS' ) ? 1 : 0 ) - ( k.has( 'KeyW' ) ? 1 : 0 );
@@ -885,7 +913,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			a.rx = rx / l; a.rz = rz / l; a.roll = a.rollT; a.punch = - 1;
 
 		},
-		block: ( on ) => { player.act.block = on; },
+		block: ( on ) => { player.act.block = on && ! ( player.act.stun > 0 ); },
 		crouch: () => { player.act.crouchToggle = ! player.act.crouchToggle; return player.act.crouchToggle; }
 	};
 
@@ -1123,7 +1151,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		[ '👁', 'third / first person' ], [ 'right side', 'look around' ], [ '💬', 'chat' ], [ '🎤', 'push to talk (hold)' ], [ '👥', 'players' ], [ 'minimap', 'the full map' ], [ '☰', 'this menu' ]
 	] : [
 		[ 'W A S D', 'move' ], [ 'Shift', 'run' ], [ 'Space', 'jump' ], [ 'C', 'crouch (hold)' ], [ 'Z', 'dodge roll' ], [ 'left click', 'punch' ],
-		[ 'right click', 'block (hold)' ], [ 'V', 'third / first person' ], [ 'M', 'the map' ], [ 'T', 'push to talk (hold)' ], [ 'Enter', 'chat' ], [ 'Tab', 'players' ], [ 'Esc', 'this menu' ]
+		[ 'right click', 'block (hold)' ], [ 'Q', 'lock on (Q again: let go; a flick of the mouse: the next target)' ], [ 'V', 'third / first person' ], [ 'M', 'the map' ], [ 'T', 'push to talk (hold)' ], [ 'Enter', 'chat' ], [ 'Tab', 'players' ], [ 'Esc', 'this menu' ]
 	];
 	for ( const [ k, what ] of keyRows ) {
 
@@ -1377,7 +1405,10 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	document.addEventListener( 'mousemove', ( e ) => {
 
 		if ( document.pointerLockElement !== canvas ) return;
-		player.yaw -= e.movementX * 0.0022 * sens;
+		recenter = null;
+		// locked on: the camera follows the target; a sideways flick moves the lock (up and down still look)
+		if ( lockOn.target ) lockOn.look( e.movementX, lockTargets() );
+		else player.yaw -= e.movementX * 0.0022 * sens;
 		player.pitch = THREE.MathUtils.clamp( player.pitch - e.movementY * 0.0022 * sens, - 1.5, 1.5 );
 
 	} );
@@ -1397,6 +1428,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		switch ( e.code ) {
 
 			case 'KeyZ': if ( ! e.repeat ) moves.roll(); break;
+			case 'KeyQ': if ( ! e.repeat ) toggleLock(); break;
 			case 'KeyV': setView( ! thirdPerson ); break;
 			case 'KeyT': if ( ! e.repeat ) talk( true ); break;
 
@@ -1419,7 +1451,9 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			// (the creator open: in close, on her middle)
 			camClose += ( ( creator?.open ? 1 : 0 ) - camClose ) * ( 1 - Math.exp( - 5 * frameDt ) );
 			const want = CAM_DIST - 1.5 * camClose;
-			const tx = player.x, ty = player.y + CAM_HEIGHT - 0.45 * player.crouchK + camLift - 0.6 * camClose * ( hero?.eyeHeight ?? 1.5 ) / 1.5, tz = player.z;
+			// (locked on: over her right shoulder, so she doesn't stand in front of the target)
+			camShoulder += ( ( lockOn.target ? 0.65 : 0 ) - camShoulder ) * ( 1 - Math.exp( - 5 * frameDt ) );
+			const tx = player.x + Math.cos( player.yaw ) * camShoulder, ty = player.y + CAM_HEIGHT - 0.45 * player.crouchK + camLift - 0.6 * camClose * ( hero?.eyeHeight ?? 1.5 ) / 1.5, tz = player.z - Math.sin( player.yaw ) * camShoulder;
 			let d = want;
 			for ( let i = 1; i <= 24; i ++ ) {
 
@@ -1482,6 +1516,34 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		gpuMs = gpuMs * 0.9 + ( gpuRender + gpuCompute ) * 0.1;
 
 	};
+	// the lock-on (lockon.js): its targets each frame — the other players (their middles) and the training dummies
+	const lockOn = createLockOn( camera ), lockFrom = new THREE.Vector3();
+	const lockPts = new Map();
+	const lockTargets = () => {
+
+		const out = [];
+		for ( const d of dummies?.list ?? [] ) out.push( { key: d.key, pos: dummies.aimPoint( d, lockPts.get( d.key ) ?? lockPts.set( d.key, new THREE.Vector3() ).get( d.key ) ) } );
+		for ( const [ id, a ] of avatars.avatars ) {
+
+			const P = coop?.players.get( id )?.pose;
+			if ( ! a.hero || ! P ) continue;
+			const key = 'player-' + id, v = lockPts.get( key ) ?? lockPts.set( key, new THREE.Vector3() ).get( key );
+			out.push( { key, pos: v.set( P.x, P.y + a.hero.eyeHeight * 0.72, P.z ) } );
+
+		}
+		return out;
+
+	};
+	let recenter = null; // (a yaw the camera eases to)
+	const turnToward = ( a, b, rate, dt ) => a + Math.atan2( Math.sin( b - a ), Math.cos( b - a ) ) * ( 1 - Math.exp( - rate * dt ) );
+	// Q: lock onto the target nearest the middle of the view, or let go; nothing to lock onto: the camera behind her
+	const toggleLock = () => {
+
+		const was = lockOn.target;
+		if ( lockOn.toggle( lockTargets(), lockFrom.set( player.x, player.y + 1.2, player.z ) ) ) { recenter = null; return; }
+		if ( ! was && hero ) recenter = hero.yaw + Math.PI;
+
+	};
 	const gpuText = () => ( gpuTimed ? `   GPU ${ gpuMs.toFixed( 1 ) } ms` : '   GPU –' );
 	const loop = () => {
 
@@ -1489,10 +1551,21 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		const now = performance.now(), dt = Math.min( 0.05, ( now - last ) / 1000 );
 		last = now;
+		// locked on: the camera turns to keep the target ahead (movement is relative to it: round the target and to and
+		// from it); otherwise a recentring (Q with nothing to lock onto) eases the camera behind her
+		const lockT = lockOn.update( dt, lockTargets(), lockFrom.set( player.x, player.y + 1.2, player.z ), innerWidth, innerHeight );
+		// (aimed from her, not the camera over her shoulder: then A and D circle the target at the same distance)
+		if ( lockT ) player.yaw = turnToward( player.yaw, Math.atan2( player.x - lockT.pos.x, player.z - lockT.pos.z ), 10, dt );
+		else if ( recenter !== null ) { player.yaw = turnToward( player.yaw, recenter, 10, dt ); if ( Math.abs( Math.sin( ( player.yaw - recenter ) / 2 ) ) < 0.005 ) recenter = null; }
 		update( dt );
 		frameDt = dt;
-		const aim = player.act.block || player.act.punch >= 0;
-		hero?.update( dt, player, { face: thirdPerson && ! aim ? null : player.yaw + Math.PI, aim } );
+		// facing her aim: blocking, punching, or locked on (unless running, flying or swimming: then the way she goes)
+		const running = player.keys.has( 'ShiftLeft' ) || player.keys.has( 'ShiftRight' ) || !! player.stick?.run;
+		const locked = !! lockT && ! running && ! player.fly && ! player.swim;
+		const aim = player.act.block || player.act.punch >= 0 || locked;
+		const faceYaw = locked ? Math.atan2( lockT.pos.x - player.x, lockT.pos.z - player.z ) : player.yaw + Math.PI;
+		hero?.update( dt, player, { face: thirdPerson && ! aim ? null : faceYaw, aim } );
+		dummies?.update( dt );
 		// the shared world: stepped here if I run it (else its snapshots came in); my pose out, the others' in
 		const me = poseOf( player, hero, aim );
 		if ( waypoint ) me.wp = waypoint; // (the others draw it on their maps)
@@ -1557,7 +1630,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	session?.setReady(); // (now I can be chosen to run the world; the host takes it at once)
 
 	frame();
-	window.__game = { get voice() { return voice; }, talk, camera, minimap, fullMap, mapMs, mapMarkers, get waypoint() { return waypoint; }, get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
+	window.__game = { lockOn, get dummies() { return dummies; }, get voice() { return voice; }, talk, camera, minimap, fullMap, mapMs, mapMarkers, get waypoint() { return waypoint; }, get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
 	window.__forest = { csm, get gpu() { return { render: gpuRender, compute: gpuCompute }; }, setCharacter, get hero() { return hero; }, renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { timeAct( { hour: h } ); sim.clock.hour = hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { timeAct( { dayStep: d - day } ); sim.clock.day = day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
 	window.renderer = renderer; // tools/page-eval.mjs waits for it
 	requestAnimationFrame( loop );
