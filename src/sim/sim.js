@@ -18,8 +18,10 @@
 // stepped here (my copy of the physics, which every player keeps anyway for taking over) and drawn from that, and so
 // is anything it knocks into while moving. When the authority has done my push (its snapshots say so: acks) and the
 // body has come to rest on both sides, I ease back to the authority's version over BLEND_MS — the authority's word
-// is final. Meanwhile (once it has done my push), each of its snapshots pulls my body a little toward its version,
-// carried forward by the network's delay (it was measured that long ago), so the two never drift far apart. Taking over the world in between: my predicted states become the real ones.
+// is final. Meanwhile (once it has done my push), every frame pulls my body a little toward its version, carried
+// forward by the network's delay (it was measured that long ago) — gently while I'm still touching it (what I do to it
+// reaches the authority late), firmly once I'm not — so the two never drift far apart; at rest on its side and not
+// sending updates any more, too. What's left of the difference when it's handed back eases away, slower the bigger it is. Taking over the world in between: my predicted states become the real ones.
 
 import { initPhysics, createPhysics } from './physics.js';
 
@@ -29,7 +31,8 @@ const BLEND_MS = 300; // a prediction handed back: eased onto the authority's ve
 const PREDICT_MAX_MS = 6000; // a prediction never lasts longer than this
 const REST_MS = 250; // still this long (here, and at the authority) before handing back
 const TOUCH_MS = 400; // …and not touched by me for this long
-const PULL = 0.15; // each authority snapshot (20 a second) pulls a predicted body this far toward the authority's
+const PULL_S = 0.3, PULL_TOUCH_S = 1.0; // a predicted body pulled toward the authority's: the gap shrinks by e in this
+// long (s), or this long while I'm touching it
 
 const round = ( v, k = 1000 ) => Math.round( v * k ) / k;
 
@@ -200,9 +203,9 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 			let b = bodies.get( e.id );
 			if ( ! b ) { addBody( e.d, e.s, e.id ); b = bodies.get( e.id ); }
 			b.s.set( e.s );
+			b.sAt = now;
 			b.awake = ! e.z;
-			if ( ! b.pred ) physics?.setState( e.id, e.s, !! e.z ); // (a predicted one: mine goes on, pulled toward theirs)
-			else if ( ! takeover ) pull( b, now );
+			if ( ! b.pred ) physics?.setState( e.id, e.s, !! e.z ); // (a predicted one: mine goes on, pulled toward theirs: predictStep)
 			b.samples.push( { tick: snap.tick, s: Float64Array.from( e.s ) } );
 			if ( b.samples.length > 12 ) b.samples.shift();
 			if ( takeover ) b.samples.length = 0;
@@ -243,7 +246,7 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 		interpolate( b, out, now );
 		if ( b.blend ) {
 
-			const f = ( now - b.blend.start ) / BLEND_MS;
+			const f = ( now - b.blend.start ) / b.blend.ms;
 			if ( f >= 1 ) b.blend = null;
 			else {
 
@@ -345,7 +348,8 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 		const off = [ mine[ 0 ] - theirs[ 0 ], mine[ 1 ] - theirs[ 1 ], mine[ 2 ] - theirs[ 2 ] ];
 		// rotation: mine = q · theirs → q = mine · theirs⁻¹
 		const q = qmul( mine.slice( 3, 7 ), [ - theirs[ 3 ], - theirs[ 4 ], - theirs[ 5 ], theirs[ 6 ] ] );
-		b.blend = { off, q, start: now };
+		// (eased away over BLEND_MS, longer for a bigger difference: never a dash across)
+		b.blend = { off, q, start: now, ms: BLEND_MS + 700 * Math.min( 1, Math.hypot( ...off ) ) };
 		physics.setState( b.id, b.s, ! b.awake );
 
 	}
@@ -376,6 +380,7 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 
 		}
 
+		for ( const b of bodies.values() ) if ( b.pred ) pull( b, now, dt );
 		for ( const b of bodies.values() ) {
 
 			const P = b.pred;
@@ -390,25 +395,29 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 
 	}
 
-	// a predicted body, toward the authority's (b.s, just in): once the authority has what I did to it — my push acked,
-	// or a round trip since I last touched it — part of the way to its state carried forward by the delay
-	function pull( b, now ) {
+	// a predicted body, each frame, toward the authority's (b.s, its latest): once the authority has my push (acked; a
+	// body I only walked into: at once), part of the way to its state carried forward by the delay and by how long ago
+	// it came — gently while I'm touching it (the authority hears of my moves a half round trip late), firmly after
+	function pull( b, now, dt ) {
 
 		const P = b.pred;
-		if ( P.seq ? ackMine < P.seq : now - Math.max( P.since, P.touch ) < rtt + 50 ) return;
-		const lag = rtt / 2000, s = b.s, p = b.p;
+		if ( P.seq && ackMine < P.seq ) return; // (the authority hasn't done my push yet: its version is from before it)
+		const touching = now - Math.max( P.since, P.touch ) < rtt + 50;
+		const f = 1 - Math.exp( - dt / ( touching ? PULL_TOUCH_S : PULL_S ) );
+		const lag = Math.min( 0.3, rtt / 2000 + ( b.awake ? ( now - ( b.sAt ?? now ) ) / 1000 : 0 ) ), s = b.s, p = b.p;
+		const flying = b.awake && Math.abs( s[ 8 ] ) > 0.5; // (falling or thrown: gravity carries it on too)
 		for ( let k = 0; k < 3; k ++ ) {
 
-			const target = s[ k ] + s[ 7 + k ] * lag + ( k === 1 && b.awake ? - 8 * lag * lag : 0 ); // (½ g t²: −16 m/s²)
-			p[ k ] += ( target - p[ k ] ) * PULL;
-			p[ 7 + k ] += ( s[ 7 + k ] - p[ 7 + k ] ) * PULL;
-			p[ 10 + k ] += ( s[ 10 + k ] - p[ 10 + k ] ) * PULL;
+			const target = s[ k ] + ( b.awake ? s[ 7 + k ] * lag : 0 ) + ( k === 1 && flying ? - 8 * lag * lag : 0 ); // (½ g t²: −16 m/s²)
+			p[ k ] += ( target - p[ k ] ) * f;
+			p[ 7 + k ] += ( ( b.awake ? s[ 7 + k ] : 0 ) - p[ 7 + k ] ) * f;
+			p[ 10 + k ] += ( ( b.awake ? s[ 10 + k ] : 0 ) - p[ 10 + k ] ) * f;
 
 		}
 
 		// (the rotation: a little toward theirs too)
 		const q = [ 0, 0, 0, 0, 0, 0, 0 ];
-		slerp( p, s, PULL, q );
+		slerp( p, s, f, q );
 		for ( let k = 3; k < 7; k ++ ) p[ k ] = q[ k ];
 		physics.setState( b.id, p, false );
 

@@ -9,7 +9,7 @@ const slope = { heightAt: ( x, z ) => 0.02 * x, trunks: [], sea: - 5 }, flat = {
 const ground = slope;
 const spawn = { x: 0, z: 0 };
 
-async function pair( latency = 80, ground = slope ) {
+async function pair( latency = 80, ground = slope, { playerLag = false } = {} ) {
 
 	const A = await createSim( { ground } ), B = await createSim( { ground } );
 	A.me = 'A'; B.me = 'B';
@@ -24,7 +24,8 @@ async function pair( latency = 80, ground = slope ) {
 	const frame = ( bPose ) => {
 
 		now += 1000 / 60;
-		if ( bPose ) { A.setPlayer( 'B', ...bPose ); B.setPlayer( 'B', ...bPose ); }
+		// (my position reaches the authority after the latency too, as over a network — playerLag; else at once)
+		if ( bPose ) { B.setPlayer( 'B', ...bPose ); if ( playerLag ) { const p = [ ...bPose ]; send( () => A.setPlayer( 'B', ...p ) ); } else A.setPlayer( 'B', ...bPose ); }
 		const steps = A.update( 1 / 60, now );
 		for ( let i = 0; i < steps; i ++ ) {
 
@@ -128,5 +129,32 @@ test( 'taking over mid-prediction: my predicted state becomes the real one (a pu
 	assert.ok( Math.hypot( flying[ 7 ], flying[ 9 ] ) > 1, 'still moving, as predicted' );
 	for ( let i = 0; i < 120; i ++ ) w.frame();
 	assert.ok( w.drawn( w.B, id )[ 2 ] < start[ 2 ] - 0.5, 'and it went where I pushed it' );
+
+} );
+
+for ( const latency of [ 80, 150 ] ) test( `dribbling a ball (walking into it again and again), then stopping by it: mine keeps close to the authority's, no jump back (${ latency } ms each way)`, async ( t ) => {
+
+	const w = await pair( latency, flat, { playerLag: true } );
+	const id = 8, b0 = w.B.bodies.get( id ).s;
+	// B walks along +x behind ball 8 at 3 m/s for 3 s, shoving it on, then stands still where she got to
+	let x = b0[ 0 ] - 1.2;
+	const z = b0[ 2 ], pose = () => [ x, 0, z ];
+	let prev = w.drawn( w.B, id ), maxStep = 0, maxGapLate = 0;
+	for ( let i = 0; i < 600; i ++ ) {
+
+		if ( i < 180 ) x += 3 / 60;
+		w.frame( pose() );
+		const p = w.drawn( w.B, id );
+		maxStep = Math.max( maxStep, dist( p, prev ) );
+		prev = p;
+		// (once she's stopped and a second has passed: how far mine is from the authority's, drawn)
+		if ( i > 240 ) maxGapLate = Math.max( maxGapLate, dist( p, w.drawn( w.A, id ) ) );
+
+	}
+	const final = dist( w.drawn( w.B, id ), w.drawn( w.A, id ) );
+	t.diagnostic( `largest step a frame ${ maxStep.toFixed( 3 ) } m; farthest from the authority's after stopping ${ maxGapLate.toFixed( 2 ) } m; ends ${ ( final * 1000 ).toFixed( 0 ) } mm apart` );
+	assert.ok( maxStep < 0.25, `no jump (largest step a frame: ${ maxStep.toFixed( 3 ) } m)` );
+	assert.ok( maxGapLate < 0.3, `close to the authority's once she's stopped (${ maxGapLate.toFixed( 2 ) } m)` );
+	assert.ok( final < 0.05, `ends where the authority's is (${ final.toFixed( 3 ) } m)` );
 
 } );
