@@ -108,6 +108,24 @@ try {
 	await A.evaluate( `(() => { const g = window.__game; g.player.yaw = - Math.PI / 2 + 0.25; })()` );
 	await sleep( 800 );
 	await A.shot( join( OUT, 'coop-look.png' ) );
+	// chat, with real key presses: Ann (in front) presses Enter, types (W, among others: she mustn't walk) and sends;
+	// Ben answers from his tab; each sees the other's line
+	const key = ( tab, k, code = k ) => Promise.all( [ 'keyDown', 'keyUp' ].map( ( type ) => tab.send( 'Input.dispatchKeyEvent', { type, key: k, code, windowsVirtualKeyCode: k === 'Enter' ? 13 : 0, ...( type === 'keyDown' && k === 'Enter' ? { text: '\r' } : {} ) } ) ) );
+	const say = async ( tab, text ) => { await key( tab, 'Enter' ); await sleep( 150 ); await tab.send( 'Input.insertText', { text } ); await sleep( 150 ); const typing = await tab.evaluate( `[ window.__game.chat.typing, window.__game.player.keys.size ]` ); await key( tab, 'Enter' ); await sleep( 400 ); return typing; };
+	const logOf = ( tab ) => tab.evaluate( `[ ...window.__game.chat.log.children ].map( ( r ) => r.textContent )` );
+	const [ typing, held ] = await say( A, 'hello from Ann, wasd <b>not bold</b>' );
+	check( typing && held === 0, 'Enter opened Ann\'s chat line; her keys typed, not walked' );
+	check( ( await logOf( B ) ).includes( 'Ann: hello from Ann, wasd <b>not bold</b>' ), 'Ben got Ann\'s message (as plain text)' );
+	check( ! await A.evaluate( `window.__game.chat.typing` ), 'the line closed after sending' );
+	await front( 'B' );
+	await say( B, 'hi Ann 👋' );
+	await front( 'A' );
+	check( ( await logOf( A ) ).includes( 'Ben: hi Ann 👋' ), 'Ann (tabbed out at the time) got Ben\'s answer' );
+	await key( A, 'Enter' );
+	await A.send( 'Input.insertText', { text: 'typing a third…' } );
+	await sleep( 300 );
+	await A.shot( join( OUT, 'coop-chat.png' ) );
+	await key( A, 'Escape' );
 	for ( const [ n, t ] of Object.entries( tabs ) ) if ( t.log.length ) console.log( `${ n } errors:\n  ` + t.log.slice( - 8 ).join( '\n  ' ) );
 	check( Object.values( tabs ).every( ( t ) => t.log.length === 0 ), 'no errors in either tab' );
 

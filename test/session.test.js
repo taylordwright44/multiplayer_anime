@@ -240,6 +240,34 @@ test( 'kick, deny, and the host leaving', async () => {
 
 } );
 
+test( 'chat: to every member, tabbed out too; plain text, one line, capped; nothing from strangers', async () => {
+
+	const { hub, ps, A, B, C } = await party( 3 );
+	const got = new Map( ps.map( ( p ) => [ p.id, [] ] ) );
+	for ( const p of ps ) p.s.on( 'chat', ( id, text ) => got.get( p.id ).push( [ id, text ] ) );
+	C.setVisible( false );
+	hub.flush();
+	assert.equal( B.s.chat( '  hi <b>all</b>\n  there  ' ), 'hi <b>all</b> there' );
+	assert.equal( B.s.chat( '   ' ), '', 'nothing to send' );
+	assert.equal( A.s.chat( 'x'.repeat( 500 ) ).length, 200 );
+	hub.flush();
+	assert.deepEqual( got.get( 'A' ), [ [ 'B', 'hi <b>all</b> there' ] ] );
+	assert.deepEqual( got.get( 'C' ).map( ( [ id ] ) => id ), [ 'B', 'A' ], 'a tabbed-out player gets them' );
+	assert.equal( got.get( 'C' )[ 1 ][ 1 ].length, 200 );
+	assert.deepEqual( got.get( 'B' ).map( ( [ id ] ) => id ), [ 'A' ], 'my own are not echoed back' );
+
+	// someone still asking to join (or forcing a message through): ignored
+	const E = player( hub, 'E' );
+	A.s.handlers.request = [];
+	E.wire( await Session.join( { transport: E.t, code: 'CODE', name: 'E', now, visibility: E.visibility } ) );
+	hub.flush();
+	assert.equal( E.s.chat( 'let me in' ), '', 'not admitted: not sent' );
+	E.s.sendAll( { t: 'chat', text: 'let me in' } );
+	hub.flush();
+	assert.ok( ps.every( ( p ) => got.get( p.id ).every( ( [ id ] ) => id !== 'E' ) ) );
+
+} );
+
 test( 'the authority is handed a session while tabbed out: it passes it on at once', async () => {
 
 	const { hub, ps, A, B, C } = await party();

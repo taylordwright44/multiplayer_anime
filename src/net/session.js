@@ -20,6 +20,7 @@
 //   snapshot( snap, full )                 the authority's state: apply it (non-authorities)
 //   pose( id, pose )                       another player's avatar
 //   look( id, look )                       another player changed their look
+//   chat( id, text )                       a chat message (from a member; mine are not echoed)
 //   action( id, act )                      (authority) a player asks for something to happen in the world
 //   left( id )                             a player is gone
 //   ended( reason )                        session over (host left, kicked, host ended it)
@@ -29,6 +30,9 @@ import { elect, STALE_MS } from './election.js';
 const HEARTBEAT_MS = 500;
 const CLAIM_WAIT_MS = 1500; // the election names me but the current authority is alive: it should hand over by then
 const PROTOCOL = 1;
+export const CHAT_MAX = 200;
+// one line of plain text (shown with textContent, never as HTML), at most CHAT_MAX characters
+const cleanChat = ( t ) => ( typeof t === 'string' ? t.replace( /[\s\u0000-\u001f\u007f]+/g, ' ' ).trim().slice( 0, CHAT_MAX ) : '' );
 
 export class Session {
 
@@ -254,6 +258,14 @@ export class Session {
 			case 'act':
 				if ( this.mine ) this.emit( 'action', from, m.act );
 				break;
+
+			case 'chat': { // (members only: not someone still asking to join, nor one kicked)
+
+				const text = cleanChat( m.text );
+				if ( known && text ) this.emit( 'chat', from, text );
+				break;
+
+			}
 
 		}
 
@@ -498,6 +510,16 @@ export class Session {
 		const m = this.member( this.me );
 		if ( m ) m.look = look;
 		this.sendAll( { t: 'look', look } );
+
+	}
+
+	// a chat message to everyone; returns what was sent ('' if nothing)
+	chat( text ) {
+
+		text = cleanChat( text );
+		if ( ! text || ! this.admitted || this.ended ) return '';
+		this.sendAll( { t: 'chat', text } );
+		return text;
 
 	}
 

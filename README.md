@@ -14,6 +14,8 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
   travels over the network: player poses and the shared simulation's snapshots.
 - **Physics (optional):** Rapier, with crates and balls by the spawn that anyone can punch or push. The terrain is
   streamed in as heightfield tiles, with trees and rocks as colliders.
+- **Chat:** press Enter (or tap 💬 on a phone) to type, Enter to send, Esc to close. Messages go straight to the other
+  players over the peer-to-peer connections, and nothing stores them.
 - **Characters:** the creator's VRoid girl and boy bases. Your look (B) is shown to the other players.
 
 ## Run
@@ -67,6 +69,7 @@ src/net/coop.js        session ↔ simulation glue, poses, snapshot cadence
 src/sim/sim.js         the shared simulation: clock, bodies, snapshots, interpolation
 src/sim/physics.js     Rapier: bodies, streamed heightfield ground, player capsules, buoyancy
 src/ui/session-ui.js   party panel, join requests, toasts, "session over"
+src/ui/chat.js         text chat
 src/engine/            cel-forest's world and character modules (world, terrain, trees, character, creator…)
 public/                models and textures (served as they are)
 ```

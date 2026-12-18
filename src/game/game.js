@@ -42,6 +42,7 @@ import { NetlibTransport } from '../net/transport.js';
 import { createAvatars, poseOf } from './avatars.js';
 import { createBodiesView } from './bodies.js';
 import { createSessionUI } from '../ui/session-ui.js';
+import { createChat } from '../ui/chat.js';
 
 const q = new URLSearchParams( location.search );
 const num = ( k, d ) => ( q.has( k ) ? Number( q.get( k ) ) : d );
@@ -496,11 +497,19 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const sim = await createSim( { physics: true, ground, clock: { hour: cfg.time, day: 0, rate: SPEEDS[ speed ].rate, scrub: 0 } } );
 	let coop = null;
 	const ui = createSessionUI( { onOpen: () => openToFriends() } );
+	// chat: while its line is open, the keys are for typing (she stops where she is); after, back to walking
+	const chat = createChat( { onOpenChange: ( typing ) => {
+
+		player.keys.clear();
+		if ( ! typing && ! touch && ! document.pointerLockElement ) canvas.requestPointerLock()?.catch?.( () => {} );
+
+	} } );
 	const attach = ( s ) => {
 
 		session = s;
 		coop = connect( s, sim );
 		ui.attach( s );
+		chat.attach( s );
 		if ( q.has( 'netlog' ) ) s.on( 'authority', ( a ) => console.log( '[net] world run by', a.id === s.me ? 'me' : s.member( a.id )?.name ?? 'nobody', 'term', a.term ) );
 
 	};
@@ -990,6 +999,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	} );
 	window.addEventListener( 'keydown', ( e ) => {
 
+		if ( chat.typing || e.target?.closest?.( 'input, textarea' ) ) return;
 		player.keys.add( e.code );
 		switch ( e.code ) {
 
@@ -1186,7 +1196,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	session?.setReady(); // (now I can be chosen to run the world; the host takes it at once)
 
 	frame();
-	window.__game = { get creator() { return creator; }, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
+	window.__game = { get creator() { return creator; }, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
 	window.__forest = { get gpu() { return { render: gpuRender, compute: gpuCompute }; }, setCharacter, get hero() { return hero; }, renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { timeAct( { hour: h } ); sim.clock.hour = hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { timeAct( { dayStep: d - day } ); sim.clock.day = day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
 	window.renderer = renderer; // tools/page-eval.mjs waits for it
 	requestAnimationFrame( loop );
