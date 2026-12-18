@@ -19,7 +19,7 @@
 //      view=1 (the sun-shaft mask)  cheats=1 (solo: cheats allowed)
 // Settings chosen in the game menu are kept in the browser under these same names (settings.js); the URL wins.
 // Keys: WASD move, Shift run, Space jump, C crouch, Z dodge roll, left click punch, right click (held) block, V third /
-// first person, Enter chat, Tab players, Esc the menu. Cheats (allowed by the host): chat commands, !help — flying
+// first person, M minimap, Enter chat, Tab players, Esc the menu (Map: the full map). Cheats (allowed by the host): chat commands, !help — flying
 // (Space / C up / down, Shift fast), the time of day and its speed, the day (the moon's phase), fog, the weather.
 
 import * as THREE from 'three/webgpu';
@@ -48,6 +48,7 @@ import { createSessionUI } from '../ui/session-ui.js';
 import { createChat } from '../ui/chat.js';
 import { createGameMenu } from '../ui/game-menu.js';
 import { loadParams, saveSetting, clearSettings } from './settings.js';
+import { paintMap, createMinimap, createFullMap } from './map.js';
 
 const q = loadParams(); // (the saved settings, then the URL's: settings.js)
 const num = ( k, d ) => ( q.has( k ) ? Number( q.get( k ) ) : d );
@@ -1066,7 +1067,11 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	];
 	const gameRows = [
 		{ label: 'Camera', options: [ 'third person', 'first person' ], get: () => ( thirdPerson ? 0 : 1 ), set: ( i ) => { setView( i === 0 ); saveSetting( 'cam', i ); } },
-		{ label: 'Look sensitivity', options: SENS.map( ( s ) => s + '×' ), get: () => near( SENS, sens ), set: ( i ) => { sens = SENS[ i ]; saveSetting( 'sens', sens ); } }
+		{ label: 'Look sensitivity', options: SENS.map( ( s ) => s + '×' ), get: () => near( SENS, sens ), set: ( i ) => { sens = SENS[ i ]; saveSetting( 'sens', sens ); } },
+		{ heading: 'minimap' },
+		{ label: 'Minimap', options: onOff, get: () => ( minimap.visible ? 1 : 0 ), set: ( i ) => toggleMinimap( i === 1 ), hint: 'M' },
+		{ label: 'Zoom', options: [ 'close', 'medium', 'far' ], get: () => MAP_ZOOMS.indexOf( minimap.mPerPx ), set: ( i ) => { minimap.mPerPx = MAP_ZOOMS[ i ]; saveSetting( 'mapZoom', i ); } },
+		{ label: 'Turns', options: [ 'with the camera', 'north up' ], get: () => ( minimap.northUp ? 1 : 0 ), set: ( i ) => { minimap.northUp = i === 1; saveSetting( 'mapNorth', i ); } }
 	];
 	// the restart a saved setting needs: solo (not opened to friends), the page reloads into the same world; online,
 	// leaving would drop out of the session, so it waits for the next game
@@ -1075,10 +1080,10 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	controls.className = 'controls';
 	const keyRows = touch ? [
 		[ 'left thumb', 'move (push further: run)' ], [ '⤒', 'jump' ], [ '✊', 'punch' ], [ '⛨', 'block (hold)' ], [ '↻', 'dodge roll' ], [ '⤓', 'crouch' ],
-		[ '👁', 'third / first person' ], [ 'right side', 'look around' ], [ '💬', 'chat' ], [ '👥', 'players' ], [ '☰', 'this menu' ]
+		[ '👁', 'third / first person' ], [ 'right side', 'look around' ], [ '💬', 'chat' ], [ '👥', 'players' ], [ 'minimap', 'the full map' ], [ '☰', 'this menu' ]
 	] : [
 		[ 'W A S D', 'move' ], [ 'Shift', 'run' ], [ 'Space', 'jump' ], [ 'C', 'crouch (hold)' ], [ 'Z', 'dodge roll' ], [ 'left click', 'punch' ],
-		[ 'right click', 'block (hold)' ], [ 'V', 'third / first person' ], [ 'Enter', 'chat' ], [ 'Tab', 'players' ], [ 'Esc', 'this menu' ]
+		[ 'right click', 'block (hold)' ], [ 'V', 'third / first person' ], [ 'M', 'minimap on / off' ], [ 'Enter', 'chat' ], [ 'Tab', 'players' ], [ 'Esc', 'this menu' ]
 	];
 	for ( const [ k, what ] of keyRows ) {
 
@@ -1092,8 +1097,43 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	}
 	const tip = document.createElement( 'p' );
 	tip.className = 'tip';
-	tip.textContent = 'Deep water: you swim. When the host allows cheats, type !help in the chat for the commands (flying, time of day, the moon, the weather).';
+	tip.textContent = 'The full map is in this menu (or click the minimap): click it to set a waypoint — your friends see it in your colour. Deep water: you swim. When the host allows cheats, type !help in the chat for the commands (flying, time of day, the moon, the weather).';
 	controls.append( tip );
+	// ---------------------------------------------------------------- the map (map.js): the minimap (M) and the menu's
+	// Map page, painted from the world's grids — the far land darker, under the world. Players in their colours (by
+	// when they joined); a waypoint, set on the full map, goes out in my pose: the others see it in my colour
+	const PLAYER_COLORS = [ '#ffd25a', '#5ec8ff', '#ff86bd', '#8fe388' ];
+	const colorOf = ( id ) => PLAYER_COLORS[ ( session?.member( id )?.order ?? 0 ) % PLAYER_COLORS.length ];
+	const layerOf = ( grid, dim, trees ) => ( { image: paintMap( grid, SEA, dim, trees ), x0: grid.x0, z0: grid.z0, spacing: grid.spacing, cols: grid.cols } );
+	const mapT0 = performance.now();
+	const mapLayers = [ layerOf( world.maps.coarse, 0.62 ), layerOf( world.maps.fine, 1, world.trees ) ];
+	const mapMs = performance.now() - mapT0;
+	let waypoint = null;
+	const mapMarkers = () => {
+
+		const list = [ { kind: 'spawn', x: world.spawn.x, z: world.spawn.z } ];
+		const mine = colorOf( session?.me );
+		if ( waypoint ) list.push( { kind: 'waypoint', x: waypoint[ 0 ], z: waypoint[ 1 ], color: mine, mine: true } );
+		for ( const p of coop?.players.values() ?? [] ) {
+
+			if ( ! p.pose ) continue;
+			const c = colorOf( p.id );
+			if ( Array.isArray( p.pose.wp ) && p.pose.wp.length === 2 && p.pose.wp.every( Number.isFinite ) ) list.push( { kind: 'waypoint', x: p.pose.wp[ 0 ], z: p.pose.wp[ 1 ], color: c } );
+			list.push( { kind: 'player', x: p.pose.x, z: p.pose.z, facing: Math.PI - p.pose.yaw, color: c, name: p.name } );
+
+		}
+
+		list.push( { kind: 'me', x: player.x, z: player.z, facing: hero ? Math.PI - hero.yaw : - player.yaw, color: mine, name } );
+		return list;
+
+	};
+	const minimap = createMinimap( { layers: mapLayers, onClick: () => openMenu( 'map' ) } );
+	const MAP_ZOOMS = [ 0.8, 1.4, 2.6 ]; // m per px: close, medium, far
+	minimap.visible = q.get( 'minimap' ) !== '0';
+	minimap.mPerPx = MAP_ZOOMS[ THREE.MathUtils.clamp( num( 'mapZoom', 1 ), 0, 2 ) ];
+	minimap.northUp = q.get( 'mapNorth' ) === '1';
+	const toggleMinimap = ( v = ! minimap.visible ) => { minimap.visible = v; saveSetting( 'minimap', v ? 1 : 0 ); menu.refresh(); };
+	const fullMap = createFullMap( { layers: mapLayers, half: world.size / 2, markers: mapMarkers, me: () => player, onWaypoint: ( w ) => { waypoint = w; } } );
 	const players = document.createElement( 'div' );
 	players.append( ui.panel );
 	const quit = () => {
@@ -1109,6 +1149,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const menu = createGameMenu( {
 		nav: [
 			{ label: 'Resume', action: () => menu.close(), primary: true },
+			{ label: 'Map', page: 'map' },
 			{ label: 'Character', action: () => closeMenuFor( () => toggleCreator( true ) ) },
 			{ label: 'Players', page: 'players' },
 			{ label: 'Settings', page: 'settings' },
@@ -1121,7 +1162,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 					hint: 'chat commands for everyone here: flying, time of day, moon, weather (!help)' + ( canAllowCheats() ? '' : ' — the host decides' ) }
 			] },
 			settings: { title: 'Settings', tabs: { Graphics: graphicsRows, Game: gameRows } },
-			controls: { title: 'Controls', el: controls }
+			controls: { title: 'Controls', el: controls },
+			map: { title: 'Map', el: fullMap.el }
 		},
 		summary: () => [
 			`World ${ seed }`,
@@ -1132,6 +1174,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	} );
 	menu.setRestart( session ? { text: 'Applies the next time you start or join a game.' } : { text: 'Restart to apply (the same world; moved crates and balls reset).', action: restartGame } );
 	menu.onPage( ( p ) => ui.toggle( p === 'players' ) );
+	menu.onPage( ( p ) => fullMap.setActive( p === 'map' ) );
 	const openMenu = ( page = null ) => {
 
 		if ( creator?.open ) toggleCreator( false );
@@ -1288,6 +1331,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 			case 'KeyZ': if ( ! e.repeat ) moves.roll(); break;
 			case 'KeyV': setView( ! thirdPerson ); break;
+			case 'KeyM': if ( ! e.repeat ) toggleMinimap(); break;
 
 		}
 
@@ -1384,9 +1428,11 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		hero?.update( dt, player, { face: thirdPerson && ! aim ? null : player.yaw + Math.PI, aim } );
 		// the shared world: stepped here if I run it (else its snapshots came in); my pose out, the others' in
 		const me = poseOf( player, hero, aim );
+		if ( waypoint ) me.wp = waypoint; // (the others draw it on their maps)
 		if ( coop ) coop.frame( dt, now, me ); else { sim.setPlayer( 'me', me.x, me.y, me.z ); sim.update( dt, now ); }
 		avatars.update( dt, coop?.players ?? new Map(), camera, innerWidth, innerHeight );
 		bodiesView.update( now );
+		if ( n % 2 === 0 ) minimap.draw( { x: player.x, z: player.z, heading: - player.yaw, markers: mapMarkers(), waypoint: waypoint && Math.hypot( waypoint[ 0 ] - player.x, waypoint[ 1 ] - player.z ) } );
 		world.time.value += dt;
 		// the clock is the shared one; the weather follows it (the same sky for everyone: ~310 s of weather a game hour)
 		hour = sim.clock.hour; day = sim.clock.day; speed = speedOf( sim.clock.rate );
@@ -1442,7 +1488,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	session?.setReady(); // (now I can be chosen to run the world; the host takes it at once)
 
 	frame();
-	window.__game = { get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
+	window.__game = { minimap, fullMap, mapMs, mapMarkers, get waypoint() { return waypoint; }, get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
 	window.__forest = { csm, get gpu() { return { render: gpuRender, compute: gpuCompute }; }, setCharacter, get hero() { return hero; }, renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { timeAct( { hour: h } ); sim.clock.hour = hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { timeAct( { dayStep: d - day } ); sim.clock.day = day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
 	window.renderer = renderer; // tools/page-eval.mjs waits for it
 	requestAnimationFrame( loop );

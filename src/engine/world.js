@@ -1199,7 +1199,8 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		updateTerrainShadow, terrainShadowNode, 
 		spawn: { x: 1.5, z: 14, yaw: 0 },
 		get tufts() { return tuftsShown; },
-		maps: { fine, coarse }, // (debugging: the grids)
+		maps: { fine, coarse }, // (the grids: the map, map.js)
+		trees: { broadleaf: broad, conifer }, // (where each tree stands: the map draws them)
 		counts: { broadleaf: broad.length, conifer: conifer.length, cacti: cacti.length, rocks: rockSpots.length, tiles: tileTotal, terrainTris, gridMs: tGrid, tilesMs: tTiles, ms: performance.now() - t0 }
 	};
 

@@ -163,6 +163,17 @@ try {
 	await front( 'B' );
 	await sleep( 500 );
 	check( ! await B.evaluate( `window.__game.player.fly` ) && ! await B.evaluate( `window.__game.cheats` ), 'cheats off: Ben landed' );
+	// the map: Ann's waypoint shows on Ben's map in her colour, and each sees the other on it
+	await front( 'A' );
+	await A.evaluate( `window.__game.fullMap.setWaypoint( [ 120, - 340 ] )` );
+	await sleep( 600 );
+	await front( 'B' );
+	await sleep( 600 );
+	const seen = await B.evaluate( `JSON.stringify( window.__game.mapMarkers().map( ( m ) => [ m.kind, Math.round( m.x ), Math.round( m.z ), m.color, m.name ?? '' ] ) )` );
+	const list = JSON.parse( seen ), annWp = list.find( ( m ) => m[ 0 ] === 'waypoint' ), ann = list.find( ( m ) => m[ 0 ] === 'player' );
+	check( annWp && annWp[ 1 ] === 120 && annWp[ 2 ] === - 340 && ann && annWp[ 3 ] === ann[ 3 ] && ann[ 4 ] === 'Ann', `Ben's map shows Ann and her waypoint, in her colour (${ seen })` );
+	check( await B.evaluate( `window.__game.minimap.visible && !! document.querySelector( '#minimap canvas' ).width` ), 'Ben\'s minimap is drawn' );
+	await B.shot( join( OUT, 'coop-map.png' ) );
 	// the menu: Esc opens it (the mouse isn't captured here), Tab goes to Players: both players listed; a guest can't
 	// allow cheats; Esc goes back, then closes
 	await B.evaluate( `window.__game.menu.close()` ); // (it opens by itself if the tab switch took the mouse)

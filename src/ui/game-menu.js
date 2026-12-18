@@ -131,7 +131,7 @@ export function createGameMenu( { nav, pages, summary = () => '' } ) {
 	pageEls.set( null, home );
 	for ( const [ name, p ] of Object.entries( pages ) ) {
 
-		const page = el( 'div', 'page' );
+		const page = el( 'div', 'page page-' + name );
 		page.hidden = true;
 		const head = el( 'div', 'head' );
 		const back = el( 'button', 'back', '‹' );

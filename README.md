@@ -6,6 +6,10 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
 - **Start menu:** play solo, host a game (a new world, or one from a seed), or join one with a code.
 - **Game menu (Esc, or ☰ on a phone):** resume, character, players (the session, invites, kick, allow cheats),
   settings (graphics and game; kept in the browser), controls, quit. Losing the mouse (Esc, tabbing away) opens it.
+- **Map:** a minimap (top right, M to hide) that turns with the camera, with a compass ring, your coordinates and
+  heading, the other players and their waypoints. The menu's Map page shows the whole world: drag, zoom, and click to
+  set a waypoint, which the other players see in your colour. The map is painted at load from the same seeded
+  grids as the terrain (heights, ground colours, every tree), so it costs nothing on the network. North is −z.
 - **The host owns the session:** they let people in (or not), kick, and end it. When the host leaves, the session
   ends, as in Baldur's Gate 3. A solo world can be opened to friends from the menu's Players page (Tab).
 - **Day and night are part of the world**, the same for everyone: one shared clock (a day in 24 minutes) drives the
@@ -84,6 +88,7 @@ src/main.js            start menu → game
 src/game/game.js       the game (cel-forest's renderer, controls and lighting, plus the shared world)
 src/game/avatars.js    the other players' characters and name tags
 src/game/bodies.js     the shared crates and balls, drawn
+src/game/map.js        the map: painted from the world's grids; the minimap and the full map
 src/game/settings.js   the player's settings, kept in the browser (read like URL options)
 src/net/transport.js   Netlib (and a same-browser loopback for tests)
 src/net/session.js     roster, admission, presence, authority terms and handovers
