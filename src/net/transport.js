@@ -63,8 +63,17 @@ export class NetlibTransport extends Emitter {
 	async join( code ) {
 
 		await this.ready;
-		const info = await this.net.join( code.trim().toUpperCase() );
-		if ( ! info ) throw new Error( 'no session with that code' );
+		let info;
+		try { info = await this.net.join( code.trim().toUpperCase() ); } catch ( e ) {
+
+			throw new Error( /not found/i.test( e?.message ?? '' ) ? 'no game with that code' : ( e?.message ?? String( e ) ) );
+
+		}
+
+		if ( ! info ) throw new Error( 'no game with that code' );
+		// Netlib's server keeps a lobby after everyone has left it (and lets anyone in): a closed game's code still
+		// "joins", into an empty room. Counting me, nobody else is there: that game has ended
+		if ( info.playerCount <= 1 ) { await this.leave(); throw new Error( 'that game has ended: nobody is in it' ); }
 		return info.code;
 
 	}
