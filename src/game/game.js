@@ -557,7 +557,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	let voice = null;
 	const VOICE_VOLS = [ 0, 0.5, 1, 1.5 ];
 	let micInput = [ 'ptt', 'open', 'off' ].includes( q.get( 'mic' ) ) ? q.get( 'mic' ) : 'ptt', voiceVol = VOICE_VOLS[ THREE.MathUtils.clamp( num( 'voiceVol', 2 ), 0, 3 ) ];
-	const ui = createSessionUI( { voice: () => voice, onOpen: () => openToFriends(), onPanel: () => ( menu.isOpen && menu.page === 'players' ? menu.close() : openMenu( 'players' ) ) } );
+	const ui = createSessionUI( { voice: () => voice, onNotice: ( t ) => chat.system( t ), onOpen: () => openToFriends(), onPanel: () => ( menu.isOpen && menu.page === 'players' ? menu.close() : openMenu( 'players' ) ) } );
 	// chat: while its line is open, the keys are for typing (she stops where she is); after, back to walking. A line
 	// starting with ! is a command (below: !help)
 	let onCommand = null, onConfig = null;
@@ -1110,7 +1110,6 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		{ label: 'Microphone', options: [ 'push to talk (T)', 'open', 'off' ], get: () => [ 'ptt', 'open', 'off' ].indexOf( micInput ), set: ( i ) => { micInput = [ 'ptt', 'open', 'off' ][ i ]; if ( voice ) voice.input = micInput; saveSetting( 'mic', micInput ); updateVoiceHud(); }, hint: 'open: always on (headphones help)' },
 		{ label: 'Voices', options: [ 'off', '50 %', '100 %', '150 %' ], get: () => VOICE_VOLS.indexOf( voiceVol ), set: ( i ) => { voiceVol = VOICE_VOLS[ i ]; if ( voice ) voice.volume = voiceVol; saveSetting( 'voiceVol', i ); } },
 		{ heading: 'minimap' },
-		{ label: 'Minimap', options: onOff, get: () => ( minimap.visible ? 1 : 0 ), set: ( i ) => toggleMinimap( i === 1 ), hint: 'M' },
 		{ label: 'Zoom', options: [ 'close', 'medium', 'far' ], get: () => MAP_ZOOMS.indexOf( minimap.mPerPx ), set: ( i ) => { minimap.mPerPx = MAP_ZOOMS[ i ]; saveSetting( 'mapZoom', i ); } },
 		{ label: 'Turns', options: [ 'with the camera', 'north up' ], get: () => ( minimap.northUp ? 1 : 0 ), set: ( i ) => { minimap.northUp = i === 1; saveSetting( 'mapNorth', i ); } }
 	];
@@ -1124,7 +1123,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		[ '👁', 'third / first person' ], [ 'right side', 'look around' ], [ '💬', 'chat' ], [ '🎤', 'push to talk (hold)' ], [ '👥', 'players' ], [ 'minimap', 'the full map' ], [ '☰', 'this menu' ]
 	] : [
 		[ 'W A S D', 'move' ], [ 'Shift', 'run' ], [ 'Space', 'jump' ], [ 'C', 'crouch (hold)' ], [ 'Z', 'dodge roll' ], [ 'left click', 'punch' ],
-		[ 'right click', 'block (hold)' ], [ 'V', 'third / first person' ], [ 'M', 'minimap on / off' ], [ 'T', 'push to talk (hold)' ], [ 'Enter', 'chat' ], [ 'Tab', 'players' ], [ 'Esc', 'this menu' ]
+		[ 'right click', 'block (hold)' ], [ 'V', 'third / first person' ], [ 'M', 'the map' ], [ 'T', 'push to talk (hold)' ], [ 'Enter', 'chat' ], [ 'Tab', 'players' ], [ 'Esc', 'this menu' ]
 	];
 	for ( const [ k, what ] of keyRows ) {
 
@@ -1164,7 +1163,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 	}
 
-	// ---------------------------------------------------------------- the map (map.js): the minimap (M) and the menu's
+	// ---------------------------------------------------------------- the map (map.js): the minimap and the menu's (M)
 	// Map page, painted from the world's grids — the far land darker, under the world. Players in their colours (by
 	// when they joined); a waypoint, set on the full map, goes out in my pose: the others see it in my colour
 	const PLAYER_COLORS = [ '#ffd25a', '#5ec8ff', '#ff86bd', '#8fe388' ];
@@ -1194,10 +1193,10 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	};
 	const minimap = createMinimap( { layers: mapLayers, onClick: () => openMenu( 'map' ) } );
 	const MAP_ZOOMS = [ 0.8, 1.4, 2.6 ]; // m per px: close, medium, far
-	minimap.visible = q.get( 'minimap' ) !== '0';
 	minimap.mPerPx = MAP_ZOOMS[ THREE.MathUtils.clamp( num( 'mapZoom', 1 ), 0, 2 ) ];
 	minimap.northUp = q.get( 'mapNorth' ) === '1';
-	const toggleMinimap = ( v = ! minimap.visible ) => { minimap.visible = v; saveSetting( 'minimap', v ? 1 : 0 ); menu.refresh(); };
+	// M: the full map, opened and closed (the minimap stays up)
+	const toggleMap = () => { if ( menu.isOpen && menu.page === 'map' ) menu.close(); else if ( ! menu.isOpen && ! creator?.open && ! benching ) openMenu( 'map' ); };
 	const fullMap = createFullMap( { layers: mapLayers, half: world.size / 2, markers: mapMarkers, me: () => player, onWaypoint: ( w ) => { waypoint = w; } } );
 	const players = document.createElement( 'div' );
 	players.append( ui.panel );
@@ -1392,13 +1391,13 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			return;
 
 		}
+		if ( e.code === 'KeyM' ) { if ( ! e.repeat ) toggleMap(); return; }
 		if ( menu.isOpen ) return;
 		player.keys.add( e.code );
 		switch ( e.code ) {
 
 			case 'KeyZ': if ( ! e.repeat ) moves.roll(); break;
 			case 'KeyV': setView( ! thirdPerson ); break;
-			case 'KeyM': if ( ! e.repeat ) toggleMinimap(); break;
 			case 'KeyT': if ( ! e.repeat ) talk( true ); break;
 
 		}

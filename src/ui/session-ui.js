@@ -5,7 +5,7 @@
 
 const esc = ( s ) => String( s ).replace( /[&<>"]/g, ( c ) => ( { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' } )[ c ] );
 
-export function createSessionUI( { voice = () => null, onOpen = null, onPanel = null, onLeave = () => location.assign( location.pathname ) } = {} ) {
+export function createSessionUI( { voice = () => null, onNotice = null, onOpen = null, onPanel = null, onLeave = () => location.assign( location.pathname ) } = {} ) {
 
 	const root = document.createElement( 'div' );
 	root.id = 'party-ui';
@@ -91,7 +91,6 @@ export function createSessionUI( { voice = () => null, onOpen = null, onPanel = 
 	function attach( s ) {
 
 		session = s;
-		const name = ( id ) => s.member( id )?.name ?? 'someone';
 		const ask = ( id, r ) => {
 
 			pendingCount ++; flagTitle();
@@ -106,16 +105,20 @@ export function createSessionUI( { voice = () => null, onOpen = null, onPanel = 
 		};
 		s.on( 'request', ask );
 		for ( const [ id, r ] of s.pending ) ask( id, r ); // (asked while the world was still being made)
-		let known = new Set( s.members.map( ( m ) => m.id ) );
+		// who joined and who left, by name: from the roster before and after (a player who left is no longer a member
+		// by the time it's known, so their name comes from the last roster); to the chat (onNotice) or as a toast
+		const notice = onNotice ?? toast;
+		let known = new Map( s.members.map( ( m ) => [ m.id, m.name ] ) );
 		s.on( 'roster', ( members ) => {
 
-			for ( const m of members ) if ( ! known.has( m.id ) && m.id !== s.me ) toast( `${ m.name } joined` );
-			known = new Set( members.map( ( m ) => m.id ) );
+			const now = new Map( members.map( ( m ) => [ m.id, m.name ] ) );
+			for ( const [ id, n ] of now ) if ( ! known.has( id ) && id !== s.me ) notice( `${ n } joined` );
+			for ( const [ id, n ] of known ) if ( ! now.has( id ) && id !== s.me ) notice( `${ n } left` );
+			known = now;
 			$( '.count' ).textContent = members.length;
 			render();
 
 		} );
-		s.on( 'left', ( id ) => toast( `${ name( id ) } left` ) );
 		const over = ( why ) => { $( '.over' ).hidden = false; $( '.why' ).textContent = why; if ( document.pointerLockElement ) document.exitPointerLock(); };
 		s.on( 'ended', over );
 		s.on( 'denied', over );

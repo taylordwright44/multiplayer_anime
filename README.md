@@ -14,7 +14,7 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
   Netlib has no voice API, so this adds the microphone to Netlib's own connections: after a Netlib update, check that file first.
 - **Game menu (Esc, or ☰ on a phone):** resume, character, players (the session, invites, kick, allow cheats),
   settings (graphics and game; kept in the browser), controls, quit. Losing the mouse (Esc, tabbing away) opens it.
-- **Map:** a minimap (top right, M to hide) that turns with the camera, with a compass ring, your coordinates and
+- **Map:** a minimap (top right; M opens the full map) that turns with the camera, with a compass ring, your coordinates and
   heading, the other players and their waypoints. The menu's Map page shows the whole world: drag, zoom, and click to
   set a waypoint, which the other players see in your colour. The map is painted at load from the same seeded
   grids as the terrain (heights, ground colours, every tree), so it costs nothing on the network. North is −z.

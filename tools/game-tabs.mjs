@@ -198,6 +198,18 @@ try {
 	await B.shot( join( OUT, 'menu-settings.png' ) );
 	await key( B, 'Escape', 'Escape' ); await sleep( 200 ); await key( B, 'Escape', 'Escape' ); await sleep( 200 );
 	check( ! await B.evaluate( `window.__game.menu.isOpen` ), 'Esc again: closed' );
+	// M: the full map, opened and closed again; the minimap stays up
+	await key( B, 'm', 'KeyM' ); await sleep( 300 );
+	check( await B.evaluate( `window.__game.menu.isOpen && window.__game.menu.page === 'map'` ), 'M opens the full map' );
+	await key( B, 'm', 'KeyM' ); await sleep( 300 );
+	check( await B.evaluate( `! window.__game.menu.isOpen && window.__game.minimap.visible` ), 'M again closes it; the minimap is still up' );
+	// joins and leaves in the chat, by name
+	check( ( await logOf( A ) ).some( ( t ) => /Ben joined/.test( t ) ), 'Ann\'s chat: "Ben joined"' );
+	const bLog = B.log; await B.evaluate( `window.__game.session.leave()` ).catch( () => null );
+	for ( let i = 0; i < 20 && ! ( await logOf( A ) ).some( ( t ) => /Ben left/.test( t ) ); i ++ ) await sleep( 300 );
+	const aLog = await logOf( A );
+	check( aLog.some( ( t ) => /Ben left/.test( t ) ) && ! aLog.some( ( t ) => /[Ss]omeone/.test( t ) ), `Ann's chat: "Ben left" (${ aLog.slice( - 3 ).join( ' | ' ) })` );
+	bLog.length = 0; // (Ben's game after leaving: not checked)
 	for ( const [ n, t ] of Object.entries( tabs ) ) if ( t.log.length ) console.log( `${ n } errors:\n  ` + t.log.slice( - 8 ).join( '\n  ' ) );
 	check( Object.values( tabs ).every( ( t ) => t.log.length === 0 ), 'no errors in either tab' );
 
