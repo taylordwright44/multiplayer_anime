@@ -495,6 +495,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	start.textContent = 'loading physics…';
 	const ground = { heightAt: world.heightAt, trunks: world.colliders, sea: SEA };
 	const sim = await createSim( { physics: true, ground, clock: { hour: cfg.time, day: 0, rate: SPEEDS[ speed ].rate, scrub: 0 } } );
+	sim.prediction = q.get( 'predict' ) !== '0'; // (predict=0: my pushes wait for whoever runs the world — to compare)
 	let coop = null;
 	const ui = createSessionUI( { onOpen: () => openToFriends() } );
 	// chat: while its line is open, the keys are for typing (she stops where she is); after, back to walking
@@ -717,10 +718,10 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		// walking into one pushes it
 		for ( const b of sim.bodies.values() ) {
 
-			const r = ( b.desc.shape === 'ball' ? b.desc.size[ 0 ] : b.desc.size[ 0 ] * 0.6 ) - 0.12;
-			if ( b.s[ 1 ] + r < player.y + 0.25 || b.s[ 1 ] - r > player.y + 1.6 ) continue; // (under her feet / overhead)
-			const dx = player.x - b.s[ 0 ], dz = player.z - b.s[ 2 ], d = Math.hypot( dx, dz ), m = r + RADIUS;
-			if ( d < m && d > 1e-6 ) { player.x = b.s[ 0 ] + dx / d * m; player.z = b.s[ 2 ] + dz / d * m; }
+			const r = ( b.desc.shape === 'ball' ? b.desc.size[ 0 ] : b.desc.size[ 0 ] * 0.6 ) - 0.12, s = sim.where( b ); // (where I see it)
+			if ( s[ 1 ] + r < player.y + 0.25 || s[ 1 ] - r > player.y + 1.6 ) continue; // (under her feet / overhead)
+			const dx = player.x - s[ 0 ], dz = player.z - s[ 2 ], d = Math.hypot( dx, dz ), m = r + RADIUS;
+			if ( d < m && d > 1e-6 ) { player.x = s[ 0 ] + dx / d * m; player.z = s[ 2 ] + dz / d * m; }
 
 		}
 
@@ -793,15 +794,15 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			let best = null, bd = 1.5;
 			for ( const b of sim.bodies.values() ) {
 
-				const dx = b.s[ 0 ] - player.x, dz = b.s[ 2 ] - player.z, d = Math.hypot( dx, dz );
-				if ( d < bd && ( dx * fx + dz * fz ) / ( d || 1 ) > 0.3 && Math.abs( b.s[ 1 ] - ( player.y + 1 ) ) < 1.4 ) { bd = d; best = b; }
+				const s = sim.where( b ), dx = s[ 0 ] - player.x, dz = s[ 2 ] - player.z, d = Math.hypot( dx, dz );
+				if ( d < bd && ( dx * fx + dz * fz ) / ( d || 1 ) > 0.3 && Math.abs( s[ 1 ] - ( player.y + 1 ) ) < 1.4 ) { bd = d; best = b; }
 
 			}
 
 			if ( best ) {
 
-				const m = best.desc.mass ?? 20, k = Math.min( 45, m * 6 ), up = Math.min( 20, m * 2.5 );
-				act( { type: 'push', id: best.id, impulse: [ fx * k, up, fz * k ], point: [ best.s[ 0 ] - fx * 0.2, best.s[ 1 ] + 0.1, best.s[ 2 ] - fz * 0.2 ] } );
+				const m = best.desc.mass ?? 20, k = Math.min( 45, m * 6 ), up = Math.min( 20, m * 2.5 ), s = sim.where( best );
+				act( { type: 'push', id: best.id, impulse: [ fx * k, up, fz * k ], point: [ s[ 0 ] - fx * 0.2, s[ 1 ] + 0.1, s[ 2 ] - fz * 0.2 ] } );
 
 			}
 

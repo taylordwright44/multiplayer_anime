@@ -20,8 +20,8 @@ const myName = () => {
 	return n;
 
 };
-// (t=loop: tabs of this browser only, no internet — tests)
-const transport = () => ( q.get( 't' ) === 'loop' ? new LoopbackTransport() : new NetlibTransport() );
+// (t=loop: tabs of this browser only, no internet — tests; lag=ms: a delay each way)
+const transport = () => ( q.get( 't' ) === 'loop' ? new LoopbackTransport( { lag: Number( q.get( 'lag' ) ?? 0 ) } ) : new NetlibTransport() );
 
 const show = ( name ) => { for ( const el of title.querySelectorAll( '.screen' ) ) el.hidden = ! el.classList.contains( name ); };
 let mode = 'solo';

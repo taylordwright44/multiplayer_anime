@@ -13,7 +13,21 @@ const PLAYER_REACH = 24; // m: tiles kept around each player
 const GRAVITY = - 16; // (the player's own jump uses 16 m/s²: things fall alike)
 
 let ready = null;
-export const initPhysics = () => ( ready ??= import( '@dimforge/rapier3d-compat' ).then( async ( m ) => { RAPIER = m.default; await RAPIER.init(); } ) );
+export const initPhysics = () => ( ready ??= import( '@dimforge/rapier3d-compat' ).then( async ( m ) => { RAPIER = m.default; await RAPIER.init(); warmUp(); } ) );
+
+// Rapier's first step in a page costs ~55 ms (its WebAssembly compiled on first use; later ones: < 1 ms, any world).
+// Paid here, while loading, with a throwaway world — not by the first punch of a player who doesn't run the world
+function warmUp() {
+
+	const w = new RAPIER.World( { x: 0, y: GRAVITY, z: 0 } );
+	w.createCollider( RAPIER.ColliderDesc.heightfield( 4, 4, new Float32Array( 25 ), { x: 4, y: 1, z: 4 } ) );
+	w.createCollider( RAPIER.ColliderDesc.cylinder( 1, 0.3 ).setTranslation( 1, 1, 1 ) );
+	w.createCollider( RAPIER.ColliderDesc.capsule( 0.45, 0.35 ), w.createRigidBody( RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation( - 1, 1, 0 ) ) );
+	for ( let i = 0; i < 2; i ++ ) w.createCollider( ( i ? RAPIER.ColliderDesc.ball( 0.3 ) : RAPIER.ColliderDesc.cuboid( 0.3, 0.3, 0.3 ) ).setDensity( 50 ), w.createRigidBody( RAPIER.RigidBodyDesc.dynamic().setCcdEnabled( true ).setTranslation( i, 0.5, 0 ) ) );
+	for ( let i = 0; i < 3; i ++ ) w.step();
+	w.free();
+
+}
 
 /**
  * @param {Object} ground — { heightAt( x, z ), trunks: [ [ x, z, r ] ], sea }
@@ -24,7 +38,8 @@ export function createPhysics( ground ) {
 	world.timestep = 1 / 60;
 	const tiles = new Map(); // key → { collider, trunks: [ colliders ], used }
 	const bodies = new Map(); // id → rapier body
-	const players = new Map(); // id → { body, seen }
+	const players = new Map(); // id → { body, collider, seen }
+	const owners = new Map(); // collider handle → body id (the shared bodies' colliders: who touches whom)
 
 	// trunks by tile (a grid built once)
 	const trunkGrid = new Map();
@@ -56,11 +71,14 @@ export function createPhysics( ground ) {
 
 	}
 
-	// tiles around these points (players, bodies); others dropped after a while unused
+	// tiles around these points (players, bodies); others dropped after a while unused. A tile costs a few ms to
+	// build: around players (far reaching, ahead of need) at most `budget` new ones a call, nearest first; under a
+	// moving body (reach ≤ 4 m: needed now) at once
 	let frame = 0;
-	function keepGround( points ) {
+	function keepGround( points, budget = 1 ) {
 
 		frame ++;
+		const wanted = [];
 		for ( const [ x, z, reach ] of points ) {
 
 			const i0 = Math.floor( ( x - reach ) / TILE ), i1 = Math.floor( ( x + reach ) / TILE );
@@ -68,11 +86,20 @@ export function createPhysics( ground ) {
 			for ( let i = i0; i <= i1; i ++ ) for ( let j = j0; j <= j1; j ++ ) {
 
 				const k = key( i, j );
-				let t = tiles.get( k );
-				if ( ! t ) { t = buildTile( i, j ); tiles.set( k, t ); }
-				t.used = frame;
+				const t = tiles.get( k );
+				if ( t ) t.used = frame;
+				else if ( reach <= 4 || Math.floor( x / TILE ) === i && Math.floor( z / TILE ) === j ) { tiles.set( k, { ...buildTile( i, j ), used: frame } ); }
+				else wanted.push( [ Math.hypot( ( i + 0.5 ) * TILE - x, ( j + 0.5 ) * TILE - z ), i, j, k ] );
 
 			}
+
+		}
+
+		wanted.sort( ( a, b ) => a[ 0 ] - b[ 0 ] );
+		for ( const [ , i, j, k ] of wanted ) {
+
+			if ( budget -- <= 0 ) break;
+			if ( ! tiles.has( k ) ) tiles.set( k, { ...buildTile( i, j ), used: frame } );
 
 		}
 
@@ -91,7 +118,9 @@ export function createPhysics( ground ) {
 		const rb = world.createRigidBody( RAPIER.RigidBodyDesc.dynamic().setLinearDamping( 0.05 ).setAngularDamping( 0.2 ).setCcdEnabled( true ) );
 		const shape = desc.shape === 'ball' ? RAPIER.ColliderDesc.ball( desc.size[ 0 ] ) : RAPIER.ColliderDesc.cuboid( desc.size[ 0 ] / 2, desc.size[ 1 ] / 2, desc.size[ 2 ] / 2 );
 		const vol = desc.shape === 'ball' ? 4 / 3 * Math.PI * desc.size[ 0 ] ** 3 : desc.size[ 0 ] * desc.size[ 1 ] * desc.size[ 2 ];
-		world.createCollider( shape.setDensity( ( desc.mass ?? 20 ) / vol ).setFriction( 0.7 ).setRestitution( 0.15 ), rb );
+		const collider = world.createCollider( shape.setDensity( ( desc.mass ?? 20 ) / vol ).setFriction( 0.7 ).setRestitution( 0.15 ), rb );
+		rb.userData = { collider };
+		owners.set( collider.handle, id );
 		bodies.set( id, rb );
 		if ( s ) setState( id, s );
 		return rb;
@@ -101,7 +130,7 @@ export function createPhysics( ground ) {
 	function removeBody( id ) {
 
 		const rb = bodies.get( id );
-		if ( rb ) world.removeRigidBody( rb );
+		if ( rb ) { owners.delete( rb.userData.collider.handle ); world.removeRigidBody( rb ); }
 		bodies.delete( id );
 
 	}
@@ -137,8 +166,8 @@ export function createPhysics( ground ) {
 		if ( ! p ) {
 
 			const body = world.createRigidBody( RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation( x, y + 0.8, z ) );
-			world.createCollider( RAPIER.ColliderDesc.capsule( 0.45, 0.35 ), body );
-			p = { body };
+			const collider = world.createCollider( RAPIER.ColliderDesc.capsule( 0.45, 0.35 ), body );
+			p = { body, collider };
 			players.set( id, p );
 
 		}
@@ -181,10 +210,32 @@ export function createPhysics( ground ) {
 
 	}
 
+	// the shared bodies touching this one now (after a step): real contacts, not just overlapping bounds
+	function touching( id ) {
+
+		const c = bodies.get( id )?.userData.collider, out = [];
+		if ( ! c ) return out;
+		world.contactPairsWith( c, ( c2 ) => {
+
+			const other = owners.get( c2.handle );
+			if ( other === undefined ) return;
+			let n = 0;
+			world.contactPair( c, c2, ( m ) => { n += m.numContacts(); } );
+			if ( n > 0 ) out.push( other );
+
+		} );
+		return out;
+
+	}
+
+	// (a player who doesn't run the world) the ground around me built ahead, a tile at a time, so that stepping my
+	// copy (prediction) starts without a stall
+	const prepare = ( x, z ) => keepGround( [ [ x, z, PLAYER_REACH ] ], 1 );
+
 	const impulse = ( id, imp, point ) => bodies.get( id )?.applyImpulseAtPoint( imp, point ?? bodies.get( id ).translation(), true );
 
 	return {
-		world, bodies, addBody, removeBody, setState, getState, setPlayer, step, impulse,
+		world, bodies, addBody, removeBody, setState, getState, setPlayer, step, impulse, touching, prepare,
 		isSleeping: ( id ) => bodies.get( id )?.isSleeping() ?? true,
 		get tiles() { return tiles.size; }
 	};

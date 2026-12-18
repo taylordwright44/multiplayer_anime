@@ -4,7 +4,8 @@
 //   const coop = connect( session, sim )
 //   coop.frame( dt, now, myPose )   each frame: steps the world if I run it, sends snapshots and my pose
 //   coop.players                    Map id → { name, look, pose (interpolated, ~100 ms behind), away, left }
-//   coop.act( act )                 ask for something to happen in the world (whoever runs it does it)
+//   coop.act( act )                 ask for something to happen in the world (whoever runs it does it; a push of
+//                                   mine also shows here at once: sim.js, prediction)
 //
 // My pose: { x, y, z, yaw, ...anything the avatar needs (animation state) }, sent 20 times a second.
 
@@ -16,6 +17,7 @@ const AVATAR_DELAY = 100; // ms: other players drawn this far behind, between th
 export function connect( session, sim ) {
 
 	const players = new Map();
+	sim.me = session.me;
 	session.provider = () => sim.full();
 	session.currentTick = () => sim.tick;
 	session.on( 'start', ( snap ) => sim.start( snap ) );
@@ -88,6 +90,7 @@ export function connect( session, sim ) {
 
 	};
 
-	return { players, frame, act: ( a ) => session.sendAction( a ), session, sim };
+	const act = ( a ) => session.sendAction( sim.predict( a, performance.now() ) );
+	return { players, frame, act, session, sim };
 
 }

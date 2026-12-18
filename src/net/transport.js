@@ -77,12 +77,14 @@ export class NetlibTransport extends Emitter {
 }
 
 // Same-browser stand-in: a lobby is a BroadcastChannel; peers find each other with hi / hi-back. Unreliable messages
-// are delivered too (no loss): enough to test who-does-what, not network conditions
+// are delivered too (no loss): enough to test who-does-what, not network conditions — beyond a fixed delay: lag (ms,
+// each way: messages arrive that much later, in order)
 export class LoopbackTransport extends Emitter {
 
-	constructor() {
+	constructor( { lag = 0 } = {} ) {
 
 		super();
+		this.lag = lag;
 		this.id = Math.random().toString( 36 ).slice( 2, 8 );
 		this.peers = new Set();
 		this.dropped = new Set();
@@ -108,7 +110,12 @@ export class LoopbackTransport extends Emitter {
 
 				if ( this.peers.delete( m.from ) ) this.emit( 'disconnected', m.from );
 
-			} else if ( m.k === 'msg' && this.peers.has( m.from ) ) this.emit( 'message', m.from, m.channel, m.data );
+			} else if ( m.k === 'msg' && this.peers.has( m.from ) ) {
+
+				if ( this.lag > 0 ) setTimeout( () => this.peers.has( m.from ) && this.emit( 'message', m.from, m.channel, m.data ), this.lag );
+				else this.emit( 'message', m.from, m.channel, m.data );
+
+			}
 
 		};
 		this.bc.postMessage( { k: 'hi', from: this.id } );

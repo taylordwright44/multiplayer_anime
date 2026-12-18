@@ -13,7 +13,8 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
 - **One seed, one world:** every player generates the same 8 km world from the session's seed. Only what changes
   travels over the network: player poses and the shared simulation's snapshots.
 - **Physics (optional):** Rapier, with crates and balls by the spawn that anyone can punch or push. The terrain is
-  streamed in as heightfield tiles, with trees and rocks as colliders.
+  streamed in as heightfield tiles, with trees and rocks as colliders. A player who isn't running the world sees
+  their own punch or shove at once: their copy predicts it, then eases onto the host's result.
 - **Chat:** press Enter (or tap 💬 on a phone) to type, Enter to send, Esc to close. Messages go straight to the other
   players over the peer-to-peer connections, and nothing stores them.
 - **Characters:** the creator's VRoid girl and boy bases. Your look (B) is shown to the other players.
@@ -30,15 +31,17 @@ npm run build      # the static site, in dist/
 ```
 
 URL shortcuts: `?solo=1&seed=7`, `?host=1&seed=7&auto=1` (host now, let everyone in), `?join=CODE&name=Ben`.
-`t=loop` swaps Netlib for a same-browser transport (tabs of one browser; no internet). `netlog` logs changes of
-authority to the console.
+`t=loop` swaps Netlib for a same-browser transport (tabs of one browser; no internet), and `lag=100` adds a 100 ms
+delay each way to it. `predict=0` turns prediction off, to compare. `netlog` logs changes of authority to the
+console.
 
 `netlab.html` is a 2D network lab with the same session and physics, drawn from above. It's for trying handovers
 with several tabs without loading the 3D world.
 
 ## Testing multiplayer
 
-- `npm test`: the session over a simulated network, covering admission, kick, handover, failover, simultaneous
+- `npm test`: prediction (a guest's push shows at once and ends where the host's does, with no jump, at three
+  delays; knock-ons, walking into a crate, and taking over mid-prediction); and the session over a simulated network, covering admission, kick, handover, failover, simultaneous
   claims, and a randomized stress test of tab switches and dropped connections. It runs with both an instant
   network and one with latency, reordering and loss, and checks that nobody's world ever goes back in time and
   that it always settles on the host. Use `CHAOS_SEED=` and `CHAOS_ROUNDS=` for longer runs, and `CHAOS_DEBUG=l12`
@@ -46,6 +49,9 @@ with several tabs without loading the 3D world.
 - `node tools/lab-tabs.mjs [--netlib]`: three tabs of the network lab in one Chrome window, switched to the front in
   turn (real visibility changes and real background throttling).
 - `node tools/game-tabs.mjs [--netlib]`: the real game with two players (host and guest tabs).
+- `node tools/predict-windows.mjs [--lag=100]`: host and guest in two windows side by side, both visible, with a
+  network delay. It times the guest's punch on their own screen with and without prediction, then checks that both
+  end up with the crate in the same place.
 
 Both tools need the dev server running.
 

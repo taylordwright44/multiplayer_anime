@@ -8,12 +8,28 @@
 //   sim.full() / sim.delta()               snapshots: everything / what moved since the last delta
 //   sim.apply( snap, now )                 a snapshot from the authority
 //   sim.act( from, act, { ownerId } )      a player's request (authority): push, spawn, time
+//   sim.predict( act, now )                (not the authority) my push, done here at once too: see "prediction"
 //   sim.pose( id, out )                    a body's position + rotation to draw (7 numbers)
-//   sim.tick, sim.clock, sim.bodies
+//   sim.where( b )                         a body's state as I see it (predicted, or the authority's)
+//   sim.me, sim.tick, sim.clock, sim.bodies
+//
+// Prediction (players who don't run the world): my push would show only after a round trip to the authority and
+// back, plus the drawing delay — a split second. So my copy does it at once: the body I push, or walk into, is
+// stepped here (my copy of the physics, which every player keeps anyway for taking over) and drawn from that, and so
+// is anything it knocks into while moving. When the authority has done my push (its snapshots say so: acks) and the
+// body has come to rest on both sides, I ease back to the authority's version over BLEND_MS — the authority's word
+// is final. Meanwhile (once it has done my push), each of its snapshots pulls my body a little toward its version,
+// carried forward by the network's delay (it was measured that long ago), so the two never drift far apart. Taking over the world in between: my predicted states become the real ones.
 
 import { initPhysics, createPhysics } from './physics.js';
 
-const HZ = 60, INTERP_TICKS = 6; // (100 ms behind the newest snapshot)
+const HZ = 60, INTERP_TICKS = 3; // (50 ms behind the newest snapshot: one snapshot apart; extrapolated if one's late)
+const EXTRAPOLATE_TICKS = 6; // at most this far past the newest snapshot (then it waits)
+const BLEND_MS = 300; // a prediction handed back: eased onto the authority's version over this
+const PREDICT_MAX_MS = 6000; // a prediction never lasts longer than this
+const REST_MS = 250; // still this long (here, and at the authority) before handing back
+const TOUCH_MS = 400; // …and not touched by me for this long
+const PULL = 0.15; // each authority snapshot (20 a second) pulls a predicted body this far toward the authority's
 
 const round = ( v, k = 1000 ) => Math.round( v * k ) / k;
 
@@ -22,19 +38,26 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 	let physics = null;
 	if ( usePhysics ) { await initPhysics(); physics = createPhysics( ground ); }
 
-	const bodies = new Map(); // id → { id, desc, s: Float64Array(13) (state), samples: [ { tick, s } ], awake }
+	const bodies = new Map(); // id → { id, desc, s: Float64Array(13) (state), samples: [ { tick, s } ], awake,
+	//                               pred: null | { since, seq, touch, still } (predicted here), p: Float64Array(13) (its
+	//                               predicted state), blend: null | { off, q, start } (easing back) }
 	const sim = {
-		tick: 0, clock: { ...clock }, running: false, nextId: 1, bodies, physics,
+		me: null, prediction: true, tick: 0, clock: { ...clock }, running: false, nextId: 1, bodies, physics,
 		// (replicas) the authority's tick, estimated between snapshots: where interpolation draws from
 		est: { tick: 0, at: 0 }
 	};
 	let acc = 0, lastDeltaTick = - 1;
 	const players = new Map(); // id → { x, y, z } (the authority places their capsules)
+	const acks = new Map(); // (the authority) player → the last of their pushes done (sent in snapshots)
+	let pushSeq = 0, ackMine = 0; // (a player) my pushes, numbered; the last the authority says it did
+	const pushedAt = new Map(); // seq → when sent (the round trip, measured: the time until it's acked)
+	let rtt = 200; // ms
+	let predAcc = 0, predicting = 0;
 
 	// ---------------------------------------------------------------- bodies
 	function addBody( desc, s, id = sim.nextId ++ ) {
 
-		const b = { id, desc, s: Float64Array.from( s ), samples: [], awake: true };
+		const b = { id, desc, s: Float64Array.from( s ), samples: [], awake: true, pred: null, p: new Float64Array( 13 ), blend: null };
 		bodies.set( id, b );
 		physics?.addBody( id, desc, s );
 		sim.nextId = Math.max( sim.nextId, id + 1 );
@@ -45,6 +68,7 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 
 	function removeBody( id ) {
 
+		if ( bodies.get( id )?.pred ) predicting --;
 		bodies.delete( id );
 		physics?.removeBody( id );
 		sim.structureChanged = true;
@@ -55,7 +79,16 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 	sim.start = ( snap ) => {
 
 		if ( snap ) sim.apply( snap, performance.now(), true );
-		// (a replica's physics bodies hold the last snapshot's states already: stepping goes on from there)
+		// steps go on from the states held: the authority's (its last snapshot), and mine where I was predicting —
+		// the newest I know of (a push of mine the last authority never got still happens)
+		for ( const b of bodies.values() ) {
+
+			if ( b.pred ) { b.s.set( b.p ); b.pred = null; } else if ( physics && ! snap ) physics.setState( b.id, b.s, ! b.awake );
+			b.blend = null;
+
+		}
+
+		predicting = 0;
 		sim.running = true;
 		acc = 0;
 
@@ -81,6 +114,7 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 			// a replica: the clock runs on between snapshots (its rate is in them)
 			sim.clock.hour += ( sim.clock.rate + ( sim.clock.scrub ?? 0 ) ) * dt;
 			wrapClock();
+			predictStep( dt, now );
 			return 0;
 
 		}
@@ -120,7 +154,7 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 	const pack = ( b ) => Array.from( b.s, ( v, i ) => round( v, i >= 3 && i < 7 ? 1e5 : 1e3 ) );
 
 	sim.full = () => ( {
-		tick: sim.tick, full: true, clock: { ...sim.clock }, nextId: sim.nextId,
+		tick: sim.tick, full: true, clock: { ...sim.clock }, nextId: sim.nextId, acks: Object.fromEntries( acks ),
 		bodies: [ ...bodies.values() ].map( ( b ) => ( { id: b.id, d: b.desc, s: pack( b ), z: b.awake ? 0 : 1 } ) )
 	} );
 
@@ -138,7 +172,7 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 		}
 
 		lastDeltaTick = sim.tick;
-		return { tick: sim.tick, clock: { ...sim.clock }, bodies: list };
+		return { tick: sim.tick, clock: { ...sim.clock }, bodies: list, ...( acks.size ? { acks: Object.fromEntries( acks ) } : {} ) };
 
 	};
 
@@ -147,6 +181,12 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 		if ( ! snap ) return;
 		if ( snap.tick < sim.tick && ! takeover ) return; // (older than what I have: the unreliable channel's order is kept, but a reliable full may lag)
 		sim.clock = { ...snap.clock };
+		if ( sim.me && snap.acks?.[ sim.me ] > ackMine ) {
+
+			ackMine = snap.acks[ sim.me ];
+			for ( const [ seq, at ] of pushedAt ) if ( seq <= ackMine ) { if ( seq === ackMine ) rtt += ( Math.min( 1000, now - at ) - rtt ) * 0.3; pushedAt.delete( seq ); }
+
+		}
 		if ( snap.full ) {
 
 			const keep = new Set( snap.bodies.map( ( e ) => e.id ) );
@@ -161,7 +201,8 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 			if ( ! b ) { addBody( e.d, e.s, e.id ); b = bodies.get( e.id ); }
 			b.s.set( e.s );
 			b.awake = ! e.z;
-			physics?.setState( e.id, e.s, !! e.z );
+			if ( ! b.pred ) physics?.setState( e.id, e.s, !! e.z ); // (a predicted one: mine goes on, pulled toward theirs)
+			else if ( ! takeover ) pull( b, now );
 			b.samples.push( { tick: snap.tick, s: Float64Array.from( e.s ) } );
 			if ( b.samples.length > 12 ) b.samples.shift();
 			if ( takeover ) b.samples.length = 0;
@@ -176,6 +217,12 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 	};
 
 	// ---------------------------------------------------------------- drawing
+	const qmul = ( a, b ) => [
+		a[ 3 ] * b[ 0 ] + a[ 0 ] * b[ 3 ] + a[ 1 ] * b[ 2 ] - a[ 2 ] * b[ 1 ],
+		a[ 3 ] * b[ 1 ] - a[ 0 ] * b[ 2 ] + a[ 1 ] * b[ 3 ] + a[ 2 ] * b[ 0 ],
+		a[ 3 ] * b[ 2 ] + a[ 0 ] * b[ 1 ] - a[ 1 ] * b[ 0 ] + a[ 2 ] * b[ 3 ],
+		a[ 3 ] * b[ 3 ] - a[ 0 ] * b[ 0 ] - a[ 1 ] * b[ 1 ] - a[ 2 ] * b[ 2 ]
+	];
 	const slerp = ( a, b, t, out ) => {
 
 		let [ ax, ay, az, aw ] = [ a[ 3 ], a[ 4 ], a[ 5 ], a[ 6 ] ];
@@ -192,19 +239,188 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 
 		const b = bodies.get( id );
 		if ( ! b ) return null;
+		if ( b.pred ) { for ( let i = 0; i < 7; i ++ ) out[ i ] = b.p[ i ]; return out; }
+		interpolate( b, out, now );
+		if ( b.blend ) {
+
+			const f = ( now - b.blend.start ) / BLEND_MS;
+			if ( f >= 1 ) b.blend = null;
+			else {
+
+				const k = 1 - f * f * ( 3 - 2 * f ), o = b.blend.off, q = b.blend.q;
+				out[ 0 ] += o[ 0 ] * k; out[ 1 ] += o[ 1 ] * k; out[ 2 ] += o[ 2 ] * k;
+				// (the rotation difference, scaled by k: a slerp from none to q)
+				const part = [ 0, 0, 0, 1, 0, 0, 0 ];
+				slerp( [ 0, 0, 0, 0, 0, 0, 1 ], [ 0, 0, 0, q[ 0 ], q[ 1 ], q[ 2 ], q[ 3 ] ], k, part );
+				const r = qmul( part.slice( 3, 7 ), [ out[ 3 ], out[ 4 ], out[ 5 ], out[ 6 ] ] );
+				out[ 3 ] = r[ 0 ]; out[ 4 ] = r[ 1 ]; out[ 5 ] = r[ 2 ]; out[ 6 ] = r[ 3 ];
+
+			}
+
+		}
+
+		return out;
+
+	};
+
+	function interpolate( b, out, now ) {
+
 		const S = b.samples;
-		if ( sim.running || S.length < 2 ) { for ( let i = 0; i < 7; i ++ ) out[ i ] = b.s[ i ]; return out; }
+		if ( sim.running || S.length < 1 ) { for ( let i = 0; i < 7; i ++ ) out[ i ] = b.s[ i ]; return; }
 		const t = sim.est.tick + ( now - sim.est.at ) * HZ / 1000 - INTERP_TICKS;
+		const last = S[ S.length - 1 ];
+		if ( t >= last.tick ) {
+
+			// past the newest snapshot (a late one): on along its velocity, a little way (a body at rest stays put)
+			const dt = Math.min( t - last.tick, EXTRAPOLATE_TICKS ) / HZ;
+			for ( let k = 0; k < 3; k ++ ) out[ k ] = last.s[ k ] + ( last.s[ 7 + k ] ?? 0 ) * dt;
+			for ( let k = 3; k < 7; k ++ ) out[ k ] = last.s[ k ];
+			return;
+
+		}
+
 		let i = S.length - 1;
 		while ( i > 0 && S[ i - 1 ].tick > t ) i --;
-		if ( i === 0 || t >= S[ S.length - 1 ].tick ) { const s = t >= S[ S.length - 1 ].tick ? S[ S.length - 1 ].s : S[ 0 ].s; for ( let k = 0; k < 7; k ++ ) out[ k ] = s[ k ]; return out; }
+		if ( i === 0 ) { for ( let k = 0; k < 7; k ++ ) out[ k ] = S[ 0 ].s[ k ]; return; }
 		const a = S[ i - 1 ], c = S[ i ];
 		const f = Math.min( 1, Math.max( 0, ( t - a.tick ) / Math.max( 1, c.tick - a.tick ) ) );
 		for ( let k = 0; k < 3; k ++ ) out[ k ] = a.s[ k ] + ( c.s[ k ] - a.s[ k ] ) * f;
 		slerp( a.s, c.s, f, out );
-		return out;
 
 	};
+
+	const push = ( act ) => {
+
+		const [ x, y, z ] = act.impulse, l = Math.hypot( x, y, z ), k = l > 60 ? 60 / l : 1; // (capped)
+		physics.impulse( act.id, { x: x * k, y: y * k, z: z * k }, act.point ? { x: act.point[ 0 ], y: act.point[ 1 ], z: act.point[ 2 ] } : null );
+
+	};
+
+	// ---------------------------------------------------------------- prediction (players who don't run the world)
+	sim.where = ( b ) => ( b.pred ? b.p : b.s );
+
+	// my push: numbered (the authority's snapshots say when it's done), and done here at once. Returns the act to send
+	sim.predict = ( act, now = performance.now() ) => {
+
+		if ( sim.running || ! sim.prediction || act?.type !== 'push' || ! physics || ! bodies.has( act.id ) ) return act;
+		act = { ...act, seq: ++ pushSeq };
+		pushedAt.set( act.seq, now );
+		const b = bodies.get( act.id );
+		predictBody( b, now );
+		b.pred.seq = act.seq;
+		push( act );
+		return act;
+
+	};
+
+	function predictBody( b, now ) {
+
+		if ( b.pred ) { b.pred.touch = now; return; }
+		// from where it's drawn now (the authority's, ~50 ms ago, or still easing back from an earlier prediction)
+		if ( b.blend || b.samples.length ) {
+
+			const q = new Array( 7 );
+			sim.pose( b.id, q, now );
+			const s = Float64Array.from( b.s );
+			for ( let i = 0; i < 7; i ++ ) s[ i ] = q[ i ];
+			physics.setState( b.id, s, false );
+
+		} else physics.setState( b.id, b.s, false );
+
+		physics.getState( b.id, b.p );
+		b.pred = { since: now, seq: 0, touch: now, still: 0 };
+		b.blend = null;
+		predicting ++;
+
+	}
+
+	function release( b, now ) {
+
+		// the drawn pose now (mine) vs the authority's: the difference eases away
+		const mine = Array.from( b.p.subarray( 0, 7 ) );
+		b.pred = null;
+		predicting --;
+		const theirs = new Array( 7 );
+		sim.pose( b.id, theirs, now );
+		const off = [ mine[ 0 ] - theirs[ 0 ], mine[ 1 ] - theirs[ 1 ], mine[ 2 ] - theirs[ 2 ] ];
+		// rotation: mine = q · theirs → q = mine · theirs⁻¹
+		const q = qmul( mine.slice( 3, 7 ), [ - theirs[ 3 ], - theirs[ 4 ], - theirs[ 5 ], theirs[ 6 ] ] );
+		b.blend = { off, q, start: now };
+		physics.setState( b.id, b.s, ! b.awake );
+
+	}
+
+	// the predicted bodies stepped here (fixed 60 Hz), with everything else where the authority last put it; my
+	// capsule and the bodies near it start a prediction (walking into a crate shoves it), so does a predicted body
+	// moving into another; handed back once all's settled
+	function predictStep( dt, now ) {
+
+		if ( ! physics ) return;
+		const me = sim.prediction && sim.me && players.get( sim.me );
+		if ( me ) for ( const b of bodies.values() ) if ( nearMe( b, me ) ) predictBody( b, now );
+		if ( ! predicting ) { predAcc = 0; if ( me ) physics.prepare( me.x, me.z ); return; }
+		predAcc = Math.min( predAcc + dt, 0.1 );
+		while ( predAcc >= 1 / HZ ) {
+
+			predAcc -= 1 / HZ;
+			for ( const [ id, p ] of players ) physics.setPlayer( id, p.x, p.y, p.z, now );
+			physics.step( now );
+			for ( const b of bodies.values() ) {
+
+				if ( ! b.pred ) continue;
+				physics.getState( b.id, b.p );
+				const moving = Math.hypot( b.p[ 7 ], b.p[ 8 ], b.p[ 9 ] ) > 0.3;
+				if ( moving ) for ( const id of physics.touching( b.id ) ) { const o = bodies.get( id ); if ( ! o.pred ) predictBody( o, now ); }
+
+			}
+
+		}
+
+		for ( const b of bodies.values() ) {
+
+			const P = b.pred;
+			if ( ! P ) continue;
+			const still = physics.isSleeping( b.id ) || ( Math.hypot( b.p[ 7 ], b.p[ 8 ], b.p[ 9 ] ) < 0.08 && Math.hypot( b.p[ 10 ], b.p[ 11 ], b.p[ 12 ] ) < 0.25 );
+			P.still = still ? P.still + dt * 1000 : 0;
+			const theirsStill = ! b.awake || Math.hypot( b.s[ 7 ], b.s[ 8 ], b.s[ 9 ] ) < 0.08;
+			const settled = P.still > REST_MS && theirsStill && ackMine >= P.seq && now - P.touch > TOUCH_MS;
+			if ( settled || now - P.since > PREDICT_MAX_MS ) release( b, now );
+
+		}
+
+	}
+
+	// a predicted body, toward the authority's (b.s, just in): once the authority has what I did to it — my push acked,
+	// or a round trip since I last touched it — part of the way to its state carried forward by the delay
+	function pull( b, now ) {
+
+		const P = b.pred;
+		if ( P.seq ? ackMine < P.seq : now - Math.max( P.since, P.touch ) < rtt + 50 ) return;
+		const lag = rtt / 2000, s = b.s, p = b.p;
+		for ( let k = 0; k < 3; k ++ ) {
+
+			const target = s[ k ] + s[ 7 + k ] * lag + ( k === 1 && b.awake ? - 8 * lag * lag : 0 ); // (½ g t²: −16 m/s²)
+			p[ k ] += ( target - p[ k ] ) * PULL;
+			p[ 7 + k ] += ( s[ 7 + k ] - p[ 7 + k ] ) * PULL;
+			p[ 10 + k ] += ( s[ 10 + k ] - p[ 10 + k ] ) * PULL;
+
+		}
+
+		// (the rotation: a little toward theirs too)
+		const q = [ 0, 0, 0, 0, 0, 0, 0 ];
+		slerp( p, s, PULL, q );
+		for ( let k = 3; k < 7; k ++ ) p[ k ] = q[ k ];
+		physics.setState( b.id, p, false );
+
+	}
+
+	function nearMe( b, me ) {
+
+		const r = b.desc.shape === 'ball' ? b.desc.size[ 0 ] : b.desc.size[ 0 ] * 0.6;
+		const s = sim.where( b );
+		return Math.hypot( s[ 0 ] - me.x, s[ 2 ] - me.z ) < r + 0.5 && s[ 1 ] + r > me.y - 0.3 && s[ 1 ] - r < me.y + 1.9;
+
+	}
 
 	// ---------------------------------------------------------------- requests (the authority does them)
 	sim.act = ( from, act, { ownerId = null } = {} ) => {
@@ -214,8 +430,8 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 			case 'push': { // a punch or a shove: an impulse on a body, at a point
 
 				if ( ! physics || ! bodies.has( act.id ) ) return;
-				const [ x, y, z ] = act.impulse, l = Math.hypot( x, y, z ), k = l > 60 ? 60 / l : 1; // (capped)
-				physics.impulse( act.id, { x: x * k, y: y * k, z: z * k }, act.point ? { x: act.point[ 0 ], y: act.point[ 1 ], z: act.point[ 2 ] } : null );
+				push( act );
+				if ( act.seq > ( acks.get( from ) ?? 0 ) ) acks.set( from, act.seq );
 				break;
 
 			}

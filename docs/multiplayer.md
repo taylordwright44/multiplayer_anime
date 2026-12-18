@@ -72,6 +72,22 @@ The ground is streamed as heightfield tiles (32 m, 1 m spacing) around players a
 trunks as cylinders; players are kinematic capsules that push things. Without it, the simulation still runs the world
 clock and can host non-physical entities.
 
+**Prediction** (src/sim/sim.js). Without it, a guest's push shows only after a round trip to the host plus the
+drawing delay (230 ms at 100 ms each way). Instead, the guest's own copy of the physics does it at once: every
+player keeps that copy anyway, so they can take over. The predicted body is drawn from that copy, and so is anything
+it knocks while moving; walking into a crate starts a prediction too. Pushes are numbered, and the host's snapshots
+acknowledge them. Once the host has done the push, each snapshot pulls the predicted body 15 % of the way toward the
+host's state, carried forward by half the measured round trip. When the body rests on both sides, the guest eases
+onto the host's version over 0.3 s. The host's word is final; a prediction lasts at most 6 s. If the guest takes
+over mid-prediction, their predicted states become the real ones, so a push the old host never received still
+happens. Everything else is drawn 50 ms behind the newest snapshot, carried on along its velocity if a snapshot is
+late. This is the lighter of the usual approaches: full rollback (rewinding and re-simulating the whole world on
+every correction) would need identical physics on every machine.
+
+Rapier's first step in a page costs about 55 ms while its WebAssembly is compiled, so the game steps a throwaway
+world while loading. A guest's copy builds the ground around them ahead of time, one tile per frame. When a player
+walks into new ground, it is also built one tile per frame, except the tiles under moving bodies.
+
 ## Files
 
 * `src/net/transport.js`: Netlib (real) and a BroadcastChannel loopback (same browser, for tests) behind one interface

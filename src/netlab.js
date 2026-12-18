@@ -124,8 +124,8 @@ addEventListener( 'keydown', ( e ) => {
 
 		// the nearest body within 1.5 m: a punch away from me, a little up
 		let best = null, bd = 1.5;
-		for ( const b of sim.bodies.values() ) { const d = Math.hypot( b.s[ 0 ] - me.x, b.s[ 2 ] - me.z ); if ( d < bd ) { bd = d; best = b; } }
-		if ( best ) { const dx = ( best.s[ 0 ] - me.x ) / bd, dz = ( best.s[ 2 ] - me.z ) / bd; coop.act( { type: 'push', id: best.id, impulse: [ dx * 45, 25, dz * 45 ] } ); log( `punch ${ best.id }` ); }
+		for ( const b of sim.bodies.values() ) { const s = sim.where( b ), d = Math.hypot( s[ 0 ] - me.x, s[ 2 ] - me.z ); if ( d < bd ) { bd = d; best = b; } }
+		if ( best ) { const bs = sim.where( best ), dx = ( bs[ 0 ] - me.x ) / bd, dz = ( bs[ 2 ] - me.z ) / bd; coop.act( { type: 'push', id: best.id, impulse: [ dx * 45, 25, dz * 45 ] } ); log( `punch ${ best.id }` ); }
 
 	}
 
