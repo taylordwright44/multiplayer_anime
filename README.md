@@ -13,7 +13,8 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
 - **One seed, one world:** every player generates the same 8 km world from the session's seed. Only what changes
   travels over the network: player poses and the shared simulation's snapshots.
 - **Physics (optional):** Rapier, with crates and balls by the spawn that anyone can punch or push. The terrain is
-  streamed in as heightfield tiles, with trees and rocks as colliders. A player who isn't running the world sees
+  streamed in as heightfield tiles, with trees and rocks as colliders. Grass slows a rolling ball and holds it still
+  on gentle slopes. A player who isn't running the world sees
   their own punch or shove at once: their copy predicts it, then eases onto the host's result.
 - **Chat:** press Enter (or tap 💬 on a phone) to type, Enter to send, Esc to close. Messages go straight to the other
   players over the peer-to-peer connections, and nothing stores them.

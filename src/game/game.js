@@ -493,7 +493,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// the clock (time of day, days) and the crates and balls: one player's machine runs it (session.js chooses), the
 	// others apply its snapshots. Solo: mine, always. Its ground: the world's terrain, trunks and rocks
 	start.textContent = 'loading physics…';
-	const ground = { heightAt: world.heightAt, trunks: world.colliders, sea: SEA };
+	// (grassAt: the meadows' grass, from the seed — the same on every machine: it slows a rolling ball)
+	const ground = { heightAt: world.heightAt, trunks: world.colliders, sea: SEA, grassAt: ( x, z ) => world.bioAt( x, z, 2 ) };
 	const sim = await createSim( { physics: true, ground, clock: { hour: cfg.time, day: 0, rate: SPEEDS[ speed ].rate, scrub: 0 } } );
 	sim.prediction = q.get( 'predict' ) !== '0'; // (predict=0: my pushes wait for whoever runs the world — to compare)
 	let coop = null;

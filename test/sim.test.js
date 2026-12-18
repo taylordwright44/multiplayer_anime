@@ -49,3 +49,31 @@ test( 'a clock change is the owner\'s alone', async () => {
 	assert.equal( a.clock.hour, 3 );
 
 } );
+
+test( 'grass slows a rolling ball to a stop (and holds it on a gentle slope); bare ground lets it roll', async () => {
+
+	const run = async ( grass, slope, impulse ) => {
+
+		const g = { heightAt: ( x, z ) => slope * x, trunks: [], sea: - 50, grassAt: () => grass };
+		const sim = await createSim( { ground: g } );
+		const id = sim.addBody( { shape: 'ball', size: [ 0.3 ], mass: 6 }, [ 0, 0.31, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0 ] );
+		sim.start( null );
+		let now = 0;
+		for ( let i = 0; i < 30; i ++ ) { now += 1000 / 60; sim.update( 1 / 60, now ); }
+		if ( impulse ) sim.act( 'A', { type: 'push', id, impulse } );
+		const x0 = sim.bodies.get( id ).s[ 0 ];
+		for ( let i = 0; i < 60 * 12; i ++ ) { now += 1000 / 60; sim.update( 1 / 60, now ); }
+		const b = sim.bodies.get( id );
+		return { moved: Math.abs( b.s[ 0 ] - x0 ), speed: Math.hypot( b.s[ 7 ], b.s[ 8 ], b.s[ 9 ] ), asleep: ! b.awake };
+
+	};
+
+	// a 3° slope (downhill: −x): thick grass holds it (up to ~4°)
+	const bare = await run( 0, 0.05 ), grass = await run( 1, 0.05 );
+	assert.ok( bare.speed > 1 && bare.moved > 10, `bare ground: still rolling after 12 s (${ bare.speed.toFixed( 2 ) } m/s, ${ bare.moved.toFixed( 1 ) } m)` );
+	assert.ok( grass.asleep && grass.moved < 0.5, `grass: held still (${ grass.moved.toFixed( 2 ) } m, asleep ${ grass.asleep }; 12 s: past the time a tile unused is dropped — not from under a body)` );
+	// flat grass: a full-strength punch (5 m/s) rolls a few metres, then stops (~4 m)
+	const punched = await run( 1, 0, [ 30, 0, 0 ] );
+	assert.ok( punched.asleep && punched.moved > 2 && punched.moved < 12, `flat grass, punched: stopped after ${ punched.moved.toFixed( 1 ) } m` );
+
+} );

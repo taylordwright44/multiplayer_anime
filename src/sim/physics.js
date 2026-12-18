@@ -11,6 +11,10 @@ let RAPIER = null;
 const TILE = 32, RES = 1; // m, m per height sample
 const PLAYER_REACH = 24; // m: tiles kept around each player
 const GRAVITY = - 16; // (the player's own jump uses 16 m/s²: things fall alike)
+// rolling resistance (Rapier has none: a ball on a slope rolls on for ever): a ball on the ground loses this much speed
+// as a share of gravity — enough to hold it still on a slope up to atan( k ): bare ground ~1°, thick grass ~4° (steeper:
+// it rolls on down, slower). A full punch on flat thick grass: ~4 m
+const ROLL_BARE = 0.02, ROLL_GRASS = 0.05;
 
 let ready = null;
 export const initPhysics = () => ( ready ??= import( '@dimforge/rapier3d-compat' ).then( async ( m ) => { RAPIER = m.default; await RAPIER.init(); warmUp(); } ) );
@@ -30,7 +34,7 @@ function warmUp() {
 }
 
 /**
- * @param {Object} ground — { heightAt( x, z ), trunks: [ [ x, z, r ] ], sea }
+ * @param {Object} ground — { heightAt( x, z ), trunks: [ [ x, z, r ] ], sea, grassAt( x, z ) (0–1, optional) }
  */
 export function createPhysics( ground ) {
 
@@ -119,7 +123,7 @@ export function createPhysics( ground ) {
 		const shape = desc.shape === 'ball' ? RAPIER.ColliderDesc.ball( desc.size[ 0 ] ) : RAPIER.ColliderDesc.cuboid( desc.size[ 0 ] / 2, desc.size[ 1 ] / 2, desc.size[ 2 ] / 2 );
 		const vol = desc.shape === 'ball' ? 4 / 3 * Math.PI * desc.size[ 0 ] ** 3 : desc.size[ 0 ] * desc.size[ 1 ] * desc.size[ 2 ];
 		const collider = world.createCollider( shape.setDensity( ( desc.mass ?? 20 ) / vol ).setFriction( 0.7 ).setRestitution( 0.15 ), rb );
-		rb.userData = { collider };
+		rb.userData = { collider, ball: desc.shape === 'ball' ? desc.size[ 0 ] : 0 };
 		owners.set( collider.handle, id );
 		bodies.set( id, rb );
 		if ( s ) setState( id, s );
@@ -182,7 +186,8 @@ export function createPhysics( ground ) {
 		for ( const [ id, p ] of players ) if ( now - p.seen > 2000 ) { world.removeRigidBody( p.body ); players.delete( id ); }
 		const pts = [];
 		for ( const p of players.values() ) { const t = p.body.translation(); pts.push( [ t.x, t.z, PLAYER_REACH ] ); }
-		for ( const rb of bodies.values() ) if ( ! rb.isSleeping() ) { const t = rb.translation(); pts.push( [ t.x, t.z, 4 ] ); }
+		// (under every body, asleep too: a tile dropped from under a sleeping crate would leave it in the air)
+		for ( const rb of bodies.values() ) { const t = rb.translation(); pts.push( [ t.x, t.z, rb.isSleeping() ? 1 : 4 ] ); }
 		keepGround( pts );
 		// water: a crate floats (buoyancy by how deep it sits, and drag)
 		for ( const rb of bodies.values() ) {
@@ -195,6 +200,24 @@ export function createPhysics( ground ) {
 				rb.applyImpulse( { x: - v.x * 0.02 * m, y: ( 16 * 1.6 * k / 60 - v.y * 0.04 ) * m, z: - v.z * 0.02 * m }, true );
 
 			}
+
+		}
+
+		// grass holds a ball back: its speed along the ground shrinks by k·g each step (never past zero), and its spin
+		// with it — so it slows to a stop, and stays put on a gentle slope
+		const dec = - GRAVITY / 60;
+		for ( const rb of bodies.values() ) {
+
+			const r = rb.userData.ball;
+			if ( ! r || rb.isSleeping() ) continue;
+			const t = rb.translation();
+			if ( t.y - r > ground.heightAt( t.x, t.z ) + 0.1 || t.y < ( ground.sea ?? - Infinity ) ) continue; // (in the air, or afloat)
+			const v = rb.linvel(), sp = Math.hypot( v.x, v.y, v.z );
+			if ( sp < 1e-4 ) continue;
+			const k = ROLL_BARE + ROLL_GRASS * Math.min( 1, Math.max( 0, ground.grassAt?.( t.x, t.z ) ?? 0 ) );
+			const f = Math.max( 0, sp - k * dec ) / sp, w = rb.angvel();
+			rb.setLinvel( { x: v.x * f, y: v.y * f, z: v.z * f }, false ); // (false: not woken — it may fall asleep)
+			rb.setAngvel( { x: w.x * f, y: w.y * f, z: w.z * f }, false );
 
 		}
 

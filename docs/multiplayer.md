@@ -69,7 +69,10 @@ the shared simulation (snapshots 20 Hz unreliable for moving bodies, full ones r
 
 `config.physics: true` loads Rapier (`@dimforge/rapier3d-compat`, its WebAssembly inlined: no extra files to host).
 The ground is streamed as heightfield tiles (32 m, 1 m spacing) around players and moving bodies, with the tree
-trunks as cylinders; players are kinematic capsules that push things. Without it, the simulation still runs the world
+trunks as cylinders; players are kinematic capsules that push things. Rapier has no rolling resistance, so a ball
+on the ground loses speed each step, scaled by the grass there (`ground.grassAt`, from the seed, so the same on
+every machine). Thick grass holds a ball still on slopes up to about 4° and stops a full punch on the flat after
+about 4 m; bare ground holds it up to about 1°. Ground tiles stay under every body, asleep or not. Without it, the simulation still runs the world
 clock and can host non-physical entities.
 
 **Prediction** (src/sim/sim.js). Without it, a guest's push shows only after a round trip to the host plus the
