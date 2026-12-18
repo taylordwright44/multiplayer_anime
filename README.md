@@ -4,8 +4,16 @@ The cel-shaded open world from [cel-forest](../cel-forest) turned into a game fo
 peer-to-peer, with no game server, so it can be hosted as a static site (GitHub Pages).
 
 - **Start menu:** play solo, host a game (a new world, or one from a seed), or join one with a code.
+- **Game menu (Esc, or ☰ on a phone):** resume, character, players (the session, invites, kick, allow cheats),
+  settings (graphics and game; kept in the browser), controls, quit. Losing the mouse (Esc, tabbing away) opens it.
 - **The host owns the session:** they let people in (or not), kick, and end it. When the host leaves, the session
-  ends, as in Baldur's Gate 3. A solo world can be opened to friends from the party panel (Tab).
+  ends, as in Baldur's Gate 3. A solo world can be opened to friends from the menu's Players page (Tab).
+- **Day and night are part of the world**, the same for everyone: one shared clock (a day in 24 minutes) drives the
+  sun, the moon and its phase (a lunar month of 8 days), the weather and the fog.
+- **Cheats (as Minecraft's "allow cheats"):** off unless the host allows them, on the title screen, in the Players
+  page or with `!cheats on`. Then anyone in the world can type chat commands (`!help`): `!fly`, `!tp x z`,
+  `!time 6:30` / `noon` / `night`, `!timespeed stop|normal|fast`, `!day +1`, `!moon full`, `!fog mist`,
+  `!weather clear|overcast|auto`, and `!pos` (always allowed). Clock and weather changes are for everyone.
 - **The world follows whoever is playing.** A browser throttles a hidden tab, so the shared simulation (physics,
   the world clock, later NPCs) runs on one player's machine at a time: the host's when they're in front, otherwise
   another player's who is. It hands over instantly with the full state. If everyone tabs out, the world pauses
@@ -18,7 +26,12 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
   their own punch or shove at once: their copy predicts it, then eases onto the host's result.
 - **Chat:** press Enter (or tap 💬 on a phone) to type, Enter to send, Esc to close. Messages go straight to the other
   players over the peer-to-peer connections, and nothing stores them.
-- **Characters:** the creator's VRoid girl and boy bases. Your look (B) is shown to the other players.
+- **Characters:** the creator's VRoid girl and boy bases (menu → Character). Your look is shown to the other players.
+
+## Starting a new game from this
+
+`src/game/name.js` holds the game's name (title screen, menu, browser tab), its id for saved data, and its Netlib
+id (which keeps its online lobbies apart from other games). Change all three. Also rename `package.json`'s `name`.
 
 ## Run
 
@@ -31,7 +44,9 @@ npm test           # session, handoff and physics tests (Node)
 npm run build      # the static site, in dist/
 ```
 
-URL shortcuts: `?solo=1&seed=7`, `?host=1&seed=7&auto=1` (host now, let everyone in), `?join=CODE&name=Ben`.
+URL shortcuts: `?solo=1&seed=7`, `?host=1&seed=7&auto=1` (host now, let everyone in), `?join=CODE&name=Ben`,
+`cheats=1` (allowed). The settings' names work in the URL too and win over the saved ones (see the top of
+`src/game/game.js`), e.g. `fps=2` for the full performance readout.
 `t=loop` swaps Netlib for a same-browser transport (tabs of one browser; no internet), and `lag=100` adds a 100 ms
 delay each way to it. `predict=0` turns prediction off, to compare. `netlog` logs changes of authority to the
 console.
@@ -69,6 +84,7 @@ src/main.js            start menu → game
 src/game/game.js       the game (cel-forest's renderer, controls and lighting, plus the shared world)
 src/game/avatars.js    the other players' characters and name tags
 src/game/bodies.js     the shared crates and balls, drawn
+src/game/settings.js   the player's settings, kept in the browser (read like URL options)
 src/net/transport.js   Netlib (and a same-browser loopback for tests)
 src/net/session.js     roster, admission, presence, authority terms and handovers
 src/net/election.js    who should run the world (a pure function)
@@ -76,7 +92,8 @@ src/net/coop.js        session ↔ simulation glue, poses, snapshot cadence
 src/sim/sim.js         the shared simulation: clock, bodies, snapshots, interpolation
 src/sim/physics.js     Rapier: bodies, streamed heightfield ground, player capsules, buoyancy
 src/ui/session-ui.js   party panel, join requests, toasts, "session over"
-src/ui/chat.js         text chat
+src/ui/chat.js         text chat (lines starting with ! go to the game: commands)
+src/ui/game-menu.js    the game menu (Esc): resume, character, players, settings, controls, quit
 src/engine/            cel-forest's world and character modules (world, terrain, trees, character, creator…)
 public/                models and textures (served as they are)
 ```

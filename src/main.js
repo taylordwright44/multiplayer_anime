@@ -1,6 +1,6 @@
 // The start menu: your name, then play solo, host a game (a new world or a seed) or join one with a code. Then the
 // game (game.js). The URL can skip it: ?join=CODE (fills in the code), ?solo=1&seed=7 (straight in, solo),
-// ?host=1&seed=7 (straight in, hosting), name=.
+// ?host=1&seed=7 (straight in, hosting), name=, cheats=1 (allowed, solo or hosting).
 
 import { startGame } from './game/game.js';
 import { Session } from './net/session.js';
@@ -9,14 +9,17 @@ import { loadLook } from './engine/creator.js';
 
 const q = new URLSearchParams( location.search );
 const $ = ( s ) => document.querySelector( s );
-const NAME_KEY = 'cel-coop.name';
+import { GAME_NAME, saved, save } from './game/name.js';
+
+document.title = GAME_NAME;
+document.querySelector( '#title h1' ).textContent = GAME_NAME;
 const title = $( '#title' );
 const nameInput = $( '#pname' );
-nameInput.value = q.get( 'name' ) ?? localStorage.getItem( NAME_KEY ) ?? '';
+nameInput.value = q.get( 'name' ) ?? saved( 'name' ) ?? '';
 const myName = () => {
 
 	const n = nameInput.value.trim().slice( 0, 24 ) || 'Traveller';
-	try { localStorage.setItem( NAME_KEY, n ); } catch { /* private mode */ }
+	save( 'name', n );
 	return n;
 
 };
@@ -46,14 +49,14 @@ const status = ( sel, text ) => { $( sel ).textContent = text; };
 async function play( seed ) {
 
 	title.hidden = true;
-	await startGame( { seed, name: myName() } );
+	await startGame( { seed, name: myName(), cheats: $( '#cheats' ).checked } );
 
 }
 
 async function host( seed ) {
 
 	status( '.world .status', 'connecting…' );
-	const session = await Session.host( { transport: transport(), name: myName(), look: loadLook(), seed, config: { physics: true }, autoAccept: $( '#auto' ).checked } );
+	const session = await Session.host( { transport: transport(), name: myName(), look: loadLook(), seed, config: { physics: true, cheats: $( '#cheats' ).checked }, autoAccept: $( '#auto' ).checked } );
 	title.hidden = true;
 	await startGame( { seed, session, name: myName() } );
 
@@ -94,6 +97,7 @@ $( '#join-go' ).addEventListener( 'click', async ( e ) => {
 $( '#code' ).addEventListener( 'keydown', ( e ) => { if ( e.key === 'Enter' ) $( '#join-go' ).click(); } );
 
 // straight in from the URL
+$( '#cheats' ).checked = q.get( 'cheats' ) === '1';
 if ( ! navigator.gpu ) status( '.main .status', 'This needs WebGPU: Chrome or Edge on a computer, Chrome on Android, or Safari on iOS 26 or newer.' );
 else if ( q.has( 'join' ) ) { $( '#code' ).value = q.get( 'join' ); show( 'join' ); if ( q.has( 'name' ) ) $( '#join-go' ).click(); }
 else if ( q.get( 'solo' ) === '1' ) play( Number( q.get( 'seed' ) ?? 7 ) );

@@ -2,7 +2,9 @@
 // in the corner and fade; while the line is open, the last ones show again. All text goes in with textContent (never
 // as HTML). Messages travel over the session (session.chat / its 'chat' event): peer to peer, nobody stores them.
 //
-//   const chat = createChat( { onOpenChange } );  chat.attach( session ) (hidden until then: solo has nobody to talk to)
+//   const chat = createChat( { onOpenChange, onCommand, name } );  chat.attach( session )
+//   A line starting with ! is a command (game.js: !help…): handed to onCommand( text ), never sent. Solo, other lines
+//   show here only.
 //   chat.system( text )   a line of its own (joined, left…)
 //   chat.typing           true while the line has the keyboard (the game ignores its keys then)
 
@@ -10,11 +12,10 @@ import { CHAT_MAX } from '../net/session.js';
 
 const KEEP = 60, SHOW_MS = 12000, FADE_MS = 1500;
 
-export function createChat( { onOpenChange = () => {} } = {} ) {
+export function createChat( { onOpenChange = () => {}, onCommand = null, name: myName = 'me' } = {} ) {
 
 	const root = document.createElement( 'div' );
 	root.id = 'chat';
-	root.hidden = true;
 	root.innerHTML = `
 		<div class="log" aria-live="polite"></div>
 		<form class="line" hidden><input type="text" maxlength="${ CHAT_MAX }" placeholder="say something… (Enter to send, Esc to close)" autocomplete="off" enterkeyhint="send"></form>
@@ -80,9 +81,13 @@ export function createChat( { onOpenChange = () => {} } = {} ) {
 	form.addEventListener( 'submit', ( e ) => {
 
 		e.preventDefault();
-		const sent = session?.chat( input.value );
-		if ( sent ) add( session.member( session.me )?.name ?? 'me', sent, 'mine' );
+		const text = input.value.trim();
 		close();
+		if ( ! text ) return;
+		if ( text.startsWith( '!' ) && onCommand ) { onCommand( text ); return; }
+		if ( ! session ) { add( myName, text.replace( /[\s\u0000-\u001f\u007f]+/g, ' ' ).slice( 0, CHAT_MAX ), 'mine' ); return; } // (solo: nobody else to hear it)
+		const sent = session.chat( text );
+		if ( sent ) add( session.member( session.me )?.name ?? myName, sent, 'mine' );
 
 	} );
 	input.addEventListener( 'keydown', ( e ) => { if ( e.key === 'Escape' ) { e.preventDefault(); close(); } } );
@@ -102,7 +107,6 @@ export function createChat( { onOpenChange = () => {} } = {} ) {
 		attach( s ) {
 
 			session = s;
-			root.hidden = false;
 			s.on( 'chat', ( id, text ) => add( name( id ), text ) );
 			s.on( 'ended', () => close() );
 

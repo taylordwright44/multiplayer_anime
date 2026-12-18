@@ -15,10 +15,11 @@
 //   t.on( 'connected' | 'disconnected' | 'message' | 'error' | 'closed', fn )
 //     connected( id ), disconnected( id ), message( id, channel, data ), error( err ), closed( reason )
 
+import { NETLIB_ID } from '../game/name.js';
 import { Network } from '@poki/netlib';
 
 // Netlib's lobbies are scoped by game id (a UUID: any, for a game not published on Poki)
-export const GAME_ID = 'f4c1a2d6-3b7e-4c59-9d0a-6e2b8c71a3f5';
+export const GAME_ID = NETLIB_ID; // (name.js)
 
 class Emitter {
 
@@ -97,7 +98,7 @@ export class LoopbackTransport extends Emitter {
 	open( code ) {
 
 		this.code = code;
-		this.bc = new BroadcastChannel( 'cel-coop-lobby-' + code );
+		this.bc = new BroadcastChannel( GAME_ID + '-lobby-' + code );
 		this.bc.onmessage = ( { data: m } ) => {
 
 			if ( m.from === this.id || ( m.to && m.to !== this.id ) || this.dropped.has( m.from ) ) return;

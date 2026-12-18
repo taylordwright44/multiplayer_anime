@@ -7,7 +7,7 @@
 //   sim.update( dt, now )                  each frame: steps it if I run it (fixed 60 Hz)
 //   sim.full() / sim.delta()               snapshots: everything / what moved since the last delta
 //   sim.apply( snap, now )                 a snapshot from the authority
-//   sim.act( from, act, { ownerId } )      a player's request (authority): push, spawn, time
+//   sim.act( from, act, { ownerId, cheats } ) a player's request (authority): push, spawn, time
 //   sim.predict( act, now )                (not the authority) my push, done here at once too: see "prediction"
 //   sim.pose( id, out )                    a body's position + rotation to draw (7 numbers)
 //   sim.where( b )                         a body's state as I see it (predicted, or the authority's)
@@ -423,7 +423,7 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 	}
 
 	// ---------------------------------------------------------------- requests (the authority does them)
-	sim.act = ( from, act, { ownerId = null } = {} ) => {
+	sim.act = ( from, act, { ownerId = null, cheats = false } = {} ) => {
 
 		switch ( act?.type ) {
 
@@ -441,13 +441,17 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 				addBody( act.desc, [ ...act.at, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0 ] );
 				break;
 
-			case 'time': // the owner sets the clock: { hour }, { rate } (game hours per second), { scrub } (hours per second
-				// added while a key is held: [ ]), { dayStep } (± days)
-				if ( from !== ownerId ) return;
-				if ( act.hour !== undefined ) sim.clock.hour = act.hour;
-				if ( act.rate !== undefined ) sim.clock.rate = act.rate;
-				if ( act.scrub !== undefined ) sim.clock.scrub = act.scrub;
-				if ( act.dayStep ) sim.clock.day += act.dayStep;
+			case 'time': // the clock and the weather (cheats: game.js's !commands): { hour }, { rate } (game hours per
+				// second), { scrub } (hours per second added, held), { dayStep } (± days: the moon's phase follows),
+				// { fog } (0 off … 3 thick), { cover } (cloud cover 0–1; null: the weather's own). The owner, or anyone
+				// while the owner allows cheats
+				if ( from !== ownerId && ! cheats ) return;
+				if ( Number.isFinite( act.hour ) ) sim.clock.hour = act.hour;
+				if ( Number.isFinite( act.rate ) ) sim.clock.rate = Math.min( Math.max( act.rate, 0 ), 2 );
+				if ( Number.isFinite( act.scrub ) ) sim.clock.scrub = act.scrub;
+				if ( Number.isFinite( act.dayStep ) ) sim.clock.day += Math.round( act.dayStep );
+				if ( Number.isInteger( act.fog ) && act.fog >= 0 && act.fog <= 3 ) sim.clock.fog = act.fog;
+				if ( act.cover === null || ( Number.isFinite( act.cover ) && act.cover >= 0 && act.cover <= 1 ) ) sim.clock.cover = act.cover;
 				wrapClock();
 				break;
 

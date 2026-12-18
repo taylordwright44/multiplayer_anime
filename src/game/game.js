@@ -3,7 +3,8 @@
 // world clock, crates and balls) is run by one player at a time (session.js) and drawn by all; each player moves their
 // own character and sends its pose (coop.js), the others' are drawn from theirs (avatars.js).
 //
-// startGame( { seed, session, welcomeSnap } ): session null — solo (can be opened to friends from the party panel)
+// startGame( { seed, session, welcomeSnap, name, cheats } ): session null — solo (can be opened to friends from the
+// menu's Players page)
 //
 // URL: pipeline=meshlet|standard (default meshlet)  time=15.5 (hour)  speed=0|1|2 (time stopped / normal: a 24-minute
 //      day / fast: 4 minutes; default 1)  godrays=0  outlines=0  seed= (solo: the world's seed)
@@ -12,12 +13,14 @@
 //      width= height= (render size; default: the window)  grInt= grHalo= grHaloPow= grDist= (shafts, see godrays.js)
 //      pos=x,z yaw= pitch= (start pose; y= height above the ground, flying)  overlay=0 (no click overlay: screenshots)
 //      far= (view distance, m; default 24000)  lod= (meshlet LOD threshold, px)  cell= (terrain grid, m: 4 or 8; default 4)
-//      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0 (no sun shafts)  outlines=0|1 (default off on touch screens)  touch=1 (touch controls)  hud=1 (the menu open)  res=0.25..1 (resolution scale; touch screens 0.75)  gputime=0 (no GPU timing)  shadow=4096|2048|1024 (sun shadow map; touch: 2048)  shadowEvery=1|2 (shadow map redrawn every nth frame; touch: 2)  thin= (grass thins past this many m; default 10, low 7)  impostors=0|1 (far trees as impostors; touch: 1)  shadowRange= (m; touch 45, else 70; with csm=0)  csm=0|2|3|4 (cascaded shadows out to csmFar= m; touch 0, else 3)  shadowTaps=1|5 (touch: 1)  bushShadows=0|1 (touch: 0)  canopyGrass= (0–1, less grass under trees; touch 0.65, else 0.45)  treeRing= (with impostors: real trees this many 48 m chunks out; default 3)
+//      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0 (no sun shafts)  outlines=0|1 (default off on touch screens)  touch=1 (touch controls)  hud=1 (the menu open on Settings)  res=0.25..1 (resolution scale; touch screens 0.75)  gputime=0 (no GPU timing)  shadow=4096|2048|1024 (sun shadow map; touch: 2048)  shadowEvery=1|2 (shadow map redrawn every nth frame; touch: 2)  thin= (grass thins past this many m; default 10, low 7)  impostors=0|1 (far trees as impostors; touch: 1)  shadowRange= (m; touch 45, else 70; with csm=0)  csm=0|2|3|4 (cascaded shadows out to csmFar= m; touch 0, else 3)  shadowTaps=1|5 (touch: 1)  bushShadows=0|1 (touch: 0)  canopyGrass= (0–1, less grass under trees; touch 0.65, else 0.45)  treeRing= (with impostors: real trees this many 48 m chunks out; default 3)
 //      haze= (aerial haze distance, m; default 2600)  fog=0..3 (off, morning haze, valley mist, thick fog)  ao=0|1|2 (off, on, AO only)
-// Keys: WASD move, Shift run (×8 flying), Space jump, C crouch, Z dodge roll, left click punch, right click (held) block, V third / first person, F fly (Space / C up / down), [ ] time of day, T time speed (stopped / normal / fast),
-//      R sun shafts, O outlines, G fog preset, K ambient occlusion (off / on / AO only), U clouds, L lens flare, - = view distance,
-//      , . LOD threshold, P print pose, I menu, H help
-// V switches third / first person (URL cam=1: first); J shows the sun-shaft mask (URL view=1).
+//      fps=0|1|2 (the readout: none, fps, everything)  sens= (look sensitivity, default 1)  cam=1 (first person)
+//      view=1 (the sun-shaft mask)  cheats=1 (solo: cheats allowed)
+// Settings chosen in the game menu are kept in the browser under these same names (settings.js); the URL wins.
+// Keys: WASD move, Shift run, Space jump, C crouch, Z dodge roll, left click punch, right click (held) block, V third /
+// first person, Enter chat, Tab players, Esc the menu. Cheats (allowed by the host): chat commands, !help — flying
+// (Space / C up / down, Shift fast), the time of day and its speed, the day (the moon's phase), fog, the weather.
 
 import * as THREE from 'three/webgpu';
 import { Fn, abs, texture, screenUV, uniform, vec2, vec3, vec4, float, mix, max, min, pow, exp, sin, floor, fract, length, hash, smoothstep, dot, normalize, normalView, mrt, output, neutralToneMapping, saturation, perspectiveDepthToViewZ, color, select, positionView } from 'three/tsl';
@@ -28,7 +31,6 @@ import { GodRays } from '../engine/lib/godrays.js';
 import { loadCharacter } from '../engine/character.js';
 import { BASE } from '../engine/paths.js';
 import { isTouch, setupTouch } from '../engine/touch.js';
-import { createMenu } from '../engine/menu.js';
 import { runBenchmark } from '../engine/bench.js';
 import { createAppearance } from '../engine/appearance.js';
 import { createCreator, loadLook, BASES } from '../engine/creator.js';
@@ -44,10 +46,12 @@ import { createAvatars, poseOf } from './avatars.js';
 import { createBodiesView } from './bodies.js';
 import { createSessionUI } from '../ui/session-ui.js';
 import { createChat } from '../ui/chat.js';
+import { createGameMenu } from '../ui/game-menu.js';
+import { loadParams, saveSetting, clearSettings } from './settings.js';
 
-const q = new URLSearchParams( location.search );
+const q = loadParams(); // (the saved settings, then the URL's: settings.js)
 const num = ( k, d ) => ( q.has( k ) ? Number( q.get( k ) ) : d );
-const hud = document.getElementById( 'hud' ), help = document.getElementById( 'help' ), start = document.getElementById( 'start' );
+const hud = document.getElementById( 'hud' ), start = document.getElementById( 'start' );
 // the render size: the window's, in device pixels, scaled down to fit 1920 × 1080 keeping the window's shape
 const touch = isTouch();
 // (touch: always landscape — the game asks for it, and covers a portrait screen with "turn your phone")
@@ -65,7 +69,6 @@ const cfg = {
 	wind: q.get( 'wind' ) !== '0', // grass and flowers swaying
 	impostors: ( q.get( 'impostors' ) ?? ( touch ? '1' : '0' ) ) === '1' // far trees as impostors (forest.js): touch screens
 };
-help.textContent = [ 'click: capture mouse', 'WASD move · Shift run · Space jump · F fly', 'C crouch (hold) · Z dodge roll · left click punch · right click block (hold) · swim in deep water', '[ ] time of day · T (or click the clock) time: stopped / normal / fast · M N next / previous day (moon phase)', 'V third / first person · R sun shafts · O outlines · J shaft mask', 'G fog · K ambient occlusion · U clouds · L lens flare', '- = view distance · , . LOD threshold', 'B character creator · P print pose · I menu · H hide help' ].join( '\n' );
 
 // light from a body near the horizon: fades smoothly as it sinks, from ~13° up to none at all just above the
 // horizon (elevation sine 0.02), and returns the same way as it rises. Nothing lights the world from at or below the
@@ -125,8 +128,9 @@ const START_HOUR = 15.5; // (the moon's phase counts days from here: the same on
  * @param {?Session} [o.session] — null: solo
  * @param {?Object} [o.welcomeSnap] — a joiner: the world's state when the host let them in
  * @param {string} [o.name] — my name (to open a solo world to friends)
+ * @param {boolean} [o.cheats] — solo: cheats allowed from the start (a session: its config.cheats)
  */
-export async function startGame( { seed, session = null, welcomeSnap = null, name = 'player' } ) {
+export async function startGame( { seed, session = null, welcomeSnap = null, name = 'player', cheats = false } ) {
 
 	start.classList.remove( 'hidden' );
 	hud.textContent = 'loading…';
@@ -517,7 +521,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// days pass when the clock goes past midnight (time running, or [ ]); M / N: a day on / back
 	let day = 0;
 	const moon0 = num( 'moon', 0.45 ); // the moon's age at the start (0.45: waxing, nearly full)
-	const moonAge = () => ( ( ( moon0 + ( day + ( hour - START_HOUR ) / 24 ) / LUNAR ) % 1 ) + 1 ) % 1;
+	const moonAge = ( d = day, h = hour ) => ( ( ( moon0 + ( d + ( h - START_HOUR ) / 24 ) / LUNAR ) % 1 ) + 1 ) % 1;
 
 	// ---------------------------------------------------------------- the shared simulation
 	// the clock (time of day, days) and the crates and balls: one player's machine runs it (session.js chooses), the
@@ -525,12 +529,15 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	start.textContent = 'loading physics…';
 	// (grassAt: the meadows' grass, from the seed — the same on every machine: it slows a rolling ball)
 	const ground = { heightAt: world.heightAt, trunks: world.colliders, sea: SEA, grassAt: ( x, z ) => world.bioAt( x, z, 2 ) };
-	const sim = await createSim( { physics: true, ground, clock: { hour: cfg.time, day: 0, rate: SPEEDS[ speed ].rate, scrub: 0 } } );
+	// (the clock carries the fog and the cloud cover too: cheats change them for everyone; cover null: the weather's)
+	const sim = await createSim( { physics: true, ground, clock: { hour: cfg.time, day: 0, rate: SPEEDS[ speed ].rate, scrub: 0, fog: fogIndex, cover: q.has( 'cover' ) ? num( 'cover', 0.5 ) : null } } );
 	sim.prediction = q.get( 'predict' ) !== '0'; // (predict=0: my pushes wait for whoever runs the world — to compare)
 	let coop = null;
-	const ui = createSessionUI( { onOpen: () => openToFriends() } );
-	// chat: while its line is open, the keys are for typing (she stops where she is); after, back to walking
-	const chat = createChat( { onOpenChange: ( typing ) => {
+	const ui = createSessionUI( { onOpen: () => openToFriends(), onPanel: () => ( menu.isOpen && menu.page === 'players' ? menu.close() : openMenu( 'players' ) ) } );
+	// chat: while its line is open, the keys are for typing (she stops where she is); after, back to walking. A line
+	// starting with ! is a command (below: !help)
+	let onCommand = null, onConfig = null;
+	const chat = createChat( { name, onCommand: ( t ) => onCommand?.( t ), onOpenChange: ( typing ) => {
 
 		player.keys.clear();
 		if ( ! typing && ! touch && ! document.pointerLockElement ) canvas.requestPointerLock()?.catch?.( () => {} );
@@ -542,6 +549,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		coop = connect( s, sim );
 		ui.attach( s );
 		chat.attach( s );
+		s.on( 'config', () => onConfig?.() ); // (cheats allowed or not)
 		if ( q.has( 'netlog' ) ) s.on( 'authority', ( a ) => console.log( '[net] world run by', a.id === s.me ? 'me' : s.member( a.id )?.name ?? 'nobody', 'term', a.term ) );
 
 	};
@@ -552,22 +560,18 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// a solo world opened to friends (Baldur's Gate style): a session hosted now, with this world as it is
 	const openToFriends = async () => {
 
-		const s = await Session.host( { transport: new NetlibTransport(), name, look: loadLook(), seed, config: { physics: true } } );
+		const s = await Session.host( { transport: new NetlibTransport(), name, look: loadLook(), seed, config: { physics: true, cheats: soloCheats } } );
 		sim.stop(); // (the session decides who runs it: me, as soon as I'm ready — at once)
 		attach( s );
 		s.setReady();
 		ui.toast( `Open to friends: code ${ s.code }` );
+		menu.setRestart( { text: 'Applies the next time you start or join a game.' } );
 		return s;
 
 	};
-	// time is the host's to change (the sim checks it too); solo: mine
+	// something done to the shared world (whoever runs it does it); the clock: cheats (!commands), the sim checks too
 	const act = ( a ) => ( coop ? coop.act( a ) : sim.act( 'me', a, { ownerId: 'me' } ) );
-	const timeAct = ( a ) => {
-
-		if ( session && ! session.isOwner ) { ui.toast( 'Only the host changes the time' ); return; }
-		act( { type: 'time', ...a } );
-
-	};
+	const timeAct = ( a ) => act( { type: 'time', ...a } );
 	const speedOf = ( rate ) => SPEEDS.reduce( ( b, s, i ) => ( Math.abs( s.rate - rate ) < Math.abs( SPEEDS[ b ].rate - rate ) ? i : b ), 0 );
 	bodiesView = createBodiesView( scene, sim );
 	// weather: how cloudy, drifting between clear spells and broken-to-heavy cloud over tens of minutes (two slow
@@ -575,12 +579,11 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	leafLight.value = num( 'leafLight', leafLight.value );
 	const weather0 = num( 'weather', 0 );
 	let weatherClock = weather0;
-	const fixedCover = q.has( 'cover' ) ? num( 'cover', 0.5 ) : null;
 	const updateWeather = () => {
 
 		const w = 0.5 + 0.32 * Math.sin( weatherClock / 430 + 2.2 ) + 0.2 * Math.sin( weatherClock / 170 + 4.4 );
 		const night = 1 - THREE.MathUtils.smoothstep( sunAt( hour ).dir.y, - 0.1, 0.05 );
-		cloudCover.value = fixedCover ?? THREE.MathUtils.smoothstep( w, 0.22, 0.95 ) * ( 1 - 0.7 * night );
+		cloudCover.value = sim.clock.cover ?? THREE.MathUtils.smoothstep( w, 0.22, 0.95 ) * ( 1 - 0.7 * night );
 
 	};
 	updateWeather();
@@ -869,61 +872,282 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	} );
 	window.addEventListener( 'mouseup', ( e ) => { if ( e.button === 2 ) moves.block( false ); } );
 	canvas.addEventListener( 'contextmenu', ( e ) => e.preventDefault() );
-	start.textContent = touch ? 'tap to play' : 'click to walk';
-	if ( q.get( 'overlay' ) === '0' ) { start.classList.add( 'hidden' ); help.style.display = 'none'; }
-	// mouse: a click captures the pointer (pointer lock), Esc frees it and the overlay returns. Never on a touch
-	// screen: a phone grants the lock to the tap, and then every touch goes to the canvas, none to the joystick;
-	// going full screen ends the lock, which brought the overlay back
-	if ( ! touch ) {
+	start.textContent = touch ? 'tap to play' : 'click to play';
+	if ( q.get( 'overlay' ) === '0' ) start.classList.add( 'hidden' );
 
-		start.addEventListener( 'click', () => canvas.requestPointerLock() );
-		canvas.addEventListener( 'click', () => canvas.requestPointerLock() );
-		document.addEventListener( 'pointerlockchange', () => start.classList.toggle( 'hidden', document.pointerLockElement === canvas ) );
+	// ---------------------------------------------------------------- cheats (as Minecraft's "allow cheats")
+	// the host's to allow (solo: mine) — on the title screen, in the menu's Players page or with !cheats. While allowed,
+	// anyone in the world may use the !commands: flying, and the time of day, the moon and the weather (those change
+	// the shared clock: for everyone; sim.js checks it too). Turned off: whoever's flying lands
+	let soloCheats = cheats;
+	const cheatsOn = () => ( session ? !! session.config.cheats : soloCheats );
+	const canAllowCheats = () => ! session || session.isOwner;
+	let cheatsShown = null;
+	const cheatsChanged = () => {
+
+		const on = cheatsOn();
+		document.body.classList.toggle( 'cheats', on );
+		if ( cheatsShown !== null && on !== cheatsShown ) chat.system( on ? 'Cheats are allowed: type !help in the chat' : 'Cheats are off' );
+		cheatsShown = on;
+		if ( ! on && player.fly ) { player.fly = false; player.vy = 0; }
+		menu.refresh();
+
+	};
+	onConfig = cheatsChanged;
+	const setCheats = ( on ) => {
+
+		if ( ! canAllowCheats() ) return;
+		if ( session ) session.setConfig( { cheats: on } ); else soloCheats = on;
+		cheatsChanged();
+
+	};
+
+	// ---------------------------------------------------------------- !commands (the chat: a line starting with !)
+	const pad2 = ( v ) => String( v ).padStart( 2, '0' );
+	const fmtHour = ( h ) => { const m = Math.round( h * 60 ) % 1440; return `${ pad2( Math.floor( m / 60 ) ) }:${ pad2( m % 60 ) }`; };
+	const HOUR_NAMES = { dawn: 6.5, sunrise: 6.5, morning: 9, noon: 12, day: 12, afternoon: 15.5, evening: 17.5, sunset: 19.2, dusk: 19.6, night: 22, midnight: 0 };
+	const parseHour = ( s ) => {
+
+		if ( s in HOUR_NAMES ) return HOUR_NAMES[ s ];
+		const m = /^(\d{1,2})(?::(\d{2}))?$/.exec( s );
+		if ( ! m || + m[ 1 ] > 23 || + ( m[ 2 ] ?? 0 ) > 59 ) return null;
+		return + m[ 1 ] + ( m[ 2 ] ? + m[ 2 ] / 60 : 0 );
+
+	};
+	const MOONS = { new: 0, crescent: 0.125, first: 0.25, quarter: 0.25, half: 0.25, gibbous: 0.375, full: 0.5, waning: 0.625, last: 0.75 };
+	const FOG_NAMES = [ 'off', 'haze', 'mist', 'thick' ], COVERS = { clear: 0, cloudy: 0.5, overcast: 0.95, auto: null };
+	const TIME_SPEEDS = { stop: 0, stopped: 0, normal: 1, fast: 2 };
+	const COMMANDS = [
+		[ 'help', '', 'this list' ],
+		[ 'cheats', 'on | off', 'allow cheats (the host)' ],
+		[ 'pos', '', 'where you are, the day and the time' ],
+		[ 'fly', '', 'fly or land (Space up, C down, Shift fast)' ],
+		[ 'tp', 'x z', 'go to a place' ],
+		[ 'time', 'HH:MM | dawn | noon | sunset | night…', 'the time of day' ],
+		[ 'timespeed', 'stop | normal | fast', 'how fast the day goes' ],
+		[ 'day', '+n | -n', 'days on or back (the moon follows)' ],
+		[ 'moon', 'new | crescent | first | gibbous | full | last', 'the next night with that moon' ],
+		[ 'fog', FOG_NAMES.join( ' | ' ), '' ],
+		[ 'weather', Object.keys( COVERS ).join( ' | ' ), 'cloud cover' ]
+	];
+	const CHEAT_FREE = new Set( [ 'help', 'cheats', 'pos' ] );
+	const command = ( text ) => {
+
+		const [ name = '', ...args ] = text.slice( 1 ).trim().toLowerCase().split( /\s+/ );
+		const say = ( t ) => chat.system( t );
+		if ( ! COMMANDS.some( ( c ) => c[ 0 ] === name ) ) { say( `No command !${ name }: try !help` ); return; }
+		if ( ! CHEAT_FREE.has( name ) && ! cheatsOn() ) { say( canAllowCheats() ? 'Cheats are off: allow them in the menu (Players) or with !cheats on' : 'Cheats are off: only the host can allow them' ); return; }
+		switch ( name ) {
+
+			case 'help':
+				if ( ! cheatsOn() ) say( 'Cheats are off: only !help, !pos and the host\'s !cheats work' );
+				for ( const [ n, a, d ] of COMMANDS ) say( `!${ n }${ a ? ' ' + a : '' }${ d ? ' — ' + d : '' }` );
+				break;
+			case 'cheats':
+				if ( ! canAllowCheats() ) { say( 'Only the host can allow cheats' ); break; }
+				if ( args[ 0 ] !== 'on' && args[ 0 ] !== 'off' ) { say( `Cheats are ${ cheatsOn() ? 'allowed' : 'off' }: !cheats on, !cheats off` ); break; }
+				if ( ( args[ 0 ] === 'on' ) === cheatsOn() ) say( `Cheats are already ${ cheatsOn() ? 'allowed' : 'off' }` ); else setCheats( args[ 0 ] === 'on' );
+				break;
+			case 'pos':
+				say( `${ player.x.toFixed( 1 ) } ${ player.z.toFixed( 1 ) } (height ${ player.y.toFixed( 1 ) } m) · day ${ day + 1 }, ${ fmtHour( hour ) } · ${ phaseName( moonAge() ) }` );
+				break;
+			case 'fly':
+				player.fly = ! player.fly; player.vy = 0;
+				say( player.fly ? 'Flying: Space up, C down, Shift fast; !fly again to land' : 'Landing' );
+				break;
+			case 'tp': {
+
+				const [ x, z ] = args.map( Number ), lim = world.size / 2 - 10;
+				if ( ! Number.isFinite( x ) || ! Number.isFinite( z ) ) { say( '!tp x z (see !pos)' ); break; }
+				player.x = THREE.MathUtils.clamp( x, - lim, lim ); player.z = THREE.MathUtils.clamp( z, - lim, lim );
+				player.y = groundAt( player.x, player.z ) + ( player.fly ? 20 : 0 ); player.vy = 0;
+				say( `Moved to ${ player.x.toFixed( 0 ) } ${ player.z.toFixed( 0 ) }` );
+				break;
+
+			}
+			case 'time': {
+
+				const h = parseHour( args[ 0 ] ?? '' );
+				if ( h === null ) { say( '!time HH:MM, or dawn, morning, noon, afternoon, evening, sunset, night, midnight' ); break; }
+				timeAct( { hour: h } );
+				say( `Time set to ${ fmtHour( h ) }` );
+				break;
+
+			}
+			case 'timespeed': {
+
+				const i = TIME_SPEEDS[ args[ 0 ] ];
+				if ( i === undefined ) { say( `!timespeed stop, normal (a day in 24 minutes) or fast (4 minutes); now ${ SPEEDS[ speed ].name }` ); break; }
+				timeAct( { rate: SPEEDS[ i ].rate } );
+				say( `Time ${ SPEEDS[ i ].name }` );
+				break;
+
+			}
+			case 'day': {
+
+				const n = parseInt( args[ 0 ], 10 );
+				if ( ! Number.isFinite( n ) || n === 0 || Math.abs( n ) > 1000 ) { say( `!day +1 or !day -1 (now day ${ day + 1 }, ${ phaseName( moonAge() ) })` ); break; }
+				timeAct( { dayStep: n } );
+				say( `Day ${ day + n + 1 }: ${ phaseName( moonAge( day + n ) ) }` );
+				break;
+
+			}
+			case 'moon': {
+
+				const want = MOONS[ args[ 0 ] ];
+				if ( want === undefined ) { say( `!moon ${ Object.keys( MOONS ).join( ', ' ) } (now ${ phaseName( moonAge() ) })` ); break; }
+				// the nearest night ahead (tonight included) with that phase (at its midnight), then that night's hour
+				// when the moon is highest; the phase as it is at that very time
+				const off = ( a ) => Math.abs( ( ( a - want ) % 1 + 1.5 ) % 1 - 0.5 );
+				let k = 0;
+				for ( let i = 1; i < LUNAR; i ++ ) if ( off( moonAge( day + i, 24 ) ) < off( moonAge( day + k, 24 ) ) - 1e-6 ) k = i;
+				let best = 24, top = - 2;
+				for ( let h = 19.5; h <= 29.5; h += 0.25 ) { const y = moonAt( h % 24, moonAge( day + k, h ) ).dir.y; if ( y > top ) { top = y; best = h; } }
+				const d = day + k + ( best >= 24 ? 1 : 0 ), h = best % 24;
+				timeAct( { dayStep: d - day, hour: h } );
+				say( `Day ${ d + 1 }, ${ fmtHour( h ) }: ${ phaseName( moonAge( d, h ) ) }` );
+				break;
+
+			}
+			case 'fog': {
+
+				const i = FOG_NAMES.indexOf( args[ 0 ] );
+				if ( i < 0 ) { say( `!fog ${ FOG_NAMES.join( ', ' ) }` ); break; }
+				timeAct( { fog: i } );
+				say( `Fog: ${ FOGS[ i ].name }` );
+				break;
+
+			}
+			case 'weather': {
+
+				if ( ! ( args[ 0 ] in COVERS ) ) { say( `!weather ${ Object.keys( COVERS ).join( ', ' ) }` ); break; }
+				timeAct( { cover: COVERS[ args[ 0 ] ] } );
+				say( args[ 0 ] === 'auto' ? 'The weather changes by itself again' : `Weather: ${ args[ 0 ] }` );
+				break;
+
+			}
+
+		}
+
+	};
+	onCommand = command;
+
+	// ---------------------------------------------------------------- the game menu (Esc, ☰): settings, players, quit
+	// graphics settings: some apply at once, some (built when the world is) on the next start; all are kept
+	// (settings.js) and read back through q, as if they were in the URL
+	const near = ( list, v ) => list.reduce( ( b, x, i ) => ( Math.abs( Math.log( x / v ) ) < Math.abs( Math.log( list[ b ] / v ) ) ? i : b ), 0 );
+	const FARS = [ 1000, 4000, 12000, 24000 ], SENS = [ 0.5, 0.75, 1, 1.5, 2 ];
+	const onOff = [ 'off', 'on' ];
+	let sens = THREE.MathUtils.clamp( num( 'sens', 1 ), 0.25, 4 );
+	let showStats = THREE.MathUtils.clamp( num( 'fps', 0 ), 0, 2 ); // 0 nothing, 1 fps, 2 the full readout
+	const saved = ( param, def ) => ( { param, current: q.get( param ) ?? def, def } );
+	const graphicsRows = [
+		{ heading: 'display' },
+		{ label: 'Show FPS', options: [ 'off', 'FPS · CPU · GPU', 'all stats' ], get: () => showStats, set: ( i ) => { showStats = i; saveSetting( 'fps', i ); hud.textContent = ''; }, hint: 'top left: frames a second, and the CPU and GPU time a frame' },
+		{ label: 'Resolution', options: [ '100 %', '75 %', '50 %' ], values: [ '1', '0.75', '0.5' ], ...saved( 'res', touch ? '0.75' : '1' ), hint: 'of the screen, up to 1920 × 1080' },
+		{ label: 'Anti-aliasing', options: [ 'off', '4× MSAA' ], values: [ '1', '4' ], ...saved( 'msaa', '4' ) },
+		{ label: 'View distance', options: [ '1 km', '4 km', '12 km', '24 km' ], get: () => near( FARS, camera.far ), set: ( i ) => { camera.far = FARS[ i ]; camera.updateProjectionMatrix(); uFar.value = camera.far; saveSetting( 'far', FARS[ i ] ); } },
+		{ heading: 'shadows' },
+		{ label: 'Shadow quality', options: [ 'high', 'medium', 'low' ], values: [ '4096', '2048', '1024' ], ...saved( 'shadow', touch ? '2048' : '4096' ) },
+		{ label: 'Shadow distance', options: [ '70 m', '300 m' ], values: [ '0', '3' ], ...saved( 'csm', touch ? '0' : '3' ), hint: 'far: trees shade the hills (+~1 ms)' },
+		{ label: 'Shadow updates', options: [ 'every frame', 'every 2nd' ], get: () => shadowEvery - 1, set: ( i ) => { shadowEvery = i + 1; saveSetting( 'shadowEvery', shadowEvery ); } },
+		{ heading: 'nature' },
+		{ label: 'Grass', options: [ 'full', 'low', 'off' ], values: [ 'full', 'low', 'off' ], ...saved( 'grass', touch ? 'low' : 'full' ) },
+		{ label: 'Grass sway', options: onOff, values: [ '0', '1' ], ...saved( 'wind', '1' ) },
+		{ label: 'Distant trees', options: [ 'full', 'simplified' ], values: [ '0', '1' ], ...saved( 'impostors', touch ? '1' : '0' ) },
+		{ heading: 'effects' },
+		{ label: 'Ambient occlusion', options: onOff, get: () => ( aoMode ? 1 : 0 ), set: ( i ) => { aoMode = i; saveSetting( 'ao', i ); } },
+		{ label: 'Outlines', options: onOff, get: () => uOutlines.value, set: ( i ) => { uOutlines.value = i; saveSetting( 'outlines', i ); } },
+		{ label: 'Sun shafts', options: onOff, get: () => ( godrays.enabled ? 1 : 0 ), set: ( i ) => { godrays.enabled = i === 1; saveSetting( 'godrays', i ); } },
+		{ label: 'Lens flare', options: onOff, get: () => ( flareOn ? 1 : 0 ), set: ( i ) => { flareOn = i === 1; saveSetting( 'flare', i ); } },
+		{ heading: 'performance' },
+		{ label: 'What costs what here', action: () => benchmark(), text: 'run test (1–2 min)', hint: 'each part off in turn, from where you stand' },
+		{ label: 'All settings', action: () => { if ( confirm( 'Put every setting back to its default?' ) ) { clearSettings(); restartGame(); } }, text: 'reset to defaults' }
+	];
+	const gameRows = [
+		{ label: 'Camera', options: [ 'third person', 'first person' ], get: () => ( thirdPerson ? 0 : 1 ), set: ( i ) => { setView( i === 0 ); saveSetting( 'cam', i ); } },
+		{ label: 'Look sensitivity', options: SENS.map( ( s ) => s + '×' ), get: () => near( SENS, sens ), set: ( i ) => { sens = SENS[ i ]; saveSetting( 'sens', sens ); } }
+	];
+	// the restart a saved setting needs: solo (not opened to friends), the page reloads into the same world; online,
+	// leaving would drop out of the session, so it waits for the next game
+	const restartGame = () => location.assign( `${ location.pathname }?solo=1&seed=${ seed }${ soloCheats ? '&cheats=1' : '' }` );
+	const controls = document.createElement( 'div' );
+	controls.className = 'controls';
+	const keyRows = touch ? [
+		[ 'left thumb', 'move (push further: run)' ], [ '⤒', 'jump' ], [ '✊', 'punch' ], [ '⛨', 'block (hold)' ], [ '↻', 'dodge roll' ], [ '⤓', 'crouch' ],
+		[ '👁', 'third / first person' ], [ 'right side', 'look around' ], [ '💬', 'chat' ], [ '👥', 'players' ], [ '☰', 'this menu' ]
+	] : [
+		[ 'W A S D', 'move' ], [ 'Shift', 'run' ], [ 'Space', 'jump' ], [ 'C', 'crouch (hold)' ], [ 'Z', 'dodge roll' ], [ 'left click', 'punch' ],
+		[ 'right click', 'block (hold)' ], [ 'V', 'third / first person' ], [ 'Enter', 'chat' ], [ 'Tab', 'players' ], [ 'Esc', 'this menu' ]
+	];
+	for ( const [ k, what ] of keyRows ) {
+
+		const r = document.createElement( 'div' );
+		r.className = 'key-row';
+		const kb = document.createElement( 'kbd' ); kb.textContent = k;
+		const w = document.createElement( 'span' ); w.textContent = what;
+		r.append( kb, w );
+		controls.append( r );
 
 	}
-	// the clock: a click or tap does what T does (time stopped / normal / fast)
-	const cycleTime = () => timeAct( { rate: SPEEDS[ ( speed + 1 ) % SPEEDS.length ].rate } );
-	document.getElementById( 'clock' ).addEventListener( 'click', ( e ) => { e.stopPropagation(); cycleTime(); } );
-	// the readout (top left): fps and CPU time; a tap or click on it (or I, or URL hud=1) opens the menu (menu.js):
-	// the full readout and every setting — the keys' and the phone tests' (those built at load reload the page)
-	const near = ( list, v ) => list.reduce( ( b, x, i ) => ( Math.abs( Math.log( x / v ) ) < Math.abs( Math.log( list[ b ] / v ) ) ? i : b ), 0 );
-	const FARS = [ 1000, 4000, 12000, 24000 ], HOURS = [ 6.5, 9, 12, 17.5, 19.2, 23 ];
-	const onOff = [ 'off', 'on' ];
-	const menu = createMenu( [
-		{ heading: 'view' },
-		{ label: 'camera', options: [ 'third person', 'first person' ], get: () => ( thirdPerson ? 0 : 1 ), set: ( i ) => setView( i === 0 ) },
-		{ label: 'view distance', options: [ '1 km', '4 km', '12 km', '24 km' ], get: () => near( FARS, camera.far ), set: ( i ) => { camera.far = FARS[ i ]; camera.updateProjectionMatrix(); uFar.value = camera.far; } },
-		{ label: 'fly', options: onOff, get: () => ( player.fly ? 1 : 0 ), set: ( i ) => { player.fly = i === 1; player.vy = 0; } },
-		{ heading: 'time' },
-		{ label: 'time speed', options: SPEEDS.map( ( s ) => s.name ), get: () => speed, set: ( i ) => timeAct( { rate: SPEEDS[ i ].rate } ) },
-		{ label: 'time of day', options: [ 'dawn', 'morning', 'noon', 'evening', 'sunset', 'night' ], get: () => HOURS.findIndex( ( h ) => Math.abs( h - hour ) < 0.05 ), set: ( i ) => timeAct( { hour: HOURS[ i ] } ) },
-		{ label: 'day (moon)', options: [ '◀ back', 'next ▶' ], get: () => - 1, set: ( i ) => timeAct( { dayStep: i ? 1 : - 1 } ) },
-		{ heading: 'effects (applied at once)' },
-		{ label: 'sun shafts', options: onOff, get: () => ( godrays.enabled ? 1 : 0 ), set: ( i ) => { godrays.enabled = i === 1; } },
-		{ label: 'ambient occlusion', options: [ 'off', 'on', 'AO only' ], get: () => aoMode, set: ( i ) => { aoMode = i; } },
-		{ label: 'outlines', options: onOff, get: () => uOutlines.value, set: ( i ) => { uOutlines.value = i; } },
-		{ label: 'clouds', options: onOff, get: () => ( cloudsOn.value > 0 ? 1 : 0 ), set: ( i ) => { cloudsOn.value = i; } },
-		{ label: 'lens flare', options: onOff, get: () => ( flareOn ? 1 : 0 ), set: ( i ) => { flareOn = i === 1; } },
-		{ label: 'shadow updates', options: [ 'every frame', 'every 2nd' ], get: () => shadowEvery - 1, set: ( i ) => { shadowEvery = i + 1; } },
-		{ label: 'sun shadows', options: onOff, get: () => ( sun.castShadow ? 1 : 0 ), set: ( i ) => { sun.castShadow = i === 1; } },
-		{ label: 'trees (test)', options: [ 'hidden', 'shown' ], get: () => ( world.treeMeshes[ 0 ]?.visible === false ? 0 : 1 ), set: ( i ) => { for ( const m of world.treeMeshes ) m.visible = i === 1; } },
-		{ label: 'fog', options: FOGS.map( ( f ) => f.name ), get: () => fogIndex, set: ( i ) => { fogIndex = i; applyFog(); } },
-		{ heading: 'performance (reload)' },
-		{ label: 'grass', options: [ 'full', 'low', 'off' ], values: [ 'full', 'low', 'off' ], param: 'grass', def: cfg.grass },
-		{ label: 'grass wind', options: onOff, values: [ '0', '1' ], param: 'wind', def: '1' },
-		{ label: 'far trees', options: [ 'real', 'impostors' ], values: [ '0', '1' ], param: 'impostors', def: cfg.impostors ? '1' : '0' },
-		{ label: 'resolution', options: [ '100 %', '75 %', '50 %' ], values: [ '1', '0.75', '0.5' ], param: 'res', def: touch ? '0.75' : '1' },
-		{ label: 'shadow detail', options: [ '4096', '2048', '1024' ], values: [ '4096', '2048', '1024' ], param: 'shadow', def: String( shadowSize ) },
-		{ label: 'shadow distance', options: [ '70 m (one map)', '300 m (3 cascades)' ], values: [ '0', '3' ], param: 'csm', def: touch ? '0' : '3' },
-		{ label: 'anti-aliasing', options: [ 'off', '4× MSAA' ], values: [ '1', '4' ], param: 'msaa', def: '4' },
-		{ heading: 'character' },
-		{ label: 'look', action: () => toggleCreator(), text: 'edit (B)' },
-		{ heading: 'multiplayer' },
-		{ label: 'players', action: () => { menu.toggle( false ); ui.toggle( true ); }, text: 'party (Tab)' },
-		{ heading: 'benchmark' },
-		{ label: 'what costs what here', action: () => benchmark(), text: 'run (1–2 min, hold still)' },
-		{ label: 'reset all', action: () => { location.replace( location.pathname ); }, text: 'defaults ↻' }
-	] );
+	const tip = document.createElement( 'p' );
+	tip.className = 'tip';
+	tip.textContent = 'Deep water: you swim. When the host allows cheats, type !help in the chat for the commands (flying, time of day, the moon, the weather).';
+	controls.append( tip );
+	const players = document.createElement( 'div' );
+	players.append( ui.panel );
+	const quit = () => {
+
+		if ( session?.isOwner && ! confirm( 'Quit? This ends the session for everyone.' ) ) return;
+		if ( ! session && ! confirm( 'Quit to the title screen?' ) ) return;
+		if ( session?.isOwner ) session.end(); else session?.leave();
+		setTimeout( () => location.assign( location.pathname ), session ? 300 : 0 );
+
+	};
+	let keepUnlocked = false; // (the menu closed for the creator or the test: not back to the game yet)
+	const closeMenuFor = ( f ) => { keepUnlocked = true; menu.close(); keepUnlocked = false; f(); };
+	const menu = createGameMenu( {
+		nav: [
+			{ label: 'Resume', action: () => menu.close(), primary: true },
+			{ label: 'Character', action: () => closeMenuFor( () => toggleCreator( true ) ) },
+			{ label: 'Players', page: 'players' },
+			{ label: 'Settings', page: 'settings' },
+			{ label: 'Controls', page: 'controls' },
+			{ label: 'Quit', action: quit, danger: true }
+		],
+		pages: {
+			players: { title: 'Players', el: players, rows: [
+				{ label: 'Allow cheats', options: onOff, get: () => ( cheatsOn() ? 1 : 0 ), set: ( i ) => setCheats( i === 1 ), disabled: () => ! canAllowCheats(),
+					hint: 'chat commands for everyone here: flying, time of day, moon, weather (!help)' + ( canAllowCheats() ? '' : ' — the host decides' ) }
+			] },
+			settings: { title: 'Settings', tabs: { Graphics: graphicsRows, Game: gameRows } },
+			controls: { title: 'Controls', el: controls }
+		},
+		summary: () => [
+			`World ${ seed }`,
+			`Day ${ day + 1} · ${ fmtHour( hour ) } · ${ phaseName( moonAge() ) }`,
+			session ? `Online · ${ session.members.length } of 4 players · code ${ session.code }` : 'Solo — open it to friends from Players',
+			cheatsOn() ? 'Cheats allowed (!help in the chat)' : ''
+		].filter( Boolean ).join( '\n' )
+	} );
+	menu.setRestart( session ? { text: 'Applies the next time you start or join a game.' } : { text: 'Restart to apply (the same world; moved crates and balls reset).', action: restartGame } );
+	menu.onPage( ( p ) => ui.toggle( p === 'players' ) );
+	const openMenu = ( page = null ) => {
+
+		if ( creator?.open ) toggleCreator( false );
+		menu.open( page );
+		menuOpenedAt = performance.now();
+		player.keys.clear(); moves.block( false );
+		start.classList.add( 'hidden' );
+		if ( document.pointerLockElement ) document.exitPointerLock();
+
+	};
+	let menuOpenedAt = 0;
+	menu.onClose( () => { if ( ! keepUnlocked ) lock(); } );
+	cheatsChanged();
+	document.getElementById( 'menu-btn' ).addEventListener( 'click', ( e ) => { e.stopPropagation(); if ( menu.isOpen ) menu.close(); else openMenu(); } );
+	if ( q.get( 'hud' ) === '1' ) openMenu( 'settings' );
+
 	// the benchmark (bench.js): each part off in turn, from where the player stands; the report in a panel to copy
 	const benchPanel = document.createElement( 'div' );
 	benchPanel.id = 'bench'; benchPanel.hidden = true;
@@ -941,13 +1165,13 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		if ( navigator.clipboard?.writeText ) navigator.clipboard.writeText( benchText.textContent ).then( done, fallback ); else fallback();
 
 	} );
-	benchPanel.querySelector( '.close' ).addEventListener( 'click', () => { benchPanel.hidden = true; } );
+	benchPanel.querySelector( '.close' ).addEventListener( 'click', () => { benchPanel.hidden = true; openMenu( 'settings' ); } );
 	let benching = false;
 	const benchmark = async () => {
 
 		if ( benching ) return;
 		benching = true;
-		menu.toggle( false );
+		closeMenuFor( () => {} );
 		benchPanel.hidden = false; benchPanel.querySelector( '.buttons' ).hidden = true; benchPanel.querySelector( '.copy' ).textContent = 'copy';
 		const rate0 = sim.clock.rate; sim.clock.rate = 0; // (here only: the benchmark holds the light still)
 		const hide = ( list ) => () => { const was = list.map( ( m ) => m.visible ); for ( const m of list ) m.visible = false; return () => list.forEach( ( m, i ) => { m.visible = was[ i ]; } ); };
@@ -986,24 +1210,42 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		creator.toggle( v );
 		document.body.classList.toggle( 'creating', creator.open ); // (hides the touch controls and the overlay)
 		if ( ! creator.open ) return;
-		menu.toggle( false );
 		if ( document.pointerLockElement ) document.exitPointerLock();
 		setView( true );
 		player.yaw = hero.yaw; player.pitch = - 0.02;
 
 	};
-	const toggleMenu = () => {
 
-		menu.toggle();
-		if ( menu.open && document.pointerLockElement ) document.exitPointerLock(); // (to click in it)
+	// ---------------------------------------------------------------- pointer lock (mouse)
+	// a click captures the mouse; losing it (Esc) opens the menu, unless the chat, the creator or the test took it.
+	// Never on a touch screen: a phone grants the lock to the tap, and then every touch goes to the canvas, none to
+	// the joystick
+	const lock = () => {
+
+		if ( touch ) return;
+		const shown = () => start.classList.toggle( 'hidden', document.pointerLockElement === canvas || menu.isOpen || chat.typing || q.get( 'overlay' ) === '0' );
+		try { canvas.requestPointerLock()?.catch?.( shown ); } catch { /* (no lock: the overlay asks for a click) */ }
+		shown();
 
 	};
-	hud.addEventListener( 'click', ( e ) => { e.stopPropagation(); toggleMenu(); } );
-	if ( q.get( 'hud' ) === '1' ) menu.toggle( true );
-	// touch screens: no pointer lock — a tap starts; the joystick, look area and buttons (touch.js)
+	let wasLocked = false;
+	if ( ! touch ) {
+
+		start.addEventListener( 'click', () => lock() );
+		canvas.addEventListener( 'click', () => { if ( ! menu.isOpen ) lock(); } );
+		document.addEventListener( 'pointerlockchange', () => {
+
+			const locked = document.pointerLockElement === canvas;
+			start.classList.toggle( 'hidden', locked || menu.isOpen || chat.typing || q.get( 'overlay' ) === '0' );
+			if ( wasLocked && ! locked && ! chat.typing && ! creator?.open && ! menu.isOpen && ! benching ) openMenu();
+			wasLocked = locked;
+
+		} );
+
+	}
+	// touch screens: a tap starts; the joystick, look area and buttons (touch.js)
 	if ( touch ) {
 
-		help.style.display = 'none';
 		// a tap starts: full screen and locked to landscape where the browser allows it (Android Chrome; an iPhone
 		// can't lock, the rotate notice in index.html asks instead)
 		start.addEventListener( 'click', () => {
@@ -1015,57 +1257,42 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		} );
 		setupTouch( {
 			player,
-			look: ( dx, dy ) => { player.yaw -= dx * 0.006; player.pitch = THREE.MathUtils.clamp( player.pitch - dy * 0.006, - 1.5, 1.5 ); },
+			look: ( dx, dy ) => { player.yaw -= dx * 0.006 * sens; player.pitch = THREE.MathUtils.clamp( player.pitch - dy * 0.006 * sens, - 1.5, 1.5 ); },
 			toggleView: () => setView( ! thirdPerson ),
-			toggleFly: () => { player.fly = ! player.fly; player.vy = 0; },
+			toggleFly: () => { if ( cheatsOn() ) { player.fly = ! player.fly; player.vy = 0; } }, // (its button: shown while cheats are allowed)
 			moves,
-			openCreator: hero ? () => toggleCreator() : null
+			openCreator: null
 		} );
 
 	}
 	document.addEventListener( 'mousemove', ( e ) => {
 
 		if ( document.pointerLockElement !== canvas ) return;
-		player.yaw -= e.movementX * 0.0022;
-		player.pitch = THREE.MathUtils.clamp( player.pitch - e.movementY * 0.0022, - 1.5, 1.5 );
+		player.yaw -= e.movementX * 0.0022 * sens;
+		player.pitch = THREE.MathUtils.clamp( player.pitch - e.movementY * 0.0022 * sens, - 1.5, 1.5 );
 
 	} );
 	window.addEventListener( 'keydown', ( e ) => {
 
 		if ( chat.typing || e.target?.closest?.( 'input, textarea' ) ) return;
+		if ( e.code === 'Escape' ) {
+
+			// (the menu: a page back, then closed; Esc that just freed the mouse opened it — not closed at once)
+			if ( menu.isOpen ) { if ( performance.now() - menuOpenedAt > 300 ) menu.back(); } else if ( ! creator?.open && ! benching ) openMenu();
+			return;
+
+		}
+		if ( menu.isOpen ) return;
 		player.keys.add( e.code );
 		switch ( e.code ) {
 
-			case 'KeyF': player.fly = ! player.fly; player.vy = 0; break;
 			case 'KeyZ': if ( ! e.repeat ) moves.roll(); break;
-			case 'KeyB': toggleCreator(); break;
-			case 'KeyT': cycleTime(); break;
-			case 'KeyI': toggleMenu(); break;
-			case 'KeyM': timeAct( { dayStep: 1 } ); break;
-			case 'KeyN': timeAct( { dayStep: - 1 } ); break;
-			case 'BracketLeft': case 'BracketRight': if ( ! e.repeat ) timeAct( { scrub: e.code === 'BracketRight' ? 1.5 : - 1.5 } ); break;
-			case 'KeyR': godrays.enabled = ! godrays.enabled; break;
 			case 'KeyV': setView( ! thirdPerson ); break;
-			case 'KeyJ': view = 1 - view; break;
-			case 'KeyG': fogIndex = ( fogIndex + 1 ) % FOGS.length; applyFog(); break;
-			case 'KeyK': aoMode = ( aoMode + 1 ) % 3; break;
-			case 'KeyL': flareOn = ! flareOn; break;
-			case 'KeyU': cloudsOn.value = cloudsOn.value > 0 ? 0 : 1; break;
-			case 'KeyO': uOutlines.value = 1 - uOutlines.value; break;
-			case 'KeyH': help.style.display = help.style.display === 'none' ? '' : 'none'; break;
-			case 'Minus': case 'Equal': camera.far = THREE.MathUtils.clamp( camera.far * ( e.code === 'Equal' ? 2 : 0.5 ), 250, 32000 ); camera.updateProjectionMatrix(); uFar.value = camera.far; break;
-			case 'Comma': case 'Period': if ( pipeline.isMeshletDrawingPipeline ) pipeline.lodThreshold = THREE.MathUtils.clamp( pipeline.lodThreshold * ( e.code === 'Period' ? 2 : 0.5 ), 0.125, 64 ); break;
-			case 'KeyP': console.log( `pos=${ player.x.toFixed( 2 ) },${ player.z.toFixed( 2 ) }${ player.fly ? '&y=' + ( player.y - world.heightAt( player.x, player.z ) ).toFixed( 1 ) : '' }&yaw=${ player.yaw.toFixed( 3 ) }&pitch=${ player.pitch.toFixed( 3 ) }&time=${ hour.toFixed( 2 ) }` ); break;
 
 		}
 
 	} );
-	window.addEventListener( 'keyup', ( e ) => {
-
-		player.keys.delete( e.code );
-		if ( e.code === 'BracketLeft' || e.code === 'BracketRight' ) timeAct( { scrub: 0 } );
-
-	} );
+	window.addEventListener( 'keyup', ( e ) => { player.keys.delete( e.code ); } );
 	window.addEventListener( 'blur', () => { player.keys.clear(); moves.block( false ); } );
 
 	// ---------------------------------------------------------------- frame
@@ -1131,8 +1358,6 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 	};
 
-	const clockEl = document.getElementById( 'clock' ), clockTime = clockEl.querySelector( '.time' ), clockSpeed = clockEl.querySelector( '.speed' ), clockOrb = clockEl.querySelector( '.orb' ), clockShown = { hm: - 1, speed: - 1 };
-	clockEl.hidden = false;
 	let last = performance.now(), fpsT = last, fpsN = 0, fps = 0, n = 0, cpuMs = 0;
 	// GPU time a frame (render passes + compute: the meshlet culling), from timestamp queries resolved every frame
 	// (the pool holds a few frames); null where the device has none
@@ -1165,22 +1390,11 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		world.time.value += dt;
 		// the clock is the shared one; the weather follows it (the same sky for everyone: ~310 s of weather a game hour)
 		hour = sim.clock.hour; day = sim.clock.day; speed = speedOf( sim.clock.rate );
+		if ( ( sim.clock.fog ?? 0 ) !== fogIndex ) { fogIndex = sim.clock.fog ?? 0; applyFog(); }
 		weatherClock = weather0 + ( day * 24 + hour ) * 310;
 		updateWeather();
 
 		applySun( dt ); // every frame: the hills hide the sun or moon as the player moves
-
-		// the clock (bottom right): the time, the sun or the moon, the speed
-		const hm = Math.floor( hour ) * 60 + Math.floor( ( hour % 1 ) * 60 );
-		if ( hm !== clockShown.hm || speed !== clockShown.speed ) {
-
-			clockShown.hm = hm; clockShown.speed = speed;
-			clockTime.textContent = `${ String( Math.floor( hm / 60 ) ).padStart( 2, '0' ) }:${ String( hm % 60 ).padStart( 2, '0' ) }`;
-			clockSpeed.textContent = SPEEDS[ speed ].glyph;
-			clockEl.title = `time ${ SPEEDS[ speed ].name } (T)`;
-
-		}
-		clockOrb.className = 'orb ' + ( uSunDir.value.y > - 0.02 ? 'sun' : 'moon' );
 
 		const c0 = performance.now();
 		frame();
@@ -1190,17 +1404,16 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		if ( now - fpsT > 500 ) { fps = fpsN * 1000 / ( now - fpsT ); fpsT = now; fpsN = 0; }
 		if ( n % 15 === 0 ) {
 
+			// the readout (top left, Settings → Performance → Show): fps and CPU / GPU time, or everything
 			const info = pipeline.isMeshletDrawingPipeline ? pipeline.info : null;
-			const hh = Math.floor( hour ), mm = Math.floor( ( hour - hh ) * 60 );
 			const ct = world.counts;
-			hud.textContent = `${ fps.toFixed( 0 ) } fps   CPU ${ cpuMs.toFixed( 1 ) } ms${ gpuText() }  ${ menu.open ? '✕' : '☰' }`;
-			if ( menu.open ) menu.setStats( [
+			hud.textContent = showStats === 0 ? '' : showStats === 1 ? `${ fps.toFixed( 0 ) } fps   CPU ${ cpuMs.toFixed( 1 ) } ms${ gpuText() }` : [
 				`${ fps.toFixed( 0 ) } fps   CPU ${ cpuMs.toFixed( 1 ) } ms${ gpuText() } (render ${ gpuRender.toFixed( 1 ) }, compute ${ gpuCompute.toFixed( 1 ) })   ${ W }×${ H }   pipeline ${ cfg.pipeline }${ info ? `   clusters ${ info.clusters }   triangles ${ ( info.triangles / 1e6 ).toFixed( 2 ) } M` : '' }`,
-				`time ${ String( hh ).padStart( 2, '0' ) }:${ String( mm ).padStart( 2, '0' ) } (${ SPEEDS[ speed ].name })   sun shafts ${ godrays.enabled ? 'on' : 'off' }${ view ? ' (mask view)' : '' }   moon: ${ phaseName( moonAge() ) } ${ ( moonLitFraction( moonAge() ) * 100 ).toFixed( 0 ) } % lit (day ${ day })   light: ${ keyBody } (sun ${ ( sunVis * 100 ).toFixed( 0 ) } % / moon ${ ( moonVis * 100 ).toFixed( 0 ) } % above the hills)   outlines ${ uOutlines.value ? 'on' : 'off' }   fog: ${ FOGS[ fogIndex ].name }   clouds ${ cloudsOn.value > 0 ? ( cloudCover.value * 100 ).toFixed( 0 ) + ' %' + ( fixedCover === null ? ' (weather)' : '' ) : 'off' }   AO ${ [ 'off', 'on', 'only' ][ aoMode ] }   ${ player.fly ? 'fly' : 'walk' }`,
-				`view distance ${ ( camera.far / 1000 ).toFixed( camera.far < 1000 ? 2 : 1 ) } km   LOD threshold ${ pipeline.isMeshletDrawingPipeline ? pipeline.lodThreshold : '–' } px   at ${ player.x.toFixed( 0 ) }, ${ player.z.toFixed( 0 ) }  altitude ${ ( player.y ).toFixed( 0 ) } m`,
-				`world ${ world.size / 1000 } km (terrain to ${ world.outer / 1000 } km): ${ ct.tiles } terrain tiles, ${ ( ct.terrainTris / 1e6 ).toFixed( 1 ) } M triangles at full detail   trees ${ ct.broadleaf + ct.conifer }   cacti ${ ct.cacti }   rocks ${ ct.rocks }   grass blades ${ ( world.tufts / 1e6 ).toFixed( 2 ) } M   generated in ${ ( buildMs / 1000 ).toFixed( 1 ) } s`
-			].join( '\n' ) );
-			if ( menu.open ) menu.refresh();
+				`day ${ day + 1 } ${ fmtHour( hour ) } (${ SPEEDS[ speed ].name })   moon: ${ phaseName( moonAge() ) } ${ ( moonLitFraction( moonAge() ) * 100 ).toFixed( 0 ) } % lit   light: ${ keyBody } (sun ${ ( sunVis * 100 ).toFixed( 0 ) } % / moon ${ ( moonVis * 100 ).toFixed( 0 ) } % above the hills)   fog: ${ FOGS[ fogIndex ].name }   clouds ${ ( cloudCover.value * 100 ).toFixed( 0 ) } %${ sim.clock.cover == null ? ' (weather)' : '' }`,
+				`view ${ ( camera.far / 1000 ).toFixed( 1 ) } km   LOD ${ pipeline.isMeshletDrawingPipeline ? pipeline.lodThreshold : '–' } px   at ${ player.x.toFixed( 0 ) }, ${ player.z.toFixed( 0 ) }  altitude ${ player.y.toFixed( 0 ) } m${ player.fly ? ' (flying)' : '' }`,
+				`world ${ world.size / 1000 } km: ${ ct.tiles } terrain tiles   trees ${ ct.broadleaf + ct.conifer }   grass blades ${ ( world.tufts / 1e6 ).toFixed( 2 ) } M   generated in ${ ( buildMs / 1000 ).toFixed( 1 ) } s`
+			].join( '\n' );
+			menu.refresh();
 
 		}
 
@@ -1225,11 +1438,11 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// then a few whole frames, each waited for: what compileAsync doesn't reach (the shadow passes, the post chain,
 	// the terrain's shadow) compiles here, still behind the loading text
 	for ( let i = 0; i < 4; i ++ ) { frame(); await device.queue.onSubmittedWorkDone(); }
-	start.textContent = touch ? 'tap to play' : 'click to walk';
+	start.textContent = touch ? 'tap to play' : 'click to play';
 	session?.setReady(); // (now I can be chosen to run the world; the host takes it at once)
 
 	frame();
-	window.__game = { get creator() { return creator; }, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
+	window.__game = { get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
 	window.__forest = { csm, get gpu() { return { render: gpuRender, compute: gpuCompute }; }, setCharacter, get hero() { return hero; }, renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { timeAct( { hour: h } ); sim.clock.hour = hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { timeAct( { dayStep: d - day } ); sim.clock.day = day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
 	window.renderer = renderer; // tools/page-eval.mjs waits for it
 	requestAnimationFrame( loop );

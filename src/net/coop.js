@@ -23,7 +23,7 @@ export function connect( session, sim ) {
 	session.on( 'start', ( snap ) => sim.start( snap ) );
 	session.on( 'stop', () => sim.stop() );
 	session.on( 'snapshot', ( snap ) => sim.apply( snap, performance.now() ) );
-	session.on( 'action', ( from, act ) => sim.act( from, act, { ownerId: session.ownerId } ) );
+	session.on( 'action', ( from, act ) => sim.act( from, act, { ownerId: session.ownerId, cheats: !! session.config.cheats } ) );
 
 	const player = ( id ) => {
 

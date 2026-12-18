@@ -44,7 +44,7 @@ function wire( s ) {
 
 			const b = document.createElement( 'button' );
 			b.textContent = label;
-			b.onclick = () => { fn(); row.remove(); document.title = 'cel-coop — network lab'; };
+			b.onclick = () => { fn(); row.remove(); document.title = 'network lab'; };
 			row.appendChild( b );
 
 		}

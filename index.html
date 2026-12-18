@@ -5,34 +5,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cut">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<title>cel-coop</title>
+<title>Untitled Game</title>
 <style>
 html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
 canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: contain; display: block; }
-#hud { position: fixed; left: 10px; top: 8px; color: #f4f4ee; font: 12px/1.45 ui-monospace, monospace; text-shadow: 0 1px 2px #000; white-space: pre; z-index: 2; cursor: pointer; padding: 2px 4px; margin: -2px -4px; }
-#help { position: fixed; right: 10px; top: 8px; color: #f4f4ee; font: 12px/1.45 ui-monospace, monospace; text-shadow: 0 1px 2px #000; pointer-events: none; white-space: pre; text-align: right; }
+#hud { position: fixed; left: calc(56px + env(safe-area-inset-left)); top: calc(12px + env(safe-area-inset-top)); color: #f4f4ee; font: 12px/1.45 ui-monospace, monospace; text-shadow: 0 1px 2px #000; white-space: pre; z-index: 2; pointer-events: none; }
 #start { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff; font: 18px system-ui, sans-serif; background: rgba(0,0,0,.3); cursor: pointer; }
 #start.hidden { display: none; }
-/* the clock: bottom right, a pill with the sun or the moon, the time and the speed (T) */
-#clock { position: fixed; right: 18px; bottom: 16px; display: flex; align-items: center; gap: 10px; padding: 7px 14px 7px 9px;
-	border-radius: 999px; background: rgba(18, 24, 30, .55); border: 2px solid rgba(255, 255, 255, .75); color: #fffdf4;
-	font: 600 20px/1 system-ui, sans-serif; letter-spacing: .04em; text-shadow: 0 1px 2px rgba(0,0,0,.5); z-index: 2; cursor: pointer; user-select: none; }
-#clock[hidden] { display: none; }
-/* the menu (menu.js): under the readout, scrollable */
-#menu { position: fixed; left: calc(8px + env(safe-area-inset-left)); top: calc(30px + env(safe-area-inset-top)); z-index: 6;
-	width: min(420px, calc(100vw - 16px)); max-height: calc(100% - 40px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
-	overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; -webkit-overflow-scrolling: touch;
-	background: rgba(14, 20, 26, .86); border: 1px solid rgba(255,255,255,.25); border-radius: 12px; padding: 10px 12px 12px;
-	color: #f4f4ee; font: 13px/1.3 system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
-#menu[hidden] { display: none; }
-#menu .stats { margin: 0 0 6px; font: 11px/1.45 ui-monospace, monospace; white-space: pre-wrap; word-break: break-word; opacity: .85; }
-#menu h3 { margin: 12px 0 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; opacity: .6; }
-#menu .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 0; flex-wrap: wrap; }
-#menu .label { flex: 0 0 auto; }
-#menu .choices { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
-#menu button { font: inherit; font-size: 12px; color: #f4f4ee; background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.25);
-	border-radius: 7px; padding: 6px 9px; min-height: 32px; cursor: pointer; }
-#menu button.on { background: #ffd25a; color: #1b2a33; border-color: #ffd25a; font-weight: 600; }
 #creator { position: fixed; right: calc(8px + env(safe-area-inset-right)); top: 8px; bottom: 8px; z-index: 6; width: min(300px, 46vw); overflow-y: auto;
 	background: rgba(14, 20, 26, .82); border: 1px solid rgba(255,255,255,.2); border-radius: 12px; padding: 10px 12px; color: #f4f4ee; font: 13px system-ui, sans-serif; }
 #creator[hidden] { display: none; }
@@ -56,11 +35,69 @@ canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: con
 #bench pre { margin: 0; font: 12px/1.45 ui-monospace, monospace; white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
 #bench .buttons { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
 #bench button { font: 13px system-ui, sans-serif; color: #f4f4ee; background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.3); border-radius: 7px; padding: 6px 12px; }
-#menu .note { margin: 10px 0 0; font-size: 11px; opacity: .55; }
+/* the game menu (game-menu.js): Esc or ☰ */
+#menu-btn { position: fixed; left: calc(10px + env(safe-area-inset-left)); top: calc(8px + env(safe-area-inset-top)); z-index: 8; width: 38px; height: 34px;
+	font: 600 18px/1 system-ui, sans-serif; color: #fffdf4; background: rgba(18, 24, 30, .55); border: 2px solid rgba(255,255,255,.7); border-radius: 10px; cursor: pointer; padding: 0; }
+body.creating #menu-btn { display: none; }
+#game-menu { position: fixed; inset: 0; z-index: 12; display: flex; align-items: center; justify-content: center; background: rgba(8, 12, 16, .5);
+	backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px); color: #fffdf4; font: 15px/1.35 system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
+#game-menu[hidden] { display: none; }
+#game-menu .card { display: grid; grid-template-columns: 210px minmax(0, 1fr); width: min(880px, calc(100vw - 24px)); height: min(580px, calc(100% - 24px));
+	background: rgba(22, 32, 40, .96); border: 1px solid rgba(255,255,255,.14); border-radius: 18px; overflow: hidden; box-shadow: 0 24px 70px rgba(0,0,0,.55); }
+#game-menu .side { display: flex; flex-direction: column; gap: 7px; padding: 20px 14px; background: linear-gradient(180deg, #3f7a4e 0%, #2a5340 40%, #1b2a33 100%); overflow-y: auto; }
+#game-menu .brand { font: 800 26px/1 system-ui, sans-serif; letter-spacing: .02em; text-shadow: 0 3px 0 #1b2a33; margin: 2px 6px 16px; }
+#game-menu .nav { text-align: left; font: 600 15px system-ui, sans-serif; color: #fffdf4; background: rgba(255,255,255,.08); border: 0; border-radius: 10px; padding: 11px 14px; cursor: pointer; }
+#game-menu .nav:hover, #game-menu .nav.on { background: rgba(255,255,255,.2); }
+#game-menu .nav.primary { background: #ffd25a; color: #1b2a33; box-shadow: 0 3px 0 #b98d3c; margin-bottom: 8px; }
+#game-menu .nav.primary:hover { background: #ffdc7a; }
+#game-menu .nav.danger { margin-top: auto; background: rgba(255, 110, 90, .14); color: #ffc2b6; }
+#game-menu .nav.danger:hover { background: rgba(255, 110, 90, .28); }
+#game-menu .main { overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; padding: 22px 26px; }
+#game-menu .page[hidden], #game-menu .tab[hidden], #game-menu .row[hidden], #game-menu .restart[hidden] { display: none; }
+#game-menu .head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+#game-menu h2 { margin: 0; font-size: 22px; }
+#game-menu .back { display: none; font: 600 22px/1 system-ui, sans-serif; color: #fffdf4; background: rgba(255,255,255,.1); border: 0; border-radius: 8px; width: 34px; height: 34px; cursor: pointer; }
+#game-menu .summary { white-space: pre-line; font-size: 16px; line-height: 1.8; opacity: .92; }
+#game-menu .summary::first-line { font-size: 24px; font-weight: 700; }
+#game-menu .tabs { display: flex; gap: 4px; border-bottom: 1px solid rgba(255,255,255,.12); margin-bottom: 4px; }
+#game-menu .tabs button { font: 600 14px system-ui, sans-serif; color: inherit; background: none; border: 0; border-bottom: 3px solid transparent; padding: 8px 12px; opacity: .6; cursor: pointer; }
+#game-menu .tabs button.on { opacity: 1; border-bottom-color: #ffd25a; }
+#game-menu h3 { margin: 18px 0 2px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .1em; opacity: .5; }
+#game-menu .row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 9px 0; border-bottom: 1px solid rgba(255,255,255,.06); }
+#game-menu .label small { display: block; font-size: 12px; opacity: .58; margin-top: 2px; }
+#game-menu .label { flex: 1 1 auto; min-width: 0; }
+#game-menu .choices { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; flex: 0 1 auto; }
+#game-menu .choices button { white-space: nowrap; }
+#game-menu .choices button, #game-menu .restart button { font: 13px system-ui, sans-serif; color: #fffdf4; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.18);
+	border-radius: 8px; padding: 6px 11px; min-height: 32px; cursor: pointer; }
+#game-menu .choices button:hover:not(:disabled) { background: rgba(255,255,255,.16); }
+#game-menu .choices button.on { background: #ffd25a; color: #1b2a33; border-color: #ffd25a; font-weight: 600; }
+#game-menu .choices button:disabled { opacity: .45; cursor: default; }
+#game-menu .restart { position: sticky; bottom: -22px; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 14px -4px 0; padding: 10px 12px;
+	background: #2e4350; border: 1px solid #ffd25a; border-radius: 10px; font-size: 13px; }
+#game-menu .restart button.primary { background: #ffd25a; color: #1b2a33; border-color: #ffd25a; font-weight: 600; white-space: nowrap; }
+#game-menu .restart button[hidden] { display: none; }
+#game-menu .key-row { display: flex; align-items: center; gap: 16px; padding: 6px 0; }
+#game-menu kbd { min-width: 96px; text-align: center; font: 600 13px ui-monospace, monospace; background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.25);
+	border-bottom-width: 3px; border-radius: 7px; padding: 4px 8px; }
+#game-menu .tip { opacity: .7; font-size: 13px; margin: 16px 0 0; }
+/* small screens: the list, or a page with its back button */
+@media (max-width: 640px) {
+	#game-menu .card { grid-template-columns: minmax(0, 1fr); }
+	#game-menu:not(.paged) .main, #game-menu.paged .side { display: none; }
+	#game-menu .back { display: block; }
+}
+@media (max-height: 460px) {
+	#game-menu .side { padding: 12px 10px; gap: 5px; }
+	#game-menu .brand { font-size: 20px; margin-bottom: 8px; }
+	#game-menu .nav { padding: 7px 12px; font-size: 14px; }
+	#game-menu .main { padding: 14px 18px; }
+}
+/* touch: the creator's button is in the menu; flying is a cheat */
+#touch .creator { display: none; }
+body:not(.cheats) #touch .fly { display: none; }
 /* touch controls (touch.js) */
 body.touch { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-body.touch #clock { right: auto; left: 50%; transform: translateX(-50%); bottom: calc(14px + env(safe-area-inset-bottom)); font-size: 16px; padding: 5px 11px 5px 7px; }
-body.touch #hud { left: calc(10px + env(safe-area-inset-left)); top: calc(8px + env(safe-area-inset-top)); font-size: 13px; padding: 6px 8px; margin: -6px -8px; }
 body.touch canvas { object-fit: cover; }
 #rotate { display: none; }
 @media (orientation: portrait) { body.touch #rotate { display: flex; position: fixed; inset: 0; z-index: 10; flex-direction: column; gap: 18px; align-items: center; justify-content: center;
@@ -90,11 +127,6 @@ body.touch #start { z-index: 5; font-size: 22px; padding: 0 24px; text-align: ce
 #touch .block { width: 54px; height: 54px; right: calc(200px + env(safe-area-inset-right)); bottom: calc(60px + env(safe-area-inset-bottom)); font-size: 24px; }
 #touch .roll { width: 54px; height: 54px; right: calc(112px + env(safe-area-inset-right)); bottom: calc(176px + env(safe-area-inset-bottom)); font-size: 26px; }
 #touch .crouch { width: 54px; height: 54px; right: calc(34px + env(safe-area-inset-right)); bottom: calc(194px + env(safe-area-inset-bottom)); font-size: 24px; }
-#clock .orb { width: 18px; height: 18px; border-radius: 50%; }
-#clock .orb.sun { background: radial-gradient(circle at 40% 40%, #fff6c8, #ffc83d 60%, #f39a1e); box-shadow: 0 0 8px #ffd25a; }
-#clock .orb.moon { background: #e9eef7; box-shadow: inset -5px -2px 0 #9aa6bd, 0 0 6px rgba(200, 215, 255, .6); }
-#clock .time { font-variant-numeric: tabular-nums; min-width: 3.2em; }
-#clock .speed { font-size: 12px; opacity: .85; min-width: 1.6em; }
 
 /* the start menu */
 #title { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center;
@@ -111,28 +143,28 @@ body.touch #start { z-index: 5; font-size: 22px; padding: 0 24px; text-align: ce
 #title input[type=text] { font: 16px system-ui, sans-serif; padding: 10px 12px; border-radius: 10px; border: 2px solid rgba(255,255,255,.4); background: rgba(0,0,0,.25); color: #fffdf4; }
 #title #code { text-transform: uppercase; letter-spacing: .2em; font-weight: 700; text-align: center; }
 #title label { display: flex; gap: 8px; align-items: center; }
+#title [hidden] { display: none; }
 #title .status { min-height: 1.3em; margin: 0; opacity: .9; }
 #title .hint { margin: 0; font-size: 13px; opacity: .7; }
 /* in game: the party panel, join requests, toasts, name tags (session-ui.js, avatars.js) */
 #party-ui .party-btn { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 8; font: 600 14px system-ui, sans-serif;
 	color: #fffdf4; background: rgba(18, 24, 30, .55); border: 2px solid rgba(255,255,255,.7); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
-#party-ui .party { position: fixed; top: 44px; left: 50%; transform: translateX(-50%); z-index: 8; width: min(400px, calc(100vw - 20px));
-	background: rgba(14, 20, 26, .9); border: 1px solid rgba(255,255,255,.25); border-radius: 12px; padding: 12px 14px; color: #f4f4ee; font: 13px system-ui, sans-serif; }
-#party-ui .party[hidden] { display: none; }
-#party-ui h3 { margin: 0 0 8px; font-size: 15px; }
-#party-ui .code { background: #ffd25a; color: #1b2a33; border-radius: 6px; padding: 1px 8px; letter-spacing: .15em; margin-left: 6px; }
-#party-ui button { font: inherit; color: #f4f4ee; background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.3); border-radius: 7px; padding: 5px 10px; cursor: pointer; }
-#party-ui button.primary, #party-ui .request .yes { background: #ffd25a; color: #1b2a33; border-color: #ffd25a; font-weight: 600; }
-#party-ui .invite { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
-#party-ui .hint { opacity: .65; font-size: 12px; }
-#party-ui .member { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-top: 1px solid rgba(255,255,255,.1); }
-#party-ui .member .name { flex: 1; font-weight: 600; }
-#party-ui .member .state { opacity: .8; font-size: 12px; }
-#party-ui .host { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; background: rgba(255,255,255,.18); border-radius: 4px; padding: 1px 5px; margin-left: 4px; font-weight: 600; }
-#party-ui .runs { color: #ffd25a; margin-left: 6px; }
-#party-ui .paused { color: #ffd25a; }
-#party-ui .auto { display: flex; gap: 6px; align-items: center; margin: 10px 0 0; }
-#party-ui .end { margin-top: 12px; text-align: right; }
+/* the party panel (session-ui.js): in the game menu's Players page */
+#game-menu .party h3 { margin: 4px 0 10px; font-size: 16px; text-transform: none; letter-spacing: 0; opacity: 1; }
+.party .code { background: #ffd25a; color: #1b2a33; border-radius: 6px; padding: 1px 8px; letter-spacing: .15em; margin-left: 6px; }
+.party button, #party-ui button { font: 13px system-ui, sans-serif; color: #fffdf4; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.2); border-radius: 8px; padding: 6px 11px; cursor: pointer; }
+.party button.primary, #party-ui .request .yes { background: #ffd25a; color: #1b2a33; border-color: #ffd25a; font-weight: 600; }
+.party .invite { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.party .hint { opacity: .65; font-size: 12px; }
+.party .member { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid rgba(255,255,255,.08); }
+.party .member .name { flex: 1; font-weight: 600; }
+.party .member .state { opacity: .8; font-size: 12px; }
+.party .host { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; background: rgba(255,255,255,.18); border-radius: 4px; padding: 1px 5px; margin-left: 4px; font-weight: 600; }
+.party .runs { color: #ffd25a; margin-left: 6px; }
+.party .paused { color: #ffd25a; }
+.party .auto { display: flex; gap: 6px; align-items: center; margin: 10px 0 0; }
+.party .end { margin-top: 14px; text-align: right; }
+.party .end .leave { color: #ffb4a8; border-color: rgba(255,140,120,.4); }
 #party-ui .requests { position: fixed; top: 44px; right: 12px; z-index: 9; display: flex; flex-direction: column; gap: 8px; }
 #party-ui .request { display: flex; gap: 8px; align-items: center; background: rgba(14, 20, 26, .92); border: 2px solid #ffd25a; border-radius: 12px; padding: 10px 12px; color: #fffdf4; font: 14px system-ui, sans-serif; }
 #party-ui .toasts { position: fixed; bottom: 70px; left: 50%; transform: translateX(-50%); z-index: 9; display: flex; flex-direction: column; gap: 6px; align-items: center; pointer-events: none; }
@@ -173,7 +205,7 @@ body.touch #chat .chat-btn { display: block; position: fixed; top: calc(8px + en
 <body>
 <div id="title">
 	<div class="card">
-		<h1>cel-coop</h1>
+		<h1>Untitled Game</h1>
 		<div class="screen main">
 			<input type="text" id="pname" placeholder="your name" maxlength="24">
 			<button data-go="solo">Play solo</button>
@@ -185,6 +217,7 @@ body.touch #chat .chat-btn { display: block; position: fixed; top: calc(8px + en
 			<h2>Play solo</h2>
 			<label><input type="radio" name="w" checked> a new world</label>
 			<label><input type="radio" name="w" id="seed-pick"> the world from seed <input type="text" id="seed" value="7" size="7" style="width: 90px"></label>
+			<label title="chat commands: flying, time of day, the moon, the weather"><input type="checkbox" id="cheats"> allow cheats (chat commands)</label>
 			<label class="host-only" hidden><input type="checkbox" id="auto"> let friends in without asking</label>
 			<p class="hint host-only" hidden>Friends join with a code (up to 4 players). The world keeps running if you tab out: another player's game takes it over until you're back.</p>
 			<button id="world-go">Start</button>
@@ -201,10 +234,9 @@ body.touch #chat .chat-btn { display: block; position: fixed; top: calc(8px + en
 	</div>
 </div>
 <div id="hud"></div>
-<div id="help"></div>
 <div id="start" class="hidden">starting WebGPU…</div>
 <div id="rotate"><div class="phone"></div>Turn your phone sideways</div>
-<div id="clock" hidden><span class="orb sun"></span><span class="time">--:--</span><span class="speed"></span></div>
+<button id="menu-btn" title="menu (Esc)">☰</button>
 <script type="module" src="./src/main.js"></script>
 </body>
 </html>

@@ -50,6 +50,23 @@ test( 'a clock change is the owner\'s alone', async () => {
 
 } );
 
+test( 'with cheats allowed anyone changes the clock and the weather; nonsense is ignored; a replica gets it all', async () => {
+
+	const a = await createSim( { physics: false, ground } ), b = await createSim( { physics: false, ground } );
+	a.start( null );
+	a.act( 'B', { type: 'time', fog: 2 }, { ownerId: 'A' } );
+	assert.equal( a.clock.fog, undefined ); // (cheats off: not B's to change)
+	a.act( 'B', { type: 'time', hour: 22, dayStep: 3, fog: 2, cover: 0.95, rate: 0 }, { ownerId: 'A', cheats: true } );
+	assert.deepEqual( [ a.clock.hour, a.clock.day, a.clock.fog, a.clock.cover, a.clock.rate ], [ 22, 3, 2, 0.95, 0 ] );
+	a.act( 'B', { type: 'time', hour: 'x', fog: 9, cover: 7, rate: 50, dayStep: NaN }, { ownerId: 'A', cheats: true } );
+	assert.deepEqual( [ a.clock.hour, a.clock.day, a.clock.fog, a.clock.cover, a.clock.rate ], [ 22, 3, 2, 0.95, 2 ] ); // (rate: capped)
+	a.act( 'B', { type: 'time', cover: null }, { ownerId: 'A', cheats: true } );
+	assert.equal( a.clock.cover, null ); // (back to the weather's own)
+	b.apply( a.full(), 0, true );
+	assert.deepEqual( b.clock, a.clock );
+
+} );
+
 test( 'grass slows a rolling ball to a stop (and holds it on a gentle slope); bare ground lets it roll', async () => {
 
 	const run = async ( grass, slope, impulse ) => {

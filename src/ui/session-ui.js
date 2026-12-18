@@ -1,11 +1,11 @@
-// In-game multiplayer UI: the party panel (Tab, or the 👥 button: the session code and invite link, who's here,
-// who's away, who runs the world; the host's kick, auto-accept and end; a guest's leave; solo: open to friends),
-// join requests for the host (accept / deny, and the tab's title flags them while it's in the background), toasts,
-// and the "session over" screen.
+// In-game multiplayer UI: the party panel (the session code and invite link, who's here, who's away, who runs the
+// world; the host's kick, auto-accept and end; a guest's leave; solo: open to friends) — shown in the game menu's
+// Players page (ui.panel is put there; Tab or the 👥 button call onPanel), join requests for the host (accept /
+// deny, and the tab's title flags them while it's in the background), toasts, and the "session over" screen.
 
 const esc = ( s ) => String( s ).replace( /[&<>"]/g, ( c ) => ( { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' } )[ c ] );
 
-export function createSessionUI( { onOpen = null, onLeave = () => location.assign( location.pathname ) } = {} ) {
+export function createSessionUI( { onOpen = null, onPanel = null, onLeave = () => location.assign( location.pathname ) } = {} ) {
 
 	const root = document.createElement( 'div' );
 	root.id = 'party-ui';
@@ -36,8 +36,9 @@ export function createSessionUI( { onOpen = null, onLeave = () => location.assig
 	};
 
 	const toggle = ( v = panel.hidden ) => { panel.hidden = ! v; lastHtml = ''; if ( v ) render(); };
-	$( '.party-btn' ).addEventListener( 'click', () => { toggle(); if ( ! panel.hidden && document.pointerLockElement ) document.exitPointerLock(); } );
-	addEventListener( 'keydown', ( e ) => { if ( e.code === 'Tab' ) { e.preventDefault(); toggle(); if ( ! panel.hidden && document.pointerLockElement ) document.exitPointerLock(); } } );
+	const asked = () => { if ( onPanel ) { onPanel(); return; } toggle(); if ( ! panel.hidden && document.pointerLockElement ) document.exitPointerLock(); };
+	$( '.party-btn' ).addEventListener( 'click', asked );
+	addEventListener( 'keydown', ( e ) => { if ( e.code === 'Tab' && ! e.target?.closest?.( 'input, textarea' ) ) { e.preventDefault(); asked(); } } );
 
 	const inviteLink = () => `${ location.origin }${ location.pathname }?join=${ session.code }`;
 
@@ -48,7 +49,7 @@ export function createSessionUI( { onOpen = null, onLeave = () => location.assig
 
 			if ( lastHtml === 'solo' ) return;
 			lastHtml = 'solo';
-			panel.innerHTML = `<h3>Playing solo</h3><p>Open your world to friends: they join with a code, up to 4 players.</p>`;
+			panel.innerHTML = `<h3>Playing solo</h3><p>Open your world to friends: they join with a code, up to 4 players. The world keeps running while you're tabbed out — another player's game takes it over until you're back.</p>`;
 			if ( onOpen ) { const b = document.createElement( 'button' ); b.className = 'primary'; b.textContent = 'Open to friends'; b.onclick = async () => { b.disabled = true; b.textContent = 'opening…'; try { await onOpen(); } catch ( e ) { toast( 'could not open: ' + e.message ); b.disabled = false; b.textContent = 'Open to friends'; } }; panel.appendChild( b ); }
 			return;
 
@@ -115,11 +116,13 @@ export function createSessionUI( { onOpen = null, onLeave = () => location.assig
 		s.on( 'denied', over );
 		s.on( 'authority', render );
 		$( '.count' ).textContent = s.members.length;
+		root.classList.add( 'online' );
+		lastHtml = '';
 		render();
 
 	}
 
 	setInterval( render, 1000 ); // (presence changes)
-	return { attach, toast, toggle, get open() { return ! panel.hidden; } };
+	return { attach, toast, toggle, panel, get open() { return ! panel.hidden; } };
 
 }

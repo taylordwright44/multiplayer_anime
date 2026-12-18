@@ -7,7 +7,7 @@ signalling, Google STUN, Cloudflare TURN as fallback). The game is a static site
 
 | role | who | what | moves? |
 |---|---|---|---|
-| **owner** (the host) | whoever created the session | admits or denies joiners, kicks, ends the session, changes world settings (time of day…) | never: the owner leaving ends the session (as in Baldur's Gate 3) |
+| **owner** (the host) | whoever created the session | admits or denies joiners, kicks, ends the session, changes world settings (allowing cheats; while allowed, anyone may change the clock and the weather) | never: the owner leaving ends the session (as in Baldur's Gate 3) |
 | **authority** | one *active* player | runs the shared simulation (physics, world clock, later NPCs): the only one stepping it; streams snapshots | yes: to whoever has the game in front of them |
 
 A browser throttles a hidden tab (timers to ~1/s, after 5 min to 1/min; no requestAnimationFrame). A simulation run there

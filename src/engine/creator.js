@@ -4,11 +4,11 @@
 
 import { DEFAULT_LOOK } from './appearance.js';
 
-const KEY = 'cel-coop.look';
+import { saved, save as keep } from '../game/name.js';
 
 export const loadLook = () => {
 
-	try { return JSON.parse( localStorage.getItem( KEY ) ) ?? structuredClone( DEFAULT_LOOK ); } catch { return structuredClone( DEFAULT_LOOK ); }
+	try { return JSON.parse( saved( 'look' ) ) ?? structuredClone( DEFAULT_LOOK ); } catch { return structuredClone( DEFAULT_LOOK ); }
 
 };
 
@@ -42,7 +42,7 @@ export const BASES = {
 export function createCreator( { appearance, onClose = () => {}, onBase = null, onChange = () => {} } ) {
 
 	let look = appearance.apply( loadLook() );
-	const save = () => { try { localStorage.setItem( KEY, JSON.stringify( look ) ); } catch { /* private mode */ } onChange( look ); };
+	const save = () => { keep( 'look', JSON.stringify( look ) ); onChange( look ); };
 	const update = () => { look = appearance.apply( look ); save(); };
 	let loading = false;
 
