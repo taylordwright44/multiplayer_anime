@@ -279,16 +279,22 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 	const s = { phase: 0, gait: 0, run: 0, air: 0, fly: 0, yaw: 0, breath: 0, blinkT: 2, blink: 0, lastX: null, lastZ: null,
 		swim: 0, stroke: 0, swimMove: 0, crouch: 0, fight: 0, block: 0,
 		spd: 0, u: 0, idleT: 0, airT: null, airDur: 1, fallT: 0, fallW: 0, landT: null, landClip: null, airTotal: 0, swimT: 0, wasGround: true, vy: 0,
-		jumpClip: null, uc: 0, flyT: 0, lx: 0, lz: 1 };
+		jumpClip: null, uc: 0, flyT: 0, lx: 0, lz: 1, xf: 0, lastPunch: - 1, lastRoll: 0, rec: null, fist: 0, lastK: null };
 
 	// the clips (moves.js; `moves`: a clip set's URL): idle, walk, run (and sprint) by speed, the feet on the ground;
 	// a jump and a fall in the air, the jump's landing after. Without them (or flying) the procedural moves below
 	const clipBones = set ? set.bones.map( ( n ) => bone( n ) ?? null ) : null;
 	const pose = set && newPose( set ), tmp = set && newPose( set ), part = set && newPose( set ), proc = set && newPose( set ), side = set && newPose( set );
+	// the pose last put on the bones, and one held to fade out of (a move starting: the punch, the roll)
+	const last = set && newPose( set ), from = set && newPose( set ), meas = set && newPose( set );
+	const XFADE = 0.12; // (s)
+	const crossfade = () => { from.q.set( last.q ); from.h.set( last.h ); s.xf = 1; };
 	const C = set?.clips ?? {};
 	const gaits = [ C.walk, C.run, C.sprint ].filter( Boolean ); // (by speed: their clips' own speeds rise in that order)
 	const restHips = B.hips.position.clone();
 	const upper = set && upperBody( set );
+	const iHips = set ? set.bones.indexOf( 'hips' ) : - 1, iSpine = set ? set.bones.indexOf( 'spine' ) : - 1;
+	const qa = new THREE.Quaternion(), qb = new THREE.Quaternion(), qc = new THREE.Quaternion(), Y_AXIS = new THREE.Vector3( 0, 1, 0 ), qd = new THREE.Quaternion();
 	const v0 = vrm.meta?.metaVersion === '0', flip = v0 ? - 1 : 1, yaw0 = v0 ? Math.PI : 0;
 	const R = ( b, x = 0, y = 0, z = 0 ) => { if ( b ) b.rotation.set( x * flip, y, z * flip ); };
 	// toward a pose by w (0: as posed so far, 1: the pose): the moves are layered over the walk, run and the rest
@@ -302,6 +308,45 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 	let thighL = 0.42, shinL = 0.42; // (measured from the model below)
 	let height = 1; // (the whole model's scale: appearance.js)
 	const pivot = new THREE.Vector3();
+
+	// a punch's pose at time t (K: the clip, or the clip mirrored for the other fist: the whole body, so it stays
+	// one body — the feet shift to the other stance, faded over like any change of move)
+	const punchPose = ( out, K, mirror, t ) => sample( out, K, t, false );
+	// on THIS model (bodies and arms differ from the clip's; measured once each, posing the model), as yaws (0: straight
+	// ahead): where a punch's fist points at its strike (upper arm → hand), and where the chest faces in the guard
+	// (square to the shoulders' line)
+	const aims = new Map();
+	const fistYaw = ( K, mirror ) => measure( K, mirror, 'fist' );
+	const guardYaw = ( K, mirror ) => measure( K, mirror, 'guard' );
+	const measure = ( K, mirror, what ) => {
+
+		const key = what + ( mirror ? 'm' : 'o' );
+		if ( aims.has( key ) ) return aims.get( key );
+		applyPose( punchPose( meas, K, mirror, what === 'fist' ? K.strike : 0 ) );
+		const rot = vrm.scene.rotation.clone(), pos = vrm.scene.position.clone(), sc = vrm.scene.scale.clone();
+		vrm.scene.rotation.set( 0, yaw0, 0 ); vrm.scene.position.set( 0, 0, 0 ); vrm.scene.scale.setScalar( 1 );
+		vrm.humanoid.update(); vrm.scene.updateMatrixWorld( true );
+		const hand = K.hand, raw = ( n ) => vrm.humanoid.getRawBoneNode( n ).getWorldPosition( new THREE.Vector3() );
+		let y;
+		if ( what === 'fist' ) { const d = raw( hand + 'Hand' ).sub( raw( hand + 'UpperArm' ) ); y = Math.atan2( d.x, d.z ); }
+		else { const d = raw( 'rightShoulder' ).sub( raw( 'leftShoulder' ) ); y = Math.atan2( d.z, - d.x ); }
+		vrm.scene.rotation.copy( rot ); vrm.scene.position.copy( pos ); vrm.scene.scale.copy( sc );
+		aims.set( key, y );
+		return y;
+
+	};
+	// a pose onto the bones (a VRM 0.x: x and z flipped)
+	const applyPose = ( P ) => {
+
+		for ( let b = 0; b < clipBones.length; b ++ ) {
+
+			const n = clipBones[ b ];
+			if ( n ) n.quaternion.set( P.q[ b * 4 ] * flip, P.q[ b * 4 + 1 ], P.q[ b * 4 + 2 ] * flip, P.q[ b * 4 + 3 ] );
+
+		}
+		B.hips.position.set( restHips.x + P.h[ 0 ] * hipsY * flip, P.h[ 1 ] * hipsY, restHips.z + P.h[ 2 ] * hipsY * flip );
+
+	};
 
 	// the clips' pose for this frame, onto the bones (over the procedural one while flying, by s.fly)
 	const poseFromClips = ( dt, p, ground, swim, speed, dist ) => {
@@ -443,22 +488,59 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 		// The upper body always; the legs and hips too standing still (moving, the gait keeps them)
 		if ( C.punch && s.fight > 1e-3 ) {
 
-			const a = p.act ?? {}, fist = a.side < 0 ? 'left' : 'right';
-			const K = C.punch.hand === fist ? C.punch : mirrored( set, C.punch );
+			// the clip punches with one fist (K0.hand); the other's punch is it mirrored. The guard (blocking, between
+			// punches) is always the clip's own; a change of clip fades over
+			const a = p.act ?? {}, fist = a.side < 0 ? 'left' : 'right', K0 = C.punch;
+			const active = a.punch >= 0 || s.rec !== null, mirror = active && fist !== K0.hand;
+			const K = mirror ? mirrored( set, K0 ) : K0;
+			if ( K !== s.lastK ) { if ( s.lastK ) crossfade(); s.lastK = K; if ( a.punch < 0 ) s.rec = null; }
+			// the fist goes out a little quicker than the clip (in the first 35 % of the punch's time), comes back at the
+			// clip's own pace; what's left of the way back when the punch is over plays on after it (s.rec)
 			let t = 0;
 			if ( a.punch >= 0 ) {
 
-				const u = Math.min( a.punch / a.punchT, 1 );
-				t = u < 0.35 ? K.start + ( K.strike - K.start ) * ( u / 0.35 ) : K.strike + ( K.duration - K.strike ) * ( ( u - 0.35 ) / 0.65 );
+				const u = Math.min( a.punch / a.punchT, 1 ), tp = a.punchT;
+				t = u < 0.35 ? K.start + ( K.strike - K.start ) * ( u / 0.35 ) : Math.min( K.duration, K.strike + ( u - 0.35 ) * tp );
+				s.rec = t;
+
+			} else if ( s.rec !== null ) {
+
+				s.rec += dt;
+				if ( s.rec >= K.duration ) s.rec = null; else t = s.rec;
 
 			}
-			const f = s.fight * ( 1 - s.swim );
-			blendSplit( tmp, sample( pose, K, t, false ), upper, f, f * ( 1 - g ) * ( ground ? 1 : 0 ) );
+			const fp = punchPose( pose, K, mirror, t );
+			// turned so the guard faces straight ahead (its chest: guardYaw) and the fist lands straight ahead (fistYaw),
+			// easing from one to the other toward the strike and back
+			const e = t <= K.strike ? THREE.MathUtils.smoothstep( t, K.start, K.strike ) : 1 - THREE.MathUtils.smoothstep( t, K.strike, K.duration );
+			if ( iHips >= 0 ) {
+
+				const c = - ( fistYaw( K, mirror ) * e + guardYaw( K, mirror ) * ( 1 - e ) ), cs = Math.cos( c ), sn = Math.sin( c );
+				qa.setFromAxisAngle( Y_AXIS, c ); qb.fromArray( fp.q, iHips * 4 ).premultiply( qa ).toArray( fp.q, iHips * 4 );
+				const hx = fp.h[ 0 ], hz = fp.h[ 2 ];
+				fp.h[ 0 ] = hx * cs + hz * sn; fp.h[ 2 ] = - hx * sn + hz * cs;
+
+			}
+			if ( a.punch >= 0 && ( s.lastPunch < 0 || a.punch < s.lastPunch ) ) crossfade(); // (a new punch)
+			const f = s.fight * ( 1 - s.swim ), fLow = f * ( 1 - g ) * ( ground ? 1 : 0 );
+			// moving, the hips stay the gait's (or partly): the punch's hips turn (into the strike, and the facing
+			// corrections above) goes to the spine instead, so the upper body is where the standing punch has it —
+			// spine' = hips_actual⁻¹ × hips_punch × spine_punch
+			if ( fLow < 1 - 1e-3 && iHips >= 0 && iSpine >= 0 ) {
+
+				qb.fromArray( fp.q, iHips * 4 );
+				qc.fromArray( tmp.q, iHips * 4 ).slerp( qb, fLow ); // (the hips as they'll be)
+				qd.fromArray( fp.q, iSpine * 4 ).premultiply( qb ).premultiply( qc.invert() ).toArray( fp.q, iSpine * 4 );
+
+			}
+			blendSplit( tmp, fp, upper, f, fLow );
 
 		}
 
 		// the dodge roll: the rolling clip from where the hips go down to where they're back up, over the roll's time
 		const a = p.act ?? {};
+		if ( C.roll && a.roll > 0 && ! ( s.lastRoll > 0 ) ) crossfade();
+		s.lastPunch = a.punch ?? - 1; s.lastRoll = a.roll ?? 0;
 		if ( C.roll && a.roll > 0 ) {
 
 			const R = C.roll, t = 1 - a.roll / a.rollT;
@@ -487,14 +569,11 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 
 		}
 
-		// onto the bones (a VRM 0.x: x and z flipped)
-		for ( let b = 0; b < clipBones.length; b ++ ) {
+		// fading out of where she was when a move started
+		if ( s.xf > 0 ) { blend( tmp, from, s.xf ); s.xf = Math.max( 0, s.xf - dt / XFADE ); }
+		last.q.set( tmp.q ); last.h.set( tmp.h );
 
-			const n = clipBones[ b ];
-			if ( n ) n.quaternion.set( tmp.q[ b * 4 ] * flip, tmp.q[ b * 4 + 1 ], tmp.q[ b * 4 + 2 ] * flip, tmp.q[ b * 4 + 3 ] );
-
-		}
-		B.hips.position.set( restHips.x + tmp.h[ 0 ] * hipsY * flip, tmp.h[ 1 ] * hipsY, restHips.z + tmp.h[ 2 ] * hipsY * flip );
+		applyPose( tmp );
 
 	};
 
@@ -536,7 +615,8 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 		s.stroke += dt * ( 2.2 + s.swimMove * 2.4 );
 		s.crouch = damp( s.crouch, a.crouch ? 1 : 0, 12, dt );
 		const punching = a.punch >= 0;
-		s.fight = damp( s.fight, punching || a.block ? 1 : 0, punching ? 30 : 8, dt );
+		// (a punch: at once — the punch itself fades in from where she was, poseFromClips' crossfade; blocking eases in)
+		s.fight = punching && set?.clips.punch ? 1 : damp( s.fight, punching || a.block || s.rec !== null ? 1 : 0, punching ? 14 : 8, dt );
 		s.block = damp( s.block, a.block ? 1 : 0, 18, dt );
 		s.fly = damp( s.fly, p.fly ? 1 : 0, 6, dt );
 		// stride: one full cycle (two steps) per ~1.5 m walking, ~2.6 m running
@@ -661,7 +741,8 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 		}
 
 		// fists
-		const fist = Math.max( s.fight * ( 1 - sw2 ), a.roll > 0 ? 1 : 0 );
+		s.fist = damp( s.fist, Math.max( s.fight * ( 1 - sw2 ), a.roll > 0 ? 1 : 0 ), 14, dt ); // (curling and opening over ~0.15 s)
+		const fist = s.fist;
 		if ( set ) { // (toward the fist from the clip's hands)
 
 			for ( const [ b, sg ] of fingers ) P( b, fist, 0, 0, sg * 1.25 );

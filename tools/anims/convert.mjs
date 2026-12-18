@@ -110,7 +110,7 @@ function convert( file, name ) {
 	const action = mixer.clipAction( clip ); action.setLoop( THREE.LoopOnce ); action.clampWhenFinished = true; action.play();
 	const out = { duration: r4( clip.duration ), fps, frames, bones: {}, hips: [] };
 	for ( const m of rest.keys() ) out.bones[ MAP[ m ] ] = [];
-	const hp = [], fz = [], fy = [], hz = [];
+	const hp = [], fz = [], fy = [], hz = [], aimAt = [];
 	const chestN = node( 'Spine2' ) ?? node( 'Spine1' ), handN = { left: node( 'LeftHand' ), right: node( 'RightHand' ) };
 	for ( let i = 0; i < frames; i ++ ) {
 
@@ -129,6 +129,9 @@ function convert( file, name ) {
 		fy.push( [ l.y, rr.y ] );
 		const ch = chestN.getWorldPosition( new THREE.Vector3() );
 		hz.push( { left: handN.left.getWorldPosition( new THREE.Vector3() ).z - ch.z, right: handN.right.getWorldPosition( new THREE.Vector3() ).z - ch.z } );
+		// each fist's direction from its shoulder, as a yaw (0: straight ahead, +Z)
+		const dir = ( h, sh ) => { const d = handN[ h ].getWorldPosition( new THREE.Vector3() ).sub( node( sh ).getWorldPosition( new THREE.Vector3() ) ); return Math.atan2( d.x, d.z ); };
+		aimAt.push( { left: dir( 'left', 'LeftArm' ), right: dir( 'right', 'RightArm' ) } );
 
 	}
 	// facing backwards (the hips' forward, on average): the whole clip turned half round (hips rotation and travel)
@@ -208,13 +211,14 @@ function convert( file, name ) {
 		let i0 = k;
 		while ( i0 > 0 && e[ i0 - 1 ] > 0.1 * e[ k ] ) i0 --;
 		out.hand = hand; out.start = r4( i0 / fps ); out.strike = r4( k / fps );
+		out.aim = r4( aimAt[ k ][ hand ] ); // (the fist's yaw at the strike: character.js turns the punch by −aim, so it goes straight)
 
 	}
 	console.log( `  ${ name.padEnd( 8 ) } ${ file.split( '/' ).pop().padEnd( 26 ) } ${ out.duration.toFixed( 2 ) } s, ${ Object.keys( out.bones ).length } bones` +
 		( loco ? `, stride ${ ( out.stride * H / 100 ).toFixed( 2 ) } m (motion's scale), left foot forward at ${ out.phase }` : '' ) +
 		( out.takeoff !== undefined ? `, off the ground ${ out.takeoff }–${ out.land } s` : out.land !== undefined ? `, lands at ${ out.land } s` : '' ) +
 		( out.end !== undefined ? `, down ${ out.start }–${ out.end } s` : '' ) + ( out.turned ? ', turned round' : '' ) +
-		( out.hand ? `, ${ out.hand } fist out from ${ out.start } s, furthest at ${ out.strike } s` : '' ) );
+		( out.hand ? `, ${ out.hand } fist out from ${ out.start } s, furthest at ${ out.strike } s, aimed ${ ( out.aim * 180 / Math.PI ).toFixed( 0 ) }° off straight` : '' ) );
 	return out;
 
 }
