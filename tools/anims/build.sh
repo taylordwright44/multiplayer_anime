@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds public/anims/female.json and male.json from the Mixamo downloads (FBX Binary, Without Skin, 30 fps):
 #   tools/anims/build.sh [dir]      (dir: default ~/Downloads/mixamo)
+#   then tools/anims/seal.sh, which encrypts them for the repository and the deploy (see there)
 # The dir holds "Female Locomotion Pack.zip", "Male Locomotion Pack.zip" and the single clips, as Mixamo names them.
 set -euo pipefail
 SRC="${1:-$HOME/Downloads/mixamo}"

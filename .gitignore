@@ -2,5 +2,8 @@ node_modules/
 dist/
 .DS_Store
 
-# animation clips made from Mixamo downloads (tools/anims/build.sh): not redistributed in this repository
+# animation clips made from Mixamo downloads (tools/anims/build.sh): not redistributed in this repository, only kept
+# encrypted (tools/anims/clips.tar.gz.enc: seal.sh), unpacked by the deploy
 public/anims/
+# the key the clips are sealed with (tools/anims/seal.sh): kept out of the repository
+tools/anims/.key

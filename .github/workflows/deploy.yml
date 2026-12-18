@@ -26,6 +26,17 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # the Mixamo clips: kept in the repository only encrypted (tools/anims/seal.sh); unpacked with the repository
+      # secret ANIMS_KEY. Without it, the game is built without them (the characters' procedural moves)
+      - name: Unpack the animation clips
+        env:
+          ANIMS_KEY: ${{ secrets.ANIMS_KEY }}
+        run: |
+          if [ -z "$ANIMS_KEY" ]; then echo "::warning::no ANIMS_KEY secret: built without the animation clips"; exit 0; fi
+          printf '%s\n' "$ANIMS_KEY" > "$RUNNER_TEMP/anims.key"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass file:"$RUNNER_TEMP/anims.key" -in tools/anims/clips.tar.gz.enc | tar xzf - -C public
+          rm "$RUNNER_TEMP/anims.key"
+          ls -la public/anims
       - run: npm test
       - run: npm run build
       - uses: actions/upload-pages-artifact@v3
