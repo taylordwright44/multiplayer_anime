@@ -18,6 +18,7 @@ const COLORS = [ 0x6cd64a, 0x2fa58a, 0xe8a040, 0x8a7fa8, 0x9fd8f0 ];
 const R = SLIME_R;
 const BAR_SHOW = 5; // (s after a hit)
 const DROPS = 8, GRAVITY = 16;
+const POOL = 24; // (slimes drawn at once, at most: npcs.js caps them at 20)
 
 export function createSlimes( scene, heightAt ) {
 
@@ -64,26 +65,29 @@ export function createSlimes( scene, heightAt ) {
 	const shown = new Map(); // id → a drawn slime
 	const pool = [];
 	const take = () => pool.pop() ?? make();
-	const give = ( d ) => { d.root.visible = d.bar.visible = false; pool.push( d ); };
+	// (put away shrunk to nothing, never hidden or removed: the meshlet pipeline rebuilds all its culling buffers when
+	// what it draws changes — objects, or the materials they're drawn with — a frame of up to half a second. So every
+	// slime, drop and bar there'll be is made at the start, each material kept in use by one, and they're only moved)
+	const hide = ( o ) => o.scale.setScalar( 1e-4 );
+	const give = ( d ) => { hide( d.root ); hide( d.bar ); pool.push( d ); };
+	for ( let i = 0; i < POOL; i ++ ) give( make() );
 
 	// (each material drawn once at the start, tiny, out of the way: its shader built then, not when the first comes)
-	const warm = COLORS.map( ( _, k ) => { const d = make(); d.body.material = mats[ k ]; d.root.scale.setScalar( 1e-3 ); d.bar.scale.setScalar( 1e-3 ); return d; } );
-	warm[ 0 ].body.material = flashMat;
-	let warmT = 3;
+	// (and one of each material, kept for good: its batch never goes away)
+	const warm = [ ...mats, flashMat ].map( ( mat ) => { const d = make(); d.body.material = mat; hide( d.root ); hide( d.bar ); return d; } );
 
 	// a death: the drops flying (pooled meshes)
-	const drops = [];
+	const drops = Array.from( { length: DROPS * 3 }, ( _, i ) => { const m = new THREE.Mesh( dropGeo, mats[ i % mats.length ] ); m.castShadow = true; hide( m ); scene.add( m ); return { m, life: 0, v: new THREE.Vector3() }; } );
 	const burst = ( v ) => {
 
 		for ( let i = 0; i < DROPS; i ++ ) {
 
 			let d = drops.find( ( q ) => q.life <= 0 );
-			if ( ! d ) { d = { m: new THREE.Mesh( dropGeo, mats[ 0 ] ), life: 0, v: new THREE.Vector3() }; d.m.castShadow = true; scene.add( d.m ); drops.push( d ); }
+			if ( ! d ) return; // (all in the air already)
 			const a = Math.random() * Math.PI * 2, s = 1.5 + Math.random() * 2.5;
 			d.m.material = mats[ v.kind ];
 			d.m.position.set( v.x, v.y + R * v.size * 0.6, v.z );
 			d.m.scale.setScalar( v.size * ( 0.7 + Math.random() * 0.6 ) );
-			d.m.visible = true;
 			d.v.set( Math.sin( a ) * s, 3 + Math.random() * 3, Math.cos( a ) * s );
 			d.life = 0.9 + Math.random() * 0.4;
 
@@ -96,8 +100,7 @@ export function createSlimes( scene, heightAt ) {
 	const update = ( dt, view, camera ) => {
 
 		dt = Math.min( dt, 0.05 );
-		if ( warmT > 0 && ( warmT -= dt ) <= 0 ) for ( const d of warm ) { scene.remove( d.root, d.bar ); }
-		else if ( warmT > 0 ) for ( const d of warm ) { d.root.position.copy( camera.position ).y -= 3; d.bar.position.copy( d.root.position ); }
+		for ( const d of warm ) { d.root.position.copy( camera.position ).y -= 3; d.bar.position.copy( d.root.position ); } // (near: drawn, so built)
 
 		const seen = new Set();
 		for ( const v of view ) {
@@ -106,7 +109,6 @@ export function createSlimes( scene, heightAt ) {
 			let d = shown.get( v.id );
 			if ( ! d ) { d = take(); d.id = v.id; d.hp = v.hp; d.sy = 1; d.vy = 0; d.lastY = v.y; d.lastVy = 0; d.flashT = 0; d.barT = 0; d.dead = 0; shown.set( v.id, d ); }
 			if ( d.kind !== v.kind ) { d.kind = v.kind; d.body.material = mats[ v.kind ]; }
-			d.root.visible = true;
 			if ( v.hp < d.hp ) { d.flashT = 0.12; d.barT = BAR_SHOW; }
 			d.hp = v.hp;
 
@@ -119,7 +121,7 @@ export function createSlimes( scene, heightAt ) {
 				d.root.position.set( v.x, heightAt( v.x, v.z ), v.z );
 				d.root.scale.set( v.size * ( 1 + 0.7 * k ) * g, v.size * ( 1 - 0.85 * k ) * g + 1e-3, v.size * ( 1 + 0.7 * k ) * g );
 				d.jelly.scale.set( 1, 1, 1 );
-				d.bar.visible = false;
+				hide( d.bar );
 				continue;
 
 			}
@@ -148,8 +150,10 @@ export function createSlimes( scene, heightAt ) {
 
 			// the bar: over it, facing the camera, a while after a hit
 			d.barT -= dt;
-			d.bar.visible = d.barT > 0 && v.hp < v.max;
-			if ( d.bar.visible ) {
+			if ( ! ( d.barT > 0 && v.hp < v.max ) ) hide( d.bar );
+			else {
+
+				d.bar.scale.setScalar( 1 );
 
 				d.bar.position.set( v.x, v.y + R * v.size * 1.6 * d.sy + 0.35, v.z );
 				d.bar.quaternion.copy( camera.quaternion );
@@ -169,7 +173,7 @@ export function createSlimes( scene, heightAt ) {
 			const g = heightAt( d.m.position.x, d.m.position.z );
 			if ( d.m.position.y < g ) { d.m.position.y = g; d.v.multiplyScalar( 0.3 ); d.v.y = 0; }
 			if ( d.life < 0.3 ) d.m.scale.multiplyScalar( Math.max( 0, 1 - dt * 8 ) );
-			if ( d.life <= 0 ) d.m.visible = false;
+			if ( d.life <= 0 ) hide( d.m );
 
 		}
 

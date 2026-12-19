@@ -244,7 +244,7 @@ export function createCamp( world ) {
 	emberMat.colorNode = color( 0xffb040 ).mul( 1.6 ); emberMat.mrtNode = noLine;
 	const embers = Array.from( { length: 14 }, () => { const m = new THREE.Mesh( emberGeo, emberMat ); fire.add( m ); return { m, life: 0, v: new THREE.Vector3() }; } );
 	const smokeGeo = new THREE.IcosahedronGeometry( 1, 1 ), smokeMat = toon( { col: 0xdcd8d0, rimStrength: 0.4 } );
-	const puffs = Array.from( { length: 4 }, ( _, i ) => { const m = new THREE.Mesh( smokeGeo, smokeMat ); m.visible = false; fire.add( m ); return { m, life: - i * 0.7, max: 2.8, s: 0.6 + 0.4 * ( i % 2 ), side: i % 2 ? 1 : - 1 }; } );
+	const puffs = Array.from( { length: 4 }, ( _, i ) => { const m = new THREE.Mesh( smokeGeo, smokeMat ); m.scale.setScalar( 1e-4 ); fire.add( m ); return { m, life: - i * 0.7, max: 2.8, s: 0.6 + 0.4 * ( i % 2 ), side: i % 2 ? 1 : - 1 }; } );
 	// its light: warm, flickering, reaching ~10 m (no shadows)
 	const light = new THREE.PointLight( 0xff9a40, 4, 11, 1.6 );
 	light.position.set( 0, 0.9, 0 );
@@ -290,7 +290,6 @@ export function createCamp( world ) {
 			if ( p.life < 0 ) continue;
 			if ( p.life > p.max ) p.life = 0;
 			const f = p.life / p.max;
-			p.m.visible = true;
 			// (small, pale, drifting off sideways as they rise, and gone well before they'd stack into a column)
 			p.m.position.set( f * 1.1 * p.side + Math.sin( f * 6 ) * 0.1, 1.25 + f * 1.9, f * 0.5 + Math.cos( f * 5 ) * 0.1 );
 			p.m.scale.setScalar( p.s * 0.16 * Math.sin( Math.PI * f ) );

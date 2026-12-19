@@ -1120,11 +1120,13 @@ const SLAM = { bend: 0.6, yaw: - 0.3, arm: 0.45, drop: 0.12 };
 	}
 	const hold = ( name ) => {
 
-		if ( warmFrames > 0 && -- warmFrames === 0 ) for ( const parts of kit.values() ) for ( const g of parts ) { g.scale.copy( g.userData.scale ); g.visible = false; }
+		// (put away: shrunk to nothing, never hidden — the meshlet pipeline rebuilds all its culling buffers when an
+		// object leaves its render list and comes back: a frame of half a second; shrunk, only its matrix changes)
+		if ( warmFrames > 0 && -- warmFrames === 0 ) held.parts = [];
 		if ( warmFrames > 0 || held.name === name && held.parts.length === ( kit.get( name )?.length ?? 0 ) ) return;
-		for ( const g of held.parts ) g.visible = false;
+		for ( const g of held.parts ) g.scale.setScalar( 1e-4 );
 		held.name = name; held.parts = kit.get( name ) ?? [];
-		for ( const g of held.parts ) g.visible = true;
+		for ( const g of held.parts ) g.scale.copy( g.userData.scale );
 
 	};
 	/** the blade's tip and its grip (world), while a sword's held: where its blows land (game.js) */
