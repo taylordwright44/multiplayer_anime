@@ -30,6 +30,8 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
   smoke, a flickering light) and a small climbing wall, beside the crates and balls and the punching bag, so the
   physics, climbing and combat are on show before anyone leaves. The wall is part of the ground (`world.heightAt` is
   wrapped), so climbing, walking, the physics and the slimes' paths all treat it as terrain.
+  Near the fire a prompt offers a seat (**F**, or tap it): she turns to the fire and sits on the ground (Mixamo's
+  *Standing Up* played backwards, then *Sitting Idle*), healing four times as fast; moving, jumping or F stands her up.
 - **Slimes:** they turn up around the players (more at night), coloured by where they spawned: meadow green,
   forest teal, desert orange, rock purple, snow blue (tougher and harder-hitting the rockier and colder). They sit
   about until you come within ~9 m, then hop after you (around trees, rocks, water and cliffs: A* over a 1 m grid,

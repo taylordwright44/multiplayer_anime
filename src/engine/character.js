@@ -46,6 +46,9 @@ export const PHYSICS = {
 const GRAVITY = 16;
 // in the air longer than this (s): she lands hard (the hard landing clip, where the set has one)
 export const HARD_FALL = 1.5;
+// sitting on the ground (act.sit, game.js): the stand-up clip's part with the motion in it (s), played backwards to
+// sit down (down × its speed) and forwards to stand (up ×); the sitting idle between
+export const SIT = { from: 0.6, to: 4.25, down: 1.6, up: 1.4 };
 
 const damp = ( a, b, rate, dt ) => a + ( b - a ) * ( 1 - Math.exp( - rate * dt ) );
 const angleDamp = ( a, b, rate, dt ) => { const d = Math.atan2( Math.sin( b - a ), Math.cos( b - a ) ); return a + d * ( 1 - Math.exp( - rate * dt ) ); };
@@ -766,6 +769,20 @@ const SLAM = { bend: 0.6, yaw: - 0.3, arm: 0.45, drop: 0.12 };
 			blend( tmp, proc, s.fly );
 
 		}
+
+		// sitting (act.sit: 1 sitting down — the stand-up clip backwards, 2 sitting — its idle, 3 standing up — the
+		// clip forwards; act.sitT s into each), over the whole body; each change fades over
+		if ( a.sit > 0 && C.standUp && C.sitIdle ) {
+
+			if ( a.sit !== s.sitWas ) { crossfade(); s.sitWas = a.sit; s.sitIdleT = 0; }
+			const U = C.standUp, t0 = SIT.from, t1 = Math.min( SIT.to, U.duration - 1e-3 ), t = a.sitT ?? 0;
+			let sp;
+			if ( a.sit === 1 ) sp = sample( pose, U, Math.max( t0, t1 - t * SIT.down ), false );
+			else if ( a.sit === 3 ) sp = sample( pose, U, Math.min( t1, t0 + t * SIT.up ), false );
+			else { s.sitIdleT += dt; sp = sample( pose, C.sitIdle, s.sitIdleT ); }
+			blend( tmp, sp, 1 );
+
+		} else if ( s.sitWas ) { crossfade(); s.sitWas = 0; }
 
 		// dying (act.down: out of hit points, game.js): the set's death — a weapon's own, one of its two (act.dieV) — at
 		// act.downT s since she fell, held on its last frame; over everything else

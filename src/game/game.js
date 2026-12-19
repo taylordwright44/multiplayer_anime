@@ -30,7 +30,7 @@ import { MeshletDrawingPipeline } from 'three/addons/pipelines/MeshletDrawingPip
 import { createDevice } from '../engine/lib/device.js';
 import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import { GodRays } from '../engine/lib/godrays.js';
-import { loadCharacter, HARD_FALL } from '../engine/character.js';
+import { loadCharacter, HARD_FALL, SIT } from '../engine/character.js';
 import { BASE } from '../engine/paths.js';
 import { isTouch, setupTouch } from '../engine/touch.js';
 import { runBenchmark } from '../engine/bench.js';
@@ -819,7 +819,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		// the moves (character.js poses them): crouch (C held, or the touch button), a dodge roll (Z: s left of it,
 		// its direction), punches (left click: s since it began, which fist), a block (right button held)
 		act: { crouch: false, crouchToggle: false, roll: 0, rollT: 0.62, rx: 0, rz: 0, punch: - 1, punchT: 0.36, side: 1, block: false, stun: 0,
-			weapon: 'fists', combo: 0, strike: - 1, hit: - 1, lastAttack: - 9, plunge: - 1, plRate: 0, plState: null, plT: null, slam: 0, climb: 0, climbPitch: 0, climbT: 0, down: 0, downT: 0, dieV: 0 }, airT: 0, climb: null, peakY: null };
+			weapon: 'fists', combo: 0, strike: - 1, hit: - 1, lastAttack: - 9, plunge: - 1, plRate: 0, plState: null, plT: null, slam: 0, climb: 0, climbPitch: 0, climbT: 0, down: 0, downT: 0, dieV: 0, sit: 0, sitT: 0 }, airT: 0, climb: null, peakY: null };
 	// swimming: in water deeper than this (m), she floats there (her feet this far down), not wading
 	const SWIM_DEPTH = 1.3;
 	const STUN = 1.0; // (s: after a hard landing)
@@ -965,6 +965,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		if ( downed ) { a.block = false; a.crouchToggle = false; a.punch = - 1; a.strike = - 1; a.roll = 0; a.plunge = - 1; a.plState = null; if ( player.climb ) endClimb( true ); }
 		for ( let i = pendingHits.length - 1; i >= 0; i -- ) if ( ( pendingHits[ i ].t -= dt ) <= 0 ) { pendingHits[ i ].f(); pendingHits.splice( i, 1 ); }
 		slimeHits();
+		sitStep( dt );
 		a.crouch = ! player.fly && ! player.swim && ! downed && ( k.has( 'KeyC' ) || a.crouchToggle );
 		// stunned (a hard landing: down on one knee, getting up): no moving, jumping, punching, blocking or rolling
 		if ( a.stun > 0 ) { a.stun = Math.max( 0, a.stun - dt ); a.block = false; a.crouchToggle = false; }
@@ -996,7 +997,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		// keys: full speed; the touch joystick (touch.js): as far as it's tilted (a small dead zone)
 		let amount = fx || fz ? 1 : 0;
 		if ( ! amount && st ) { const m = Math.hypot( st.x, st.y ); if ( m > 0.12 ) { fx = st.x; fz = st.y; amount = Math.min( 1, ( m - 0.12 ) / 0.8 ); } }
-		if ( stunned || downed || a.plState === 'recover' && a.plunge < ( a.plT?.strike ?? 0 ) + ( a.plT?.hold ?? 0 ) + 0.2 ) amount = 0; // (the jumping slash's landing: rooted a moment)
+		if ( stunned || downed || a.sit > 0 || a.plState === 'recover' && a.plunge < ( a.plT?.strike ?? 0 ) + ( a.plT?.hold ?? 0 ) + 0.2 ) amount = 0; // (the jumping slash's landing: rooted a moment)
 		if ( run && amount > 0 && ! player.fly && ! player.swim && ! player.climb && player.onGround ) vitals.drain( COST.run * amount, dt );
 		const len = Math.hypot( fx, fz ) || 1, s = Math.sin( player.yaw ), c = Math.cos( player.yaw );
 		let mx, mz; // (this frame's step along the ground)
@@ -1050,7 +1051,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		} else {
 
-			if ( player.onGround && ! player.swim && a.roll <= 0 && ! stunned && ! downed && a.plunge < 0 && k.has( 'Space' ) && vitals.use( COST.jump ) ) { player.vy = 5.8; player.onGround = false; }
+			if ( player.onGround && ! player.swim && a.roll <= 0 && ! stunned && ! downed && ! ( a.sit > 0 ) && a.plunge < 0 && k.has( 'Space' ) && vitals.use( COST.jump ) ) { player.vy = 5.8; player.onGround = false; }
 			player.vy -= 16 * dt;
 			// the step: through what's around her (mover.js: slides along it, steps up onto it, stands on it)
 			let onThing = false;
@@ -1227,7 +1228,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		const a = player.act;
 		if ( ! hero || player.fly || player.swim || player.climb || a.roll > 0 || a.stun > 0 || a.hit >= 0 && a.hit < 0.4 || a.plunge >= 0 ) return;
-		if ( a.down > 0 || vitals.exhausted ) return;
+		if ( a.down > 0 || a.sit > 0 || vitals.exhausted ) return;
 		if ( ! player.onGround && player.airT > 0.05 && startPlunge() ) { vitals.use( COST.plunge ); return; } // (in the air: the jumping slash)
 		const now = performance.now() / 1000;
 		if ( a.punch >= 0 ) { if ( a.punch < a.punchT * 0.7 ) return; a.lastAttack = now; } // (late in a swing: the next one, at once)
@@ -1392,6 +1393,65 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 	};
 
+	// sitting by the campfire (camp.js): close to it, on foot and doing nothing else, F (or the prompt) sits her down on
+	// the ground facing it — moved onto a seat a little way out, on her side of it; moving, jumping or F again stands
+	// her up. The clips: character.js (SIT). Resting there heals (vitals.js)
+	const SEAT = { near: 3.1, at: 1.9 };
+	const sitDown = ( SIT.to - SIT.from ) / SIT.down, standUp = ( SIT.to - SIT.from ) / SIT.up;
+	const nearFire = () => Math.hypot( player.x - camp.fire.x, player.z - camp.fire.z ) < SEAT.near;
+	const canSit = () => {
+
+		const a = player.act;
+		return nearFire() && ! player.climb && ! player.fly && ! player.swim && player.onGround && ! ( a.down > 0 ) && a.punch < 0 && a.roll <= 0 && a.plunge < 0 && a.stun <= 0 && ! a.block && ! ( a.sit > 0 ) && !! hero;
+
+	};
+	const toggleSit = () => {
+
+		const a = player.act;
+		if ( a.sit === 2 ) { a.sit = 3; a.sitT = 0; return; }
+		if ( ! canSit() ) return;
+		let dx = player.x - camp.fire.x, dz = player.z - camp.fire.z;
+		const l = Math.hypot( dx, dz ) || 1; dx /= l; dz /= l;
+		const x1 = camp.fire.x + dx * SEAT.at, z1 = camp.fire.z + dz * SEAT.at;
+		player.seat = { x0: player.x, z0: player.z, x1, z1, yaw: Math.atan2( - dx, - dz ) };
+		a.sit = 1; a.sitT = 0; a.crouchToggle = false;
+
+	};
+	const sitStep = ( dt ) => {
+
+		const a = player.act;
+		if ( ! ( a.sit > 0 ) ) return;
+		a.sitT += dt;
+		const k = player.keys, st = player.stick;
+		const moving = [ 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space' ].some( ( c ) => k.has( c ) ) || ( st && Math.hypot( st.x, st.y ) > 0.3 );
+		// (knocked about, out of hit points, flying: up at once)
+		if ( a.down > 0 || player.fly || shoves.speed > 1.5 ) { a.sit = 0; a.sitT = 0; return; }
+		if ( a.sit === 1 ) {
+
+			const S = player.seat, f = THREE.MathUtils.smoothstep( a.sitT, 0, 0.5 );
+			player.x = S.x0 + ( S.x1 - S.x0 ) * f; player.z = S.z0 + ( S.z1 - S.z0 ) * f;
+			if ( a.sitT >= sitDown ) { a.sit = 2; a.sitT = 0; }
+
+		} else if ( a.sit === 2 ) { if ( moving ) { a.sit = 3; a.sitT = 0; } }
+		else if ( a.sitT >= standUp ) { a.sit = 0; a.sitT = 0; }
+
+	};
+	const prompt = document.createElement( 'button' );
+	prompt.id = 'prompt'; prompt.hidden = true;
+	for ( const t of [ 'pointerdown', 'mousedown' ] ) prompt.addEventListener( t, ( e ) => e.stopPropagation() );
+	prompt.addEventListener( 'click', ( e ) => { e.stopPropagation(); toggleSit(); } );
+	document.body.appendChild( prompt );
+	let promptText = '';
+	const updatePrompt = () => {
+
+		const a = player.act, text = a.sit === 2 ? 'Stand up' : ! a.sit && canSit() ? 'Sit by the fire' : '';
+		if ( text === promptText ) return;
+		promptText = text;
+		prompt.hidden = ! text;
+		if ( text ) prompt.innerHTML = `${ touch ? '' : '<kbd>F</kbd>' }${ text }`;
+
+	};
+
 	// (a blow's reach: in front of the swinger, within the weapon's reach and a wide arc, about level)
 	const inReach = ( x, y, z, yaw, w, tx, ty, tz, r = 0.3 ) => {
 
@@ -1478,7 +1538,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 			const a = player.act;
 			if ( a.weapon !== 'fists' ) { attack(); return; }
-			if ( player.fly || player.swim || a.roll > 0 || a.stun > 0 || ( a.punch >= 0 && a.punch < a.punchT * 0.6 ) || ! vitals.use( COST.punch ) ) return;
+			if ( player.fly || player.swim || a.roll > 0 || a.stun > 0 || a.sit > 0 || ( a.punch >= 0 && a.punch < a.punchT * 0.6 ) || ! vitals.use( COST.punch ) ) return;
 			a.punch = 0; a.side = - a.side; a.punchT = 0.36;
 			// a crate or ball in front of her, within reach: knocked away (whoever runs the world does it)
 			const y = hero?.yaw ?? player.yaw + Math.PI, fx = Math.sin( y ), fz = Math.cos( y );
@@ -1503,7 +1563,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		roll: () => {
 
 			const a = player.act;
-			if ( player.fly || player.swim || player.climb || ! player.onGround || a.roll > 0 || a.stun > 0 || a.plunge >= 0 || ! vitals.use( COST.roll ) ) return;
+			if ( player.fly || player.swim || player.climb || ! player.onGround || a.roll > 0 || a.stun > 0 || a.plunge >= 0 || a.sit > 0 || ! vitals.use( COST.roll ) ) return;
 			// toward where she's steered (keys or stick, relative to the camera), else the way she faces
 			const k = player.keys, st = player.stick;
 			let fx = ( k.has( 'KeyD' ) ? 1 : 0 ) - ( k.has( 'KeyA' ) ? 1 : 0 ), fz = ( k.has( 'KeyS' ) ? 1 : 0 ) - ( k.has( 'KeyW' ) ? 1 : 0 );
@@ -1515,7 +1575,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			a.rx = rx / l; a.rz = rz / l; a.roll = a.rollT; a.punch = - 1;
 
 		},
-		block: ( on ) => { player.act.block = on && ! ( player.act.stun > 0 ) && ! ( player.act.down > 0 ); },
+		block: ( on ) => { player.act.block = on && ! ( player.act.stun > 0 ) && ! ( player.act.down > 0 ) && ! ( player.act.sit > 0 ); },
 		nextWeapon: () => equip( WEAPONS[ ( WEAPONS.indexOf( player.act.weapon ) + 1 ) % WEAPONS.length ] ),
 		crouch: () => { player.act.crouchToggle = ! player.act.crouchToggle; return player.act.crouchToggle; }
 	};
@@ -1776,7 +1836,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		[ '👁', 'third / first person' ], [ 'right side', 'look around' ], [ '💬', 'chat' ], [ '🎤', 'push to talk (hold)' ], [ '👥', 'players' ], [ 'minimap', 'the full map' ], [ '☰', 'this menu' ]
 	] : [
 		[ 'W A S D', 'move' ], [ 'Shift', 'run' ], [ 'Space', 'jump' ], [ 'C', 'crouch (hold)' ], [ 'Z', 'dodge roll' ], [ 'left click', 'punch / attack (in the air with the greatsword: a jumping slash)' ],
-		[ 'right click', 'block (hold)' ], [ 'E', 'weapon wheel (hold, point, let go; a tap: the next one)' ], [ '1 2 3', 'fists, sword & shield, greatsword' ], [ 'Q', 'lock on (Q again: let go; a flick of the mouse: the next target)' ], [ 'V', 'third / first person' ], [ 'M', 'the map' ], [ 'T', 'push to talk (hold)' ], [ 'Enter', 'chat' ], [ 'Tab', 'players' ], [ 'Esc', 'this menu' ]
+		[ 'right click', 'block (hold)' ], [ 'E', 'weapon wheel (hold, point, let go; a tap: the next one)' ], [ '1 2 3', 'fists, sword & shield, greatsword' ], [ 'Q', 'lock on (Q again: let go; a flick of the mouse: the next target)' ], [ 'V', 'third / first person' ], [ 'F', 'sit by the fire / stand up' ], [ 'M', 'the map' ], [ 'T', 'push to talk (hold)' ], [ 'Enter', 'chat' ], [ 'Tab', 'players' ], [ 'Esc', 'this menu' ]
 	];
 	for ( const [ k, what ] of keyRows ) {
 
@@ -2105,6 +2165,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			case 'KeyE': if ( ! e.repeat ) wheel.show(); break;
 			case 'Digit1': case 'Digit2': case 'Digit3': equip( WEAPONS[ + e.code.slice( 5 ) - 1 ] ); break;
 			case 'KeyV': setView( ! thirdPerson ); break;
+			case 'KeyF': if ( ! e.repeat ) toggleSit(); break;
 			case 'KeyT': if ( ! e.repeat ) talk( true ); break;
 
 		}
@@ -2276,6 +2337,9 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		// (aimed from her, not the camera over her shoulder: then A and D circle the target at the same distance)
 		if ( lockT ) player.yaw = turnToward( player.yaw, Math.atan2( player.x - lockT.pos.x, player.z - lockT.pos.z ), 10, dt );
 		else if ( recenter !== null ) { player.yaw = turnToward( player.yaw, recenter, 10, dt ); if ( Math.abs( Math.sin( ( player.yaw - recenter ) / 2 ) ) < 0.005 ) recenter = null; }
+		// (sitting down by the fire: the camera comes round behind her, a little to one side — her and the fire in view;
+		// once she's sat, it's free again)
+		else if ( player.act.sit === 1 && thirdPerson ) player.yaw = turnToward( player.yaw, player.seat.yaw + Math.PI + 0.55, 3, dt );
 		update( dt );
 		frameDt = dt;
 		// facing her aim: blocking, punching, or locked on (unless running, flying or swimming: then the way she goes)
@@ -2284,8 +2348,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		// (shoved, and not steering: she keeps facing where she was and stumbles aside or back)
 		const shoved = shoves.speed > 0.5 && ! [ 'KeyW', 'KeyA', 'KeyS', 'KeyD' ].some( ( c ) => player.keys.has( c ) ) && ! ( player.stick && Math.hypot( player.stick.x, player.stick.y ) > 0.12 );
 		// (first person: always the way I look — her body under the camera, not turned toward where she steps)
-		const aim = player.act.block || player.act.punch >= 0 || player.act.plunge >= 0 || locked || ( shoved && !! hero ) || ( ! thirdPerson && !! hero ) || !! player.climb;
-		const faceYaw = player.climb ? Math.atan2( player.climb.ux, player.climb.uz ) : locked ? Math.atan2( lockT.pos.x - player.x, lockT.pos.z - player.z ) : shoved && hero && ! player.act.block && player.act.punch < 0 ? hero.yaw : player.yaw + Math.PI;
+		const aim = player.act.block || player.act.punch >= 0 || player.act.plunge >= 0 || locked || ( shoved && !! hero ) || ( ! thirdPerson && !! hero ) || !! player.climb || player.act.sit > 0;
+		const faceYaw = player.climb ? Math.atan2( player.climb.ux, player.climb.uz ) : player.act.sit > 0 ? player.seat.yaw : locked ? Math.atan2( lockT.pos.x - player.x, lockT.pos.z - player.z ) : shoved && hero && ! player.act.block && player.act.punch < 0 ? hero.yaw : player.yaw + Math.PI;
 		hero?.update( dt, player, { face: thirdPerson && ! aim ? null : faceYaw, aim } );
 		// (the blade, as it moves: the plane of its swing cuts the barrels: myBlow)
 		if ( hero && player.act.weapon !== 'fists' ) { blade.prev.copy( blade.tip ); blade.ok = !! hero.bladeAt( blade.tip, blade.base ); }
@@ -2296,7 +2360,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		slimes.update( dt, npcView, camera );
 		// hit points and stamina; down long enough: back up at the spawn, whole
 		const wasDown = vitals.down > 0;
-		vitals.update( dt, { blocking: player.act.block } );
+		vitals.update( dt, { blocking: player.act.block, resting: player.act.sit === 2 } );
+		updatePrompt();
 		if ( wasDown && vitals.down <= 0 ) {
 
 			vitals.revive();

@@ -80,7 +80,7 @@ export function createVitals() {
 		},
 		revive() { v.hp = v.max; v.st = v.stMax; v.exhausted = false; v.down = 0; lag = v.max; },
 
-		update( dt, { blocking = false } = {} ) {
+		update( dt, { blocking = false, resting = false } = {} ) {
 
 			if ( el.hidden && ! v.held ) el.hidden = false;
 			const t = now();
@@ -89,7 +89,8 @@ export function createVitals() {
 
 				if ( t - usedAt > REGEN_DELAY ) v.st = Math.min( v.stMax, v.st + REGEN * ( blocking ? REGEN_BLOCK : 1 ) * dt );
 				if ( v.exhausted && v.st >= RECOVER ) v.exhausted = false;
-				if ( t - hurtAt > HEAL_DELAY ) v.hp = Math.min( v.max, v.hp + HEAL * dt );
+				// (resting by the fire: at once, and four times as fast)
+				if ( t - hurtAt > HEAL_DELAY || resting ) v.hp = Math.min( v.max, v.hp + HEAL * ( resting ? 4 : 1 ) * dt );
 
 			}
 			// the bars: hit points (what was lost lingers a moment, then drains), stamina (hidden a while after it's full)

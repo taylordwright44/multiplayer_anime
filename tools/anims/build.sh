@@ -29,6 +29,8 @@ SHARED=(
 	"climbDown=$SRC/Climbing Down Wall.fbx"
 	"climbTop=$SRC/Climbing To Top.fbx"
 	"die=$SRC/Dying Backwards.fbx"
+	"sitIdle=$SRC/Sitting Idle.fbx"
+	"standUp=$SRC/Standing Up.fbx"
 )
 cd "$HERE/../.."
 node tools/anims/convert.mjs female "$TMP/f" idle=idle.fbx walk=walking.fbx run=running.fbx jump=jump.fbx \
