@@ -58,6 +58,12 @@ import { env, attachEnvironment, updateEnvironment, weatherAt, weatherName, FIXE
 import { createDummies } from './dummy.js';
 import { createLockOn } from './lockon.js';
 import { createMover } from './mover.js';
+import { createNpcs, ST } from '../sim/npcs.js';
+import { createPathfinder } from '../sim/pathfind.js';
+import { createSlimes } from './slimes.js';
+import { createCamp } from './camp.js';
+import { createVitals, COST, DOWN_TIME } from './vitals.js';
+import { SNOW } from '../engine/terrain-gen.js';
 import { createShoves } from './shove.js';
 import { createSessionUI } from '../ui/session-ui.js';
 import { createChat } from '../ui/chat.js';
@@ -195,6 +201,9 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const world = await createWorld( { seed, cell: cfg.cell, grassLevel: cfg.grass, grassWind: cfg.wind, grassThin: q.has( 'thin' ) ? num( 'thin', 10 ) : null, treeRing: num( 'treeRing', 3 ), impostors: cfg.impostors, bushShadows: ( q.get( 'bushShadows' ) ?? ( touch ? '0' : '1' ) ) === '1', canopyGrass: num( 'canopyGrass', touch ? 0.65 : 0.45 ), viewHeight: cfg.height, pipeline, renderer, onProgress: ( t, f ) => loading( t, f == null ? null : f * 0.8 ) } );
 	const buildMs = performance.now() - t0;
 	const { scene, sun } = world;
+	// the camp at the spawn: a tent, a campfire, a climbing wall (camp.js: the wall is ground — world.heightAt wraps it —
+	// so it comes before anything reads the ground)
+	const camp = createCamp( world );
 	// the sun's shadow map: 4096² over 140 m (3.4 cm texels); touch screens 2048² (6.8 cm), shadow= to choose
 	const shadowSize = THREE.MathUtils.clamp( num( 'shadow', touch ? 2048 : 4096 ), 512, 8192 );
 	sun.shadow.mapSize.set( shadowSize, shadowSize );
@@ -300,6 +309,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// (their punches reach the training dummies on my screen too)
 	const avatars = createAvatars( { scene, renderer, sun, baseModel, toon, onPunch: ( x, z, yaw, A, h, id ) => theirBlow( x, z, yaw, A, h, id ), onSlam: ( x, z, yaw, P ) => theirSlam( x, z, yaw, P ) } );
 	let dummies = null; // (dummy.js: made with the world's bodies, below)
+	let slimes = null; // (slimes.js: the creatures as drawn)
 	let bodiesView = null;
 	camera.rotation.order = 'YXZ';
 	if ( heroLight ) camera.layers.enable( HERO_LAYER ); // (her layer: herolight.js)
@@ -585,6 +595,19 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// (the clock carries the fog and the cloud cover too: cheats change them for everyone; cover null: the weather's)
 	const sim = await createSim( { physics: true, ground, clock: { hour: cfg.time, day: 0, rate: SPEEDS[ speed ].rate, scrub: 0, fog: q.has( 'fog' ) ? fogIndex : null, cover: q.has( 'cover' ) ? num( 'cover', 0.5 ) : null } } );
 	sim.prediction = q.get( 'predict' ) !== '0'; // (predict=0: my pushes wait for whoever runs the world — to compare)
+	// the creatures (sim/npcs.js: whoever runs the world runs them, on paths found over the ground: pathfind.js) — slimes,
+	// coloured by where they came from: snowy heights, desert, rock, forest, meadow. URL mobs=0: none
+	const kindAt = ( x, z ) => {
+
+		if ( world.heightAt( x, z ) > SNOW - 40 ) return 4;
+		const dry = world.bioAt( x, z, 0 ), tree = world.bioAt( x, z, 1 ), grass = world.bioAt( x, z, 2 ), rock = world.bioAt( x, z, 3 );
+		return dry > 0.5 ? 2 : rock > Math.max( tree, grass ) ? 3 : tree > grass ? 1 : 0;
+
+	};
+	sim.npcs = createNpcs( { heightAt: world.heightAt, pathfinder: createPathfinder( { heightAt: world.heightAt, colliders: world.colliders, sea: SEA } ), kindAt,
+		isNight: () => sim.clock.hour < 5.5 || sim.clock.hour > 19.5, spawn: world.spawn } );
+	sim.npcs.enabled = q.get( 'mobs' ) !== '0';
+	let npcView = [];
 	let coop = null;
 	// voice chat (voice.js): over the players' connections, when the host turned it on (session.config.voice); my
 	// microphone push-to-talk (T, or the 🎤 button), open, or off — Settings → Game
@@ -646,6 +669,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const slamBurst = ( x, z ) => slamFx.burst( x, z, [ camera.position.x, camera.position.y, camera.position.z ] );
 	// a training dummy (a punching bag) by the crates ahead of the spawn: the same place for everyone
 	dummies = createDummies( scene, world.heightAt, [ { x: world.spawn.x + 2.6, z: world.spawn.z - 7.5 } ] );
+	slimes = createSlimes( scene, world.heightAt );
 	// weather: how cloudy, drifting between clear spells and broken-to-heavy cloud over tens of minutes (two slow
 	// waves; faster while time runs), and thinner at night — mostly clear skies for the stars. cover= fixes it
 	leafLight.value = num( 'leafLight', leafLight.value );
@@ -795,10 +819,13 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		// the moves (character.js poses them): crouch (C held, or the touch button), a dodge roll (Z: s left of it,
 		// its direction), punches (left click: s since it began, which fist), a block (right button held)
 		act: { crouch: false, crouchToggle: false, roll: 0, rollT: 0.62, rx: 0, rz: 0, punch: - 1, punchT: 0.36, side: 1, block: false, stun: 0,
-			weapon: 'fists', combo: 0, strike: - 1, hit: - 1, lastAttack: - 9, plunge: - 1, plRate: 0, plState: null, plT: null, slam: 0, climb: 0, climbPitch: 0, climbT: 0 }, airT: 0, climb: null };
+			weapon: 'fists', combo: 0, strike: - 1, hit: - 1, lastAttack: - 9, plunge: - 1, plRate: 0, plState: null, plT: null, slam: 0, climb: 0, climbPitch: 0, climbT: 0, down: 0, downT: 0, dieV: 0 }, airT: 0, climb: null, peakY: null };
 	// swimming: in water deeper than this (m), she floats there (her feet this far down), not wading
 	const SWIM_DEPTH = 1.3;
 	const STUN = 1.0; // (s: after a hard landing)
+	// hit points and stamina (vitals.js); a fall from higher than FALL_SAFE m hurts, FALL_DMG a metre past it
+	const vitals = createVitals();
+	const FALL_SAFE = 6, FALL_DMG = 6;
 	// (players side by side at the spawn: by when they joined)
 	player.x += 1.4 * ( session?.member( session.me )?.order ?? 0 );
 	if ( q.has( 'pos' ) ) { const [ x, z ] = q.get( 'pos' ).split( ',' ).map( Number ); player.x = x; player.z = z; }
@@ -930,19 +957,29 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const update = ( dt ) => {
 
 		const k = player.keys, st = player.stick, a = player.act;
-		a.crouch = ! player.fly && ! player.swim && ( k.has( 'KeyC' ) || a.crouchToggle );
+		// down (out of hit points: vitals.js): on the ground, nothing works until she's back up (at the spawn)
+		if ( vitals.down > 0 && ! ( a.down > 0 ) ) a.dieV = Math.random() < 0.5 ? 0 : 1; // (which of the weapon's deaths)
+		a.down = vitals.down;
+		const downed = a.down > 0;
+		a.downT = downed ? DOWN_TIME - a.down : 0;
+		if ( downed ) { a.block = false; a.crouchToggle = false; a.punch = - 1; a.strike = - 1; a.roll = 0; a.plunge = - 1; a.plState = null; if ( player.climb ) endClimb( true ); }
+		for ( let i = pendingHits.length - 1; i >= 0; i -- ) if ( ( pendingHits[ i ].t -= dt ) <= 0 ) { pendingHits[ i ].f(); pendingHits.splice( i, 1 ); }
+		slimeHits();
+		a.crouch = ! player.fly && ! player.swim && ! downed && ( k.has( 'KeyC' ) || a.crouchToggle );
 		// stunned (a hard landing: down on one knee, getting up): no moving, jumping, punching, blocking or rolling
 		if ( a.stun > 0 ) { a.stun = Math.max( 0, a.stun - dt ); a.block = false; a.crouchToggle = false; }
 		const stunned = a.stun > 0;
 		if ( stunned ) a.crouch = false;
 		const fighting = a.block || a.punch >= 0;
-		const run = ( k.has( 'ShiftLeft' ) || k.has( 'ShiftRight' ) || ( st?.run ?? false ) ) && ! a.crouch;
+		// (running costs stamina: out of breath, a jog until it's back)
+		const wantRun = ( k.has( 'ShiftLeft' ) || k.has( 'ShiftRight' ) || ( st?.run ?? false ) ) && ! a.crouch;
+		const run = wantRun && ! vitals.exhausted, jog = wantRun && vitals.exhausted;
 		// (swinging a weapon: slower still — the swing carries her a step, not a run)
 		const swinging = ( a.punch >= 0 || a.plunge >= 0 ) && a.weapon !== 'fists';
 		// on foot: walking 2 m/s, running 9.9 — holding a weapon, a run of 6.5 (its packs' run: no sprint with a blade);
 		// blocking, a guarded walk (1.8) or run (4.5)
 		const armed = a.weapon !== 'fists';
-		const foot = a.block ? ( run ? 4.5 : 1.8 ) : ( run ? ( armed ? 6.5 : 9.9 ) : 2 ) * ( swinging ? 0.4 : fighting ? 0.7 : 1 );
+		const foot = a.block ? ( run ? 4.5 : 1.8 ) : ( run ? ( armed ? 6.5 : 9.9 ) : jog ? 4 : 2 ) * ( swinging ? 0.4 : fighting ? 0.7 : 1 );
 		const speed = player.fly ? ( run ? 160 : 20 ) : player.swim ? ( run ? 4 : 2.4 ) : a.crouch ? 1.2 : foot;
 		if ( a.punch >= 0 ) {
 
@@ -959,7 +996,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		// keys: full speed; the touch joystick (touch.js): as far as it's tilted (a small dead zone)
 		let amount = fx || fz ? 1 : 0;
 		if ( ! amount && st ) { const m = Math.hypot( st.x, st.y ); if ( m > 0.12 ) { fx = st.x; fz = st.y; amount = Math.min( 1, ( m - 0.12 ) / 0.8 ); } }
-		if ( stunned || a.plState === 'recover' && a.plunge < ( a.plT?.strike ?? 0 ) + ( a.plT?.hold ?? 0 ) + 0.2 ) amount = 0; // (the jumping slash's landing: rooted a moment)
+		if ( stunned || downed || a.plState === 'recover' && a.plunge < ( a.plT?.strike ?? 0 ) + ( a.plT?.hold ?? 0 ) + 0.2 ) amount = 0; // (the jumping slash's landing: rooted a moment)
+		if ( run && amount > 0 && ! player.fly && ! player.swim && ! player.climb && player.onGround ) vitals.drain( COST.run * amount, dt );
 		const len = Math.hypot( fx, fz ) || 1, s = Math.sin( player.yaw ), c = Math.cos( player.yaw );
 		let mx, mz; // (this frame's step along the ground)
 		if ( a.roll > 0 ) {
@@ -1004,6 +1042,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		const lim = world.half - 4;
 		if ( player.fly ) {
 
+			player.peakY = null;
 			player.x = THREE.MathUtils.clamp( player.x + mx, - lim, lim ); player.z = THREE.MathUtils.clamp( player.z + mz, - lim, lim );
 			if ( k.has( 'Space' ) ) player.y += speed * dt;
 			if ( k.has( 'KeyC' ) ) player.y -= speed * dt;
@@ -1011,7 +1050,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		} else {
 
-			if ( player.onGround && ! player.swim && a.roll <= 0 && ! stunned && a.plunge < 0 && k.has( 'Space' ) ) { player.vy = 5.8; player.onGround = false; }
+			if ( player.onGround && ! player.swim && a.roll <= 0 && ! stunned && ! downed && a.plunge < 0 && k.has( 'Space' ) && vitals.use( COST.jump ) ) { player.vy = 5.8; player.onGround = false; }
 			player.vy -= 16 * dt;
 			// the step: through what's around her (mover.js: slides along it, steps up onto it, stands on it)
 			let onThing = false;
@@ -1038,6 +1077,15 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			// a hard landing (in the air over HARD_FALL s, onto land, not water): stunned a moment (character.js plays
 			// the hard landing clip by the same rule)
 			if ( wasUp && player.onGround && ! player.swim && player.airT > HARD_FALL && a.plunge < 0 ) { a.stun = STUN; a.punch = - 1; a.roll = 0; } // (a jumping slash lands as its own)
+			// a fall: from the highest point since she left the ground (onto land: water breaks it)
+			if ( ! player.onGround && ! player.swim ) player.peakY = Math.max( player.peakY ?? player.y, player.y );
+			else {
+
+				const drop = ( player.peakY ?? player.y ) - player.y;
+				if ( wasUp && ! player.swim && drop > FALL_SAFE ) vitals.damage( Math.round( ( drop - FALL_SAFE ) * FALL_DMG ) );
+				player.peakY = null;
+
+			}
 			if ( player.swim || player.fly ) { a.plunge = - 1; a.plState = null; }
 			plungeStep( dt );
 			player.airT = player.onGround || player.swim ? 0 : player.airT + dt;
@@ -1067,7 +1115,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const canClimb = () => {
 
 		const a = player.act;
-		return a.weapon === 'fists' && ! player.fly && ! player.swim && a.roll <= 0 && a.plunge < 0 && a.stun <= 0 && ! a.crouch && a.punch < 0 && !! hero?.climbTop;
+		return a.weapon === 'fists' && ! player.fly && ! player.swim && a.roll <= 0 && a.plunge < 0 && a.stun <= 0 && ! a.crouch && a.punch < 0 && !! hero?.climbTop && ! vitals.exhausted && ! ( a.down > 0 );
 
 	};
 	// her place from the point on the slope she holds: off it along its normal (the wall's distance), pitched
@@ -1121,6 +1169,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		const space = player.keys.has( 'Space' );
 		if ( ( space && ! C.space ) || a.weapon !== 'fists' || player.swim ) { endClimb( true ); return; }
 		C.space = space;
+		player.peakY = null;
 		// the way pushed: along the slope (up, down) and across it
 		const ml = Math.hypot( mx, mz );
 		const du = ml > 1e-6 ? ( mx * C.ux + mz * C.uz ) / ml * amount : 0, ds = ml > 1e-6 ? ( - mx * C.uz + mz * C.ux ) / ml * amount : 0;
@@ -1145,6 +1194,9 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		}
 		a.climbPitch = C.pitch; a.climbT = 0;
+		// (it tires her: holding on a little, climbing more; out of breath, she lets go)
+		vitals.drain( Math.abs( du ) + Math.abs( ds ) > 0.1 ? COST.climb : COST.climbHold, dt );
+		if ( vitals.st <= 0 ) { endClimb( true ); return; }
 		if ( du > 0.2 ) {
 
 			// gentle ahead: over the top
@@ -1175,9 +1227,11 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		const a = player.act;
 		if ( ! hero || player.fly || player.swim || player.climb || a.roll > 0 || a.stun > 0 || a.hit >= 0 && a.hit < 0.4 || a.plunge >= 0 ) return;
-		if ( ! player.onGround && player.airT > 0.05 && startPlunge() ) return; // (in the air: the jumping slash)
+		if ( a.down > 0 || vitals.exhausted ) return;
+		if ( ! player.onGround && player.airT > 0.05 && startPlunge() ) { vitals.use( COST.plunge ); return; } // (in the air: the jumping slash)
 		const now = performance.now() / 1000;
 		if ( a.punch >= 0 ) { if ( a.punch < a.punchT * 0.7 ) return; a.lastAttack = now; } // (late in a swing: the next one, at once)
+		if ( ! vitals.use( COST[ a.weapon ] ) ) return;
 		a.combo = now - a.lastAttack < 0.6 ? ( a.combo + 1 ) % 3 : 0;
 		const { T, strike } = hero.attackTiming( a.weapon, a.combo );
 		a.punch = 0; a.punchT = T; a.strike = strike;
@@ -1240,6 +1294,17 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		a.slam ++;
 		slamBurst( px, pz );
 		dummies?.punch( player.x, player.z, y, PLUNGE.at + PLUNGE.reach, 0, 3 );
+		// (the slimes in the blast: hurt and thrown, most at the middle)
+		for ( const v of npcView ) {
+
+			if ( v.st === ST.DEAD || Math.abs( v.y - player.y ) > 2 ) continue;
+			const dx = v.x - px, dz = v.z - pz, d = Math.hypot( dx, dz );
+			if ( d > PLUNGE.blast + slimes.radius * v.size ) continue;
+			const f = 1 - Math.min( 1, d / PLUNGE.blast );
+			act( { type: 'hurt', id: v.id, dmg: Math.round( 18 + 32 * f ), dir: d > 0.05 ? [ dx / d, dz / d ] : [ fx, fz ], kb: 5 + 6 * f } );
+			slimes.flash( v.id );
+
+		}
 		const gy = groundAt( px, pz );
 		for ( const b of [ ...sim.bodies.values() ] ) {
 
@@ -1273,6 +1338,60 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 	};
 
+	// blows on the slimes (sim/npcs.js: the authority's word on their hit points; here at once, a flash): those in
+	// front of the swinger, within reach and a wide arc, about level — damage, and how hard it knocks them back (m/s)
+	const DMG = { fists: 7, sword: 15, greatsword: 26 }, KB = { fists: 3.5, sword: 4.5, greatsword: 7 };
+	const pendingHits = []; // (a fist's blow lands a moment after it's thrown)
+	const hitSlimes = ( x, y, z, yaw, reach, dmg, kb ) => {
+
+		const fx = Math.sin( yaw ), fz = Math.cos( yaw );
+		for ( const v of npcView ) {
+
+			if ( v.st === ST.DEAD || Math.abs( v.y - y ) > 1.8 ) continue;
+			const dx = v.x - x, dz = v.z - z, d = Math.hypot( dx, dz ), r = slimes.radius * v.size;
+			if ( d > reach + r || ( d > r && ( dx * fx + dz * fz ) / d < Math.cos( 1.25 ) ) ) continue;
+			act( { type: 'hurt', id: v.id, dmg, dir: d > 0.05 ? [ + ( dx / d ).toFixed( 3 ), + ( dz / d ).toFixed( 3 ) ] : [ fx, fz ], kb } );
+			slimes.flash( v.id );
+
+		}
+
+	};
+	// the slimes' blows on me (npcs.js events, each once): a roll dodges them; a guard facing them takes them on stamina
+	// (out of it: the guard breaks — a stagger, and what's left gets through); else hurt, flinching, knocked back
+	let hitSeen = - 1;
+	const myId = () => ( coop ? coop.session.me : 'me' );
+	const slimeHits = () => {
+
+		let top = hitSeen;
+		for ( const e of sim.npcs.events ) {
+
+			if ( e.n <= hitSeen ) continue;
+			top = Math.max( top, e.n );
+			if ( hitSeen < 0 || e.to !== myId() ) continue; // (the first look: what was before I came, not mine)
+			const a = player.act;
+			if ( a.down > 0 || player.fly || a.roll > 0 ) continue;
+			let dx = player.x - e.x, dz = player.z - e.z;
+			const l = Math.hypot( dx, dz ) || 1; dx /= l; dz /= l;
+			const my = hero?.yaw ?? player.yaw + Math.PI;
+			if ( a.block && ( - dx * Math.sin( my ) - dz * Math.cos( my ) ) > 0.4 ) {
+
+				const short = vitals.spend( e.dmg * COST.blockPerDmg );
+				if ( short <= 0 ) { shoves.hit( dx, dz, 2.2 ); continue; }
+				vitals.damage( Math.round( e.dmg * short ) );
+				a.block = false; a.stun = 0.6; shoves.hit( dx, dz, 4 );
+				continue;
+
+			}
+			vitals.damage( e.dmg );
+			if ( player.climb ) endClimb( true );
+			shoves.hit( dx, dz, 4.5 );
+			a.hit = 0; a.punch = - 1; a.strike = - 1;
+
+		}
+		hitSeen = Math.max( top, 0 );
+
+	};
+
 	// (a blow's reach: in front of the swinger, within the weapon's reach and a wide arc, about level)
 	const inReach = ( x, y, z, yaw, w, tx, ty, tz, r = 0.3 ) => {
 
@@ -1285,6 +1404,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		const a = player.act, w = a.weapon, y = hero?.yaw ?? player.yaw + Math.PI, fx = Math.sin( y ), fz = Math.cos( y );
 		dummies?.punch( player.x, player.z, y, REACH[ w ], 0, w === 'greatsword' ? 2 : 1.4 );
+		hitSlimes( player.x, player.y, player.z, y, REACH[ w ], Math.round( DMG[ w ] * ( a.combo === 2 ? 1.3 : 1 ) ), KB[ w ] ); // (a combo's last blow: harder)
 		for ( const b of [ ...sim.bodies.values() ] ) {
 
 			const s = sim.where( b );
@@ -1358,11 +1478,12 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 			const a = player.act;
 			if ( a.weapon !== 'fists' ) { attack(); return; }
-			if ( player.fly || player.swim || a.roll > 0 || a.stun > 0 || ( a.punch >= 0 && a.punch < a.punchT * 0.6 ) ) return;
+			if ( player.fly || player.swim || a.roll > 0 || a.stun > 0 || ( a.punch >= 0 && a.punch < a.punchT * 0.6 ) || ! vitals.use( COST.punch ) ) return;
 			a.punch = 0; a.side = - a.side; a.punchT = 0.36;
 			// a crate or ball in front of her, within reach: knocked away (whoever runs the world does it)
 			const y = hero?.yaw ?? player.yaw + Math.PI, fx = Math.sin( y ), fz = Math.cos( y );
 			dummies?.punch( player.x, player.z, y );
+			{ const x = player.x, z = player.z, py = player.y; pendingHits.push( { t: 0.12, f: () => hitSlimes( x, py, z, y, REACH.fists, DMG.fists, KB.fists ) } ); } // (as the fist lands)
 			let best = null, bd = 1.5;
 			for ( const b of sim.bodies.values() ) {
 
@@ -1382,7 +1503,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		roll: () => {
 
 			const a = player.act;
-			if ( player.fly || player.swim || player.climb || ! player.onGround || a.roll > 0 || a.stun > 0 || a.plunge >= 0 ) return;
+			if ( player.fly || player.swim || player.climb || ! player.onGround || a.roll > 0 || a.stun > 0 || a.plunge >= 0 || ! vitals.use( COST.roll ) ) return;
 			// toward where she's steered (keys or stick, relative to the camera), else the way she faces
 			const k = player.keys, st = player.stick;
 			let fx = ( k.has( 'KeyD' ) ? 1 : 0 ) - ( k.has( 'KeyA' ) ? 1 : 0 ), fz = ( k.has( 'KeyS' ) ? 1 : 0 ) - ( k.has( 'KeyW' ) ? 1 : 0 );
@@ -1394,7 +1515,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			a.rx = rx / l; a.rz = rz / l; a.roll = a.rollT; a.punch = - 1;
 
 		},
-		block: ( on ) => { player.act.block = on && ! ( player.act.stun > 0 ); },
+		block: ( on ) => { player.act.block = on && ! ( player.act.stun > 0 ) && ! ( player.act.down > 0 ); },
 		nextWeapon: () => equip( WEAPONS[ ( WEAPONS.indexOf( player.act.weapon ) + 1 ) % WEAPONS.length ] ),
 		crouch: () => { player.act.crouchToggle = ! player.act.crouchToggle; return player.act.crouchToggle; }
 	};
@@ -1468,6 +1589,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const COMMANDS = [
 		[ 'help', '', 'this list' ],
 		[ 'cheats', 'on | off', 'allow cheats (the host)' ],
+		[ 'slimes', 'on | off | here', 'creatures on or off (everyone\'s); here: one in front of you' ],
+		[ 'heal', '', 'full hit points and stamina' ],
 		[ 'pos', '', 'where you are, the day and the time' ],
 		[ 'fly', '', 'fly or land (Space up, C down, Shift fast)' ],
 		[ 'tp', 'x z', 'go to a place' ],
@@ -1498,6 +1621,25 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 				break;
 			case 'pos':
 				say( `${ player.x.toFixed( 1 ) } ${ player.z.toFixed( 1 ) } (height ${ player.y.toFixed( 1 ) } m) · day ${ day + 1 }, ${ fmtHour( hour ) } · ${ phaseName( moonAge() ) }` );
+				break;
+			case 'slimes': {
+
+				if ( args[ 0 ] === 'on' || args[ 0 ] === 'off' ) { act( { type: 'npcs', on: args[ 0 ] === 'on' } ); say( `Creatures ${ args[ 0 ] }` ); break; }
+				if ( args[ 0 ] === 'here' ) {
+
+					const y = hero?.yaw ?? player.yaw + Math.PI;
+					act( { type: 'npcs', at: [ player.x + Math.sin( y ) * 4, player.z + Math.cos( y ) * 4 ] } );
+					say( 'A slime, 4 m ahead (if it can stand there)' );
+					break;
+
+				}
+				say( `!slimes on, off or here (now ${ sim.npcs.enabled ? 'on' : 'off' }, ${ sim.npcs.list.size } about)` );
+				break;
+
+			}
+			case 'heal':
+				vitals.revive();
+				say( 'Healed' );
 				break;
 			case 'fly':
 				player.fly = ! player.fly; player.vy = 0;
@@ -1654,7 +1796,13 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// hold on a touch screen) — hold T to talk / talking / open mic / microphone blocked; hidden without voice chat
 	const voiceHud = document.createElement( 'button' );
 	voiceHud.id = 'voice-hud'; voiceHud.hidden = true;
-	document.body.appendChild( voiceHud );
+	// (bottom right, together: the players button and this pill — #corner)
+	const corner = document.createElement( 'div' );
+	corner.id = 'corner';
+	corner.append( voiceHud );
+	const partyBtn = document.querySelector( '#party-ui .party-btn' );
+	if ( partyBtn ) corner.append( partyBtn );
+	document.body.appendChild( corner );
 	const talk = ( on ) => { voice?.talk( on ); updateVoiceHud(); };
 	for ( const t of [ 'click', 'mousedown' ] ) voiceHud.addEventListener( t, ( e ) => e.stopPropagation() );
 	voiceHud.addEventListener( 'pointerdown', ( e ) => { e.preventDefault(); e.stopPropagation(); voiceHud.setPointerCapture?.( e.pointerId ); talk( true ); } );
@@ -2086,6 +2234,14 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		const out = [];
 		for ( const d of dummies?.list ?? [] ) out.push( { key: d.key, pos: dummies.aimPoint( d, lockPts.get( d.key ) ?? lockPts.set( d.key, new THREE.Vector3() ).get( d.key ) ) } );
+		for ( const v of npcView ) {
+
+			if ( v.st === ST.DEAD ) continue;
+			const key = 'slime-' + v.id;
+			out.push( { key, pos: slimes.aimPoint( v, lockPts.get( key ) ?? lockPts.set( key, new THREE.Vector3() ).get( key ) ) } );
+
+		}
+		for ( const k of lockPts.keys() ) if ( k.startsWith( 'slime-' ) && ! npcView.some( ( v ) => 'slime-' + v.id === k && v.st !== ST.DEAD ) ) lockPts.delete( k );
 		for ( const [ id, a ] of avatars.avatars ) {
 
 			const P = coop?.players.get( id )?.pose;
@@ -2134,6 +2290,21 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		// (the blade, as it moves: the plane of its swing cuts the barrels: myBlow)
 		if ( hero && player.act.weapon !== 'fists' ) { blade.prev.copy( blade.tip ); blade.ok = !! hero.bladeAt( blade.tip, blade.base ); }
 		dummies?.update( dt );
+		camp.update( dt, sim.clock.hour < 6 || sim.clock.hour > 19, camera );
+		// the creatures as drawn (between the authority's snapshots, or as stepped here)
+		npcView = sim.npcs.view( sim.drawTick( now ), sim.running );
+		slimes.update( dt, npcView, camera );
+		// hit points and stamina; down long enough: back up at the spawn, whole
+		const wasDown = vitals.down > 0;
+		vitals.update( dt, { blocking: player.act.block } );
+		if ( wasDown && vitals.down <= 0 ) {
+
+			vitals.revive();
+			player.x = world.spawn.x + 1.4 * ( session?.member( session.me )?.order ?? 0 ); player.z = world.spawn.z;
+			player.y = groundAt( player.x, player.z ); player.vy = 0; player.peakY = null; player.act.down = 0;
+			lockOn.release?.();
+
+		}
 		// the shared world: stepped here if I run it (else its snapshots came in); my pose out, the others' in
 		const me = poseOf( player, hero, aim );
 		if ( waypoint ) me.wp = waypoint; // (the others draw it on their maps)
@@ -2212,7 +2383,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	session?.setReady(); // (now I can be chosen to run the world; the host takes it at once)
 
 	frame();
-	window.__game = { lockOn, groundAt, moves, equip, wheel, get debris() { return debris; }, get slamFx() { return slamFx; }, fireflies, meteors, get mover() { return mover; }, get dummies() { return dummies; }, get voice() { return voice; }, talk, camera, minimap, fullMap, mapMs, mapMarkers, get waypoint() { return waypoint; }, get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
+	window.__game = { get vitals() { return vitals; }, get slimes() { return slimes; }, get npcView() { return npcView; }, lockOn, groundAt, moves, equip, wheel, get debris() { return debris; }, get slamFx() { return slamFx; }, fireflies, meteors, get mover() { return mover; }, get dummies() { return dummies; }, get voice() { return voice; }, talk, camera, minimap, fullMap, mapMs, mapMarkers, get waypoint() { return waypoint; }, get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
 	window.__forest = { csm, get gpu() { return { render: gpuRender, compute: gpuCompute }; }, setCharacter, get hero() { return hero; }, renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { timeAct( { hour: h } ); sim.clock.hour = hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { timeAct( { dayStep: d - day } ); sim.clock.day = day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
 	window.renderer = renderer; // tools/page-eval.mjs waits for it
 	requestAnimationFrame( loop );

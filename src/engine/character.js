@@ -286,7 +286,7 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 		swim: 0, stroke: 0, swimMove: 0, crouch: 0, fight: 0, block: 0,
 		spd: 0, u: 0, idleT: 0, airT: null, airDur: 1, fallT: 0, fallW: 0, landT: null, landClip: null, airTotal: 0, swimT: 0, wasGround: true, vy: 0,
 		jumpClip: null, uc: 0, flyT: 0, lx: 0, lz: 1, xf: 0, lastPunch: - 1, lastRoll: 0, rec: null, fist: 0, lastK: null,
-		armed: null, drawT: 9, fightKey: '', climbW: 0, cuT: 0, cdT: 0, cDown: 0 };
+		armed: null, drawT: 9, fightKey: '', climbW: 0, cuT: 0, cdT: 0, cDown: 0, downW: 0 };
 
 	// the clips (moves.js; `moves`: a clip set's URL): idle, walk, run (and sprint) by speed, the feet on the ground;
 	// a jump and a fall in the air, the jump's landing after. Without them (or flying) the procedural moves below
@@ -767,6 +767,16 @@ const SLAM = { bend: 0.6, yaw: - 0.3, arm: 0.45, drop: 0.12 };
 
 		}
 
+		// dying (act.down: out of hit points, game.js): the set's death — a weapon's own, one of its two (act.dieV) — at
+		// act.downT s since she fell, held on its last frame; over everything else
+		const D = a.down > 0 ? ( a.dieV && C.die2 ? C.die2 : C.die ) : null;
+		if ( D ) {
+
+			if ( ! s.dying ) { crossfade(); s.dying = true; }
+			blend( tmp, sample( pose, D, Math.min( a.downT ?? 0, D.duration - 1e-3 ), false ), 1 );
+
+		} else s.dying = false;
+
 		// fading out of where she was when a move started
 		if ( s.xf > 0 ) { blend( tmp, from, s.xf ); s.xf = Math.max( 0, s.xf - dt / XFADE ); }
 		last.q.set( tmp.q ); last.h.set( tmp.h );
@@ -821,6 +831,7 @@ const SLAM = { bend: 0.6, yaw: - 0.3, arm: 0.45, drop: 0.12 };
 		s.crouch = damp( s.crouch, a.crouch ? 1 : 0, 12, dt );
 		// climbing: the clips' time by the way climbed (along the slope: up, down; across it: the up clip)
 		s.climbW = damp( s.climbW, a.climb ? 1 : 0, 7, dt );
+		s.downW = damp( s.downW, a.down > 0 && ! C.die ? 1 : 0, 4, dt ); // (no death clip: tipped over instead)
 		if ( a.climb === 1 && C.climbUp && Math.abs( dyF ) < 2 ) {
 
 			const m = dist > 2 ? 0 : Math.hypot( dist, dyF ), H = hipsY * height;
@@ -995,6 +1006,8 @@ const SLAM = { bend: 0.6, yaw: - 0.3, arm: 0.45, drop: 0.12 };
 
 		// climbing: pitched forward against the slope (act.climbPitch: 0 on a wall … ~0.8 on a 42° slope) about her feet
 		if ( s.climbW > 1e-3 ) { pitch += ( a.climbPitch ?? 0 ) * s.climbW; pivotH *= 1 - s.climbW; }
+		// down (out of hit points): face down on the ground, tipped over about her feet
+		if ( s.downW > 1e-3 ) { pitch += 1.5 * s.downW; pivotH *= 1 - s.downW; }
 
 		// blinking
 		s.blinkT -= dt;
@@ -1006,7 +1019,7 @@ const SLAM = { bend: 0.6, yaw: - 0.3, arm: 0.45, drop: 0.12 };
 		pivotH *= height;
 		vrm.scene.rotation.set( pitch * flip, s.yaw + yaw0, 0, 'YXZ' );
 		pivot.set( 0, pivotH, 0 ).applyEuler( vrm.scene.rotation );
-		vrm.scene.position.set( p.x - pivot.x, p.y + pivotH - pivot.y, p.z - pivot.z );
+		vrm.scene.position.set( p.x - pivot.x, p.y + pivotH - pivot.y + 0.12 * s.downW * height, p.z - pivot.z ); // (down: her front on the ground, not in it)
 		physicsFrame.position.set( p.x, p.y * 0.5, p.z ); // (her ground motion cancelled; half of up and down kept: jumps, landings)
 		physicsFrame.updateMatrixWorld();
 		if ( first && sbm ) { vrm.humanoid.update(); vrm.scene.updateMatrixWorld( true ); sbm.reset(); } // (placed or teleported: the physics starts at rest)

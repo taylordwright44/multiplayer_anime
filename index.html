@@ -149,14 +149,14 @@ body.touch #minimap .coords { font-size: 11px; }
 #game-menu .map-info .clear[hidden] { display: none; }
 @media (max-width: 640px) { #game-menu .map-info .hint { display: none; } }
 /* voice (voice.js): the push-to-talk pill, who's talking */
-#voice-hud { position: fixed; right: calc(16px + env(safe-area-inset-right)); bottom: calc(16px + env(safe-area-inset-bottom)); z-index: 4; font: 600 13px/1 system-ui, sans-serif;
+#voice-hud { font: 600 13px/1 system-ui, sans-serif;
 	color: #f4f1e6; background: rgba(16, 24, 31, .72); border: 1px solid rgba(255,255,255,.25); border-radius: 999px; padding: 8px 13px; cursor: pointer;
 	user-select: none; -webkit-user-select: none; touch-action: none; transition: background .12s, color .12s, transform .12s; }
 #voice-hud[hidden] { display: none; }
 #voice-hud.live { background: #ffd25a; color: #1b2a33; border-color: #ffd25a; transform: scale(1.06); box-shadow: 0 0 0 4px rgba(255, 210, 90, .3); }
 #voice-hud.blocked { color: #ffb4a8; border-color: rgba(255,140,120,.5); }
 body.creating #voice-hud { display: none; }
-body.touch #voice-hud { bottom: auto; top: calc(196px + env(safe-area-inset-top)); right: calc(14px + env(safe-area-inset-right)); padding: 12px 14px; font-size: 14px; }
+body.touch #voice-hud { padding: 12px 14px; font-size: 14px; }
 #tags .tag.talking::before { content: '🎤 '; }
 #tags .tag.talking { color: #ffd25a; }
 .party .talking { margin-left: 4px; }
@@ -237,8 +237,11 @@ body.touch #start { z-index: 5; font-size: 22px; padding: 0 24px; text-align: ce
 #title .status { min-height: 1.3em; margin: 0; opacity: .9; }
 #title .hint { margin: 0; font-size: 13px; opacity: .7; }
 /* in game: the party panel, join requests, toasts, name tags (session-ui.js, avatars.js) */
-body.touch #party-ui .party-btn { left: calc(56px + env(safe-area-inset-left)); }
-#party-ui .party-btn { position: fixed; top: calc(8px + env(safe-area-inset-top)); left: calc(10px + env(safe-area-inset-left)); height: 34px; z-index: 8; font: 600 14px system-ui, sans-serif;
+/* bottom right (game.js #corner): the players button (👥) beside the voice pill; on a phone, under the minimap */
+#corner { position: fixed; right: calc(16px + env(safe-area-inset-right)); bottom: calc(16px + env(safe-area-inset-bottom)); z-index: 8; display: flex; flex-direction: row-reverse; align-items: center; gap: 8px; }
+body.touch #corner { bottom: auto; top: calc(196px + env(safe-area-inset-top)); right: calc(14px + env(safe-area-inset-right)); }
+body.creating #corner { display: none; }
+.party-btn { height: 34px; font: 600 14px system-ui, sans-serif;
 	color: #fffdf4; background: rgba(18, 24, 30, .55); border: 2px solid rgba(255,255,255,.7); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
 /* the party panel (session-ui.js): in the game menu's Players page */
 #game-menu .party h3 { margin: 4px 0 10px; font-size: 16px; text-transform: none; letter-spacing: 0; opacity: 1; }
@@ -268,7 +271,33 @@ body.touch #party-ui .party-btn { left: calc(56px + env(safe-area-inset-left)); 
 #tags .tag { position: absolute; left: 0; top: 0; color: #fffdf4; font: 600 13px system-ui, sans-serif; text-shadow: 0 1px 2px #000, 0 0 6px rgba(0,0,0,.6); white-space: nowrap; }
 #tags .tag.away { opacity: .6; font-style: italic; }
 #tags .tag[hidden] { display: none; }
-body.creating #party-ui .party-btn { display: none; }
+
+/* hit points and stamina (vitals.js): top left, thin framed bars (hidden until the game's running) */
+#vitals { position: fixed; left: calc(16px + env(safe-area-inset-left)); top: calc(16px + env(safe-area-inset-top)); z-index: 4;
+	display: flex; flex-direction: column; gap: 5px; pointer-events: none; }
+#vitals[hidden] { display: none; }
+#vitals .bar { position: relative; height: 9px; background: rgba(10, 10, 12, .7); border: 1px solid rgba(214, 190, 130, .85);
+	box-shadow: 0 1px 3px rgba(0,0,0,.6), inset 0 0 0 1px rgba(0,0,0,.6); overflow: hidden; }
+#vitals .bar i, #vitals .bar b { position: absolute; left: 0; top: 0; bottom: 0; }
+#vitals .hp { width: 280px; height: 11px; }
+#vitals .hp i { background: linear-gradient(#e0574a, #9c1c16); z-index: 1; }
+#vitals .hp b { background: #e8d9a8; }
+#vitals .hp span { display: none; }
+#vitals.low .hp { animation: lowhp 1s ease-in-out infinite; }
+@keyframes lowhp { 50% { border-color: #ff5a4a; } }
+#vitals .st { width: 230px; }
+#vitals .st i { background: linear-gradient(#8fd45a, #3f8a22); }
+#vitals .st.out i { background: linear-gradient(#d4a05a, #8a5a22); }
+body.creating #vitals { display: none; }
+body.touch #vitals { left: calc(58px + env(safe-area-inset-left)); top: calc(12px + env(safe-area-inset-top)); }
+body.touch #vitals .hp { width: min(200px, 34vw); } body.touch #vitals .st { width: min(165px, 28vw); }
+#hurt { position: fixed; inset: 0; z-index: 2; pointer-events: none; opacity: 0; box-shadow: inset 0 0 160px 40px rgba(200, 20, 10, .75); }
+#downed { position: fixed; left: 50%; top: 38%; transform: translate(-50%, -50%); z-index: 6; pointer-events: none; text-align: center; color: #fffdf4;
+	font: 700 34px system-ui, sans-serif; text-shadow: 0 2px 8px rgba(0,0,0,.8); opacity: 0; transition: opacity .6s; }
+#downed small { display: block; font: 500 15px system-ui, sans-serif; margin-top: 6px; }
+#downed.on { opacity: 1; }
+#deathfade { position: fixed; inset: 0; z-index: 5; background: #000; opacity: 0; pointer-events: none; }
+
 /* chat (chat.js) */
 #chat { position: fixed; left: 12px; bottom: 14px; z-index: 7; width: min(420px, calc(100vw - 24px)); font: 14px/1.35 system-ui, sans-serif; color: #fffdf4; pointer-events: none; }
 #chat[hidden] { display: none; }
@@ -291,7 +320,7 @@ body.creating #party-ui .party-btn { display: none; }
 #chat .chat-btn { display: none; }
 body.creating #chat { display: none; }
 /* on a phone: top left (the left thumb has the stick), the 💬 button beside 👥 */
-body.touch #chat { top: calc(40px + env(safe-area-inset-top)); bottom: auto; left: calc(10px + env(safe-area-inset-left)); width: min(360px, 55vw); }
+body.touch #chat { top: calc(52px + env(safe-area-inset-top)); bottom: auto; left: calc(10px + env(safe-area-inset-left)); width: min(360px, 55vw); }
 body.touch #chat .log { max-height: 34vh; }
 body.touch #chat .chat-btn { display: block; position: fixed; top: calc(8px + env(safe-area-inset-top)); left: calc(50% + 34px); pointer-events: auto;
 	font: 600 14px system-ui, sans-serif; color: #fffdf4; background: rgba(18, 24, 30, .55); border: 2px solid rgba(255,255,255,.7); border-radius: 999px; padding: 4px 10px; }

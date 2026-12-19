@@ -28,6 +28,7 @@ SHARED=(
 	"climbUp=$SRC/Climbing Up Wall.fbx"
 	"climbDown=$SRC/Climbing Down Wall.fbx"
 	"climbTop=$SRC/Climbing To Top.fbx"
+	"die=$SRC/Dying Backwards.fbx"
 )
 cd "$HERE/../.."
 node tools/anims/convert.mjs female "$TMP/f" idle=idle.fbx walk=walking.fbx run=running.fbx jump=jump.fbx \
@@ -43,7 +44,8 @@ if [ -f "$SRC/Pro Sword and Shield Pack.zip" ]; then
 		back="sword and shield walk (2).fbx" backRun="sword and shield run (2).fbx" \
 		strafeL="sword and shield strafe (2).fbx" strafeR="sword and shield strafe.fbx" strafeRunL="sword and shield strafe (3).fbx" strafeRunR="sword and shield strafe (4).fbx" \
 		slash1="sword and shield slash.fbx" slash2="sword and shield attack (4).fbx" slash3="sword and shield slash (3).fbx" \
-		block="sword and shield block.fbx" blockIdle="sword and shield block idle.fbx" impact="sword and shield impact.fbx" draw="draw sword 1.fbx" 2>&1 | grep -v Warning
+		block="sword and shield block.fbx" blockIdle="sword and shield block idle.fbx" impact="sword and shield impact.fbx" draw="draw sword 1.fbx" \
+		die="sword and shield death.fbx" die2="sword and shield death (2).fbx" 2>&1 | grep -v Warning
 fi
 if [ -f "$SRC/Great Sword Pack.zip" ]; then
 	unzip -oq "$SRC/Great Sword Pack.zip" -d "$TMP/g"
@@ -52,5 +54,5 @@ if [ -f "$SRC/Great Sword Pack.zip" ]; then
 		strafeL="great sword strafe.fbx" strafeR="great sword strafe (2).fbx" strafeRunL="great sword strafe (3).fbx" strafeRunR="great sword strafe (4).fbx" \
 		slash1="great sword slash.fbx" slash2="great sword attack.fbx" slash3="great sword slash (3).fbx" \
 		blockIdle="great sword blocking (2).fbx" impact="great sword impact.fbx" draw="draw a great sword 1.fbx" \
-		slashJump="great sword jump attack.fbx" 2>&1 | grep -v Warning
+		slashJump="great sword jump attack.fbx" die="two handed sword death.fbx" die2="two handed sword death (2).fbx" 2>&1 | grep -v Warning
 fi

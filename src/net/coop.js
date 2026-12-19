@@ -48,14 +48,14 @@ export function connect( session, sim ) {
 		const pl = player( id );
 		pl.samples.push( { at: performance.now(), p } );
 		if ( pl.samples.length > 20 ) pl.samples.shift();
-		sim.setPlayer( id, p.x, p.y, p.z ); // (their capsule, if I run the world)
+		sim.setPlayer( id, p.x, p.y, p.z, { down: p.act?.down > 0, fly: p.fly } ); // (their capsule, if I run the world)
 
 	} );
 
 	let lastPose = 0, lastSnapTick = 0, lastFullTick = 0;
 	const frame = ( dt, now, myPose ) => {
 
-		if ( myPose ) sim.setPlayer( session.me, myPose.x, myPose.y, myPose.z );
+		if ( myPose ) sim.setPlayer( session.me, myPose.x, myPose.y, myPose.z, { down: myPose.act?.down > 0, fly: myPose.fly } );
 		sim.update( dt, now );
 		if ( sim.running ) {
 

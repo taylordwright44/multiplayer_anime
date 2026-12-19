@@ -26,6 +26,19 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
   the far hills misted, and at worst a thunderstorm with lightning (struck by the wall clock: everyone sees the same
   bolts). About one morning in four (likelier after a wet night) a low fog lies in the valley at dawn and burns off
   by mid-morning. Fireflies over the grass from sunset into the night (not in the rain); now and then a shooting star.
+- **The camp** (`src/game/camp.js`): where everyone starts and respawns — a tent, a campfire (cel flame cards, embers,
+  smoke, a flickering light) and a small climbing wall, beside the crates and balls and the punching bag, so the
+  physics, climbing and combat are on show before anyone leaves. The wall is part of the ground (`world.heightAt` is
+  wrapped), so climbing, walking, the physics and the slimes' paths all treat it as terrain.
+- **Slimes:** they turn up around the players (more at night), coloured by where they spawned: meadow green,
+  forest teal, desert orange, rock purple, snow blue (tougher and harder-hitting the rockier and colder). They sit
+  about until you come within ~9 m, then hop after you (around trees, rocks, water and cliffs: A* over a 1 m grid,
+  `src/sim/pathfind.js`), crouch and leap. Whoever runs the world runs them (`src/sim/npcs.js`); everyone else's
+  blows are sent to it. Roll through a leap to dodge it; a guard facing it takes it on stamina.
+- **Hit points and stamina** (`src/game/vitals.js`, the bars at the bottom): running, jumping, rolling, attacking and
+  climbing cost stamina (out of it: a jog, no attacks or rolls, and you let go of a climb until it's back). Falls past
+  6 m hurt. At no hit points you die (the death clip of the weapon in hand) and respawn at the camp; slimes never spawn within 45 m of it or go within 22 m. Cheats: `!slimes on|off|here`,
+  `!heal`; URL `mobs=0` starts with none.
 - **Climbing:** bare-handed, push into a steep slope (from ~38°, before it gets too steep to walk at ~42°) and she takes hold: toward the slope
   climbs up, away climbs down, sideways goes across; where it levels off she pulls herself over the top, and Space
   lets go. Slopes are otherwise slower going from ~20° and can't be walked up past ~42°.

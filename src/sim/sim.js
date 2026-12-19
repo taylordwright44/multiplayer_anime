@@ -108,6 +108,7 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 		}
 
 		predicting = 0;
+		sim.npcs?.adopt();
 		sim.running = true;
 		acc = 0;
 
@@ -123,7 +124,8 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 
 	};
 
-	sim.setPlayer = ( id, x, y, z ) => { players.set( id, { x, y, z } ); };
+	// (extra: what creatures need to know of them — down, fly: npcs.js)
+	sim.setPlayer = ( id, x, y, z, extra = null ) => { players.set( id, { x, y, z, down: !! extra?.down, fly: !! extra?.fly } ); };
 	sim.dropPlayer = ( id ) => players.delete( id );
 
 	sim.update = ( dt, now ) => {
@@ -153,6 +155,7 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 
 			}
 
+			sim.npcs?.step( 1 / HZ, players );
 			sim.tick ++;
 			steps ++;
 			for ( let i = respawns.length - 1; i >= 0; i -- ) if ( respawns[ i ].tick <= sim.tick ) { addBody( respawns[ i ].d, respawns[ i ].s ); respawns.splice( i, 1 ); }
@@ -176,7 +179,7 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 
 	sim.full = () => ( {
 		tick: sim.tick, full: true, clock: { ...sim.clock }, nextId: sim.nextId, acks: Object.fromEntries( acks ),
-		...( breaks.length ? { breaks } : {} ), ...( respawns.length ? { respawns } : {} ),
+		...( breaks.length ? { breaks } : {} ), ...( respawns.length ? { respawns } : {} ), ...( sim.npcs ? { npcs: sim.npcs.pack() } : {} ),
 		bodies: [ ...bodies.values() ].map( ( b ) => ( { id: b.id, d: b.desc, s: pack( b ), z: b.awake ? 0 : 1 } ) )
 	} );
 
@@ -194,7 +197,7 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 		}
 
 		lastDeltaTick = sim.tick;
-		return { tick: sim.tick, clock: { ...sim.clock }, bodies: list, ...( acks.size ? { acks: Object.fromEntries( acks ) } : {} ), ...( breaks.length ? { breaks } : {} ) };
+		return { tick: sim.tick, clock: { ...sim.clock }, bodies: list, ...( acks.size ? { acks: Object.fromEntries( acks ) } : {} ), ...( breaks.length ? { breaks } : {} ), ...( sim.npcs ? { npcs: sim.npcs.pack() } : {} ) };
 
 	};
 
@@ -218,6 +221,7 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 
 		}
 
+		sim.npcs?.apply( snap.npcs, snap.tick, takeover );
 		for ( const e of snap.breaks ?? [] ) seeBreak( e );
 		if ( snap.breaks ) breaks = snap.breaks;
 		for ( const e of snap.bodies ) {
@@ -486,6 +490,16 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 
 			}
 
+			case 'hurt': // a blow on a creature (npcs.js): { id, dmg, dir, kb }
+				sim.npcs?.hurt( act, from );
+				break;
+
+			case 'npcs': // (cheats) creatures on or off ({ on }), or one made where asked ({ at: [ x, z ] })
+				if ( ! sim.npcs || ( from !== ownerId && ! cheats ) ) return;
+				if ( typeof act.on === 'boolean' ) sim.npcs.enabled = act.on;
+				if ( Array.isArray( act.at ) && act.at.length === 2 && act.at.every( Number.isFinite ) ) sim.npcs.spawnAt( act.at[ 0 ], act.at[ 1 ] );
+				break;
+
 			case 'spawn': // (testing) a crate or a ball dropped where asked
 				if ( bodies.size >= 200 ) return;
 				addBody( act.desc, [ ...act.at, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0 ] );
@@ -511,6 +525,8 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 
 	};
 
+	// the tick to draw at: as stepped (I run it), else the authority's, a little behind (as the bodies: interpolate)
+	sim.drawTick = ( now = performance.now() ) => ( sim.running ? sim.tick : sim.est.tick + ( now - sim.est.at ) * HZ / 1000 - INTERP_TICKS );
 	sim.addBody = addBody;
 	sim.removeBody = removeBody;
 	return sim;

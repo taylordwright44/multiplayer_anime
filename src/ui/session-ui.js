@@ -37,6 +37,7 @@ export function createSessionUI( { voice = () => null, onNotice = null, onOpen =
 
 	const toggle = ( v = panel.hidden ) => { panel.hidden = ! v; lastHtml = ''; if ( v ) render(); };
 	const asked = () => { if ( onPanel ) { onPanel(); return; } toggle(); if ( ! panel.hidden && document.pointerLockElement ) document.exitPointerLock(); };
+	const countEl = $( '.count' ); // (the button may be moved elsewhere on the page: game.js #corner)
 	$( '.party-btn' ).addEventListener( 'click', asked );
 	addEventListener( 'keydown', ( e ) => { if ( e.code === 'Tab' && ! e.target?.closest?.( 'input, textarea' ) ) { e.preventDefault(); asked(); } } );
 
@@ -115,7 +116,7 @@ export function createSessionUI( { voice = () => null, onNotice = null, onOpen =
 			for ( const [ id, n ] of now ) if ( ! known.has( id ) && id !== s.me ) notice( `${ n } joined` );
 			for ( const [ id, n ] of known ) if ( ! now.has( id ) && id !== s.me ) notice( `${ n } left` );
 			known = now;
-			$( '.count' ).textContent = members.length;
+			countEl.textContent = members.length;
 			render();
 
 		} );
@@ -123,7 +124,7 @@ export function createSessionUI( { voice = () => null, onNotice = null, onOpen =
 		s.on( 'ended', over );
 		s.on( 'denied', over );
 		s.on( 'authority', render );
-		$( '.count' ).textContent = s.members.length;
+		countEl.textContent = s.members.length;
 		root.classList.add( 'online' );
 		lastHtml = '';
 		render();

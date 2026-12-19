@@ -1019,6 +1019,10 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	const keep = min( 1, wanted.div( max( inReach, 1 ) ) );
 	const rank = fract( sin( dot( mod( rootW, 97 ), vec2( 12.9898, 78.233 ) ) ).mul( 43758.5453 ) );
 	const widen = clamp( pow( float( BLADES ).div( max( wanted, 1 ) ), 0.25 ), 1, 2 );
+	// clearings (clearGrass: the camp's fire, tent, wall): up to four circles (x, z, radius; 0: none) the blades
+	// shrink away in, from 60 % of the radius out
+	const grassClears = [ 0, 1, 2, 3 ].map( () => uniform( new THREE.Vector3() ) );
+	const cleared = grassClears.reduce( ( a, c ) => a.mul( smoothstep( c.z.mul( 0.6 ), c.z.add( 0.001 ), distance( rootW, c.xy ) ) ), float( 1 ) );
 	const grassSets = SETS.map( ( set ) => {
 
 		const geo = bladePatch( mulberry32( 5 ), PATCH, BLADES, set.from, set.to );
@@ -1033,7 +1037,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		const m = toon( { colorNode: grassColor, rimStrength: 0.15 } );
 		m.normalNode = cameraViewMatrix.mul( vec4( 0, 1, 0, 0 ) ).xyz; // (up, in view space: see bladePatch)
 		// k: the blade's size, 0 (gone: a point) … 1 — the set's fade at the ring's edge times the thinning
-		const k = growOf( set ).mul( smoothstep( rank.mul( 0.8 ), rank.add( 0.001 ), keep ) );
+		const k = growOf( set ).mul( smoothstep( rank.mul( 0.8 ), rank.add( 0.001 ), keep ) ).mul( cleared );
 		const d = grassWind ? SWAY.mul( swayAt( wp.xz ) ).mul( bend ) : vec2( 0 );
 		const xz = rootW.add( positionGeometry.xz.sub( rootG ).mul( k.mul( widen ) ) ).add( d.mul( k ) );
 		// (a blade pushed far over bows: its tip drops, so a gale doesn't stretch it)
@@ -1229,6 +1233,8 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		updateTerrainShadow, terrainShadowNode, 
 		spawn: { x: 1.5, z: 14, yaw: 0 },
 		get tufts() { return tuftsShown; },
+		/** a clearing in the grass (i: 0–3), r m round (x, z); r 0: none */
+		clearGrass: ( i, x, z, r ) => grassClears[ i ]?.value.set( x, z, r ),
 		maps: { fine, coarse }, // (the grids: the map, map.js)
 		trees: { broadleaf: broad, conifer }, // (where each tree stands: the map draws them)
 		counts: { broadleaf: broad.length, conifer: conifer.length, cacti: cacti.length, rocks: rockSpots.length, tiles: tileTotal, terrainTris, gridMs: tGrid, tilesMs: tTiles, ms: performance.now() - t0 }
