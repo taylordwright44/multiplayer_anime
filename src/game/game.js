@@ -1018,23 +1018,23 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		const sh = shoveStep( dt, mx, mz );
 		mx += sh.x; mz += sh.z;
 		// steep ground (the terrain's own, not a bridge or a crate: the controller doesn't hold the terrain, game.js
-		// keeps her on it): slower up it past ~20°, no way up past ~42° (the uphill part of her step taken away; across
-		// it is fine), and past ~45° she slides back down. Also just after a jump, so she can't hop up a cliff
+		// keeps her on it): slower up it past ~25°, no way up past ~50° (the uphill part of her step taken away; across
+		// it is fine), and past ~52° she slides back down. Also just after a jump, so she can't hop up a cliff
 		if ( player.climb ) { climbStep( dt, mx, mz, amount ); if ( player.climb ) player.climb.at = [ player.x, player.z ]; return; }
 		const terrain = world.heightAt( player.x, player.z );
 		if ( ! player.fly && ! player.swim && player.y - terrain < 1.2 && world.deckAt( player.x, player.z ) < player.y - 0.5 ) {
 
 			const e = 0.4, gx = ( world.heightAt( player.x + e, player.z ) - world.heightAt( player.x - e, player.z ) ) / ( 2 * e );
 			const gz = ( world.heightAt( player.x, player.z + e ) - world.heightAt( player.x, player.z - e ) ) / ( 2 * e ), g = Math.hypot( gx, gz );
-			if ( g > 0.36 ) {
+			if ( g > 0.47 ) {
 
 				const ux = gx / g, uz = gz / g, up = mx * ux + mz * uz;
 				// (bare hands, on the ground, pushing into a slope too steep to walk: she takes hold and climbs)
 				const ml = Math.hypot( mx, mz );
 				if ( g > CLIMB.min && ml > 1e-5 && up / ml > 0.5 && canClimb() && player.onGround && player.y - terrain < 0.3 ) { startClimb(); return; }
-				const block = 0.45 * THREE.MathUtils.smoothstep( g, 0.36, 0.73 ) + 0.55 * THREE.MathUtils.smoothstep( g, 0.73, 0.9 ); // (tan 20°, 36°, 42°)
+				const block = 0.45 * THREE.MathUtils.smoothstep( g, 0.47, 0.9 ) + 0.55 * THREE.MathUtils.smoothstep( g, 0.9, 1.19 ); // (tan 25°, 42°, 50°)
 				if ( up > 0 ) { mx -= up * ux * block; mz -= up * uz * block; }
-				const slide = THREE.MathUtils.smoothstep( g, 0.95, 1.25 ) * 4.5 * dt; // (tan 43.5°, 51°): 4.5 m/s down
+				const slide = THREE.MathUtils.smoothstep( g, 1.28, 1.73 ) * 4.5 * dt; // (tan 52°, 60°): 4.5 m/s down
 				if ( player.y - terrain < 0.3 ) { mx -= ux * slide; mz -= uz * slide; }
 
 			}
@@ -1100,13 +1100,13 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// An attack (left click) plays the next of the weapon's three swings if it comes soon after the last (a combo), its
 	// blow landing at the clip's own moment; blows on me are decided here, on my machine, from what I see of theirs
 	// ---------------------------------------------------------------- climbing
-	// Bare hands, on a slope steep enough to slow her (CLIMB.min, ~38°: before the walking limit stops her at ~42°, so
-	// she never stalls short of a hold; under ~36°, off, she steps off; under ~29° ahead, top, over the top): pushing into it she takes hold — toward the slope up,
+	// Bare hands, on a slope steep enough to slow her (CLIMB.min, ~46°: before the walking limit stops her at ~50°, so
+	// she never stalls short of a hold; under ~43°, off, she steps off; under ~29° ahead, top, over the top): pushing into it she takes hold — toward the slope up,
 	// away down, sideways across. She keeps to its surface, held off it as far as the wall clips hold the body from
 	// the wall, pitched forward by how far it is from upright (character.js: the clips, the pitch). Where it turns
 	// gentle ahead she pulls herself over the top (the clip's own curve); down onto walkable ground she steps off;
 	// Space lets go; drawing a weapon too. The others see it all in my pose (act.climb, climbPitch, climbT)
-	const CLIMB = { min: 0.78, off: 0.72, top: 0.55, speed: 2.2, side: 1.4, wall: 0.3, topRate: 2.4, ahead: 1.1 };
+	const CLIMB = { min: 1.04, off: 0.93, top: 0.55, speed: 2.2, side: 1.4, wall: 0.3, topRate: 2.4, ahead: 1.1 };
 	const slopeAt = ( x, z ) => {
 
 		const e = 0.4, gx = ( world.heightAt( x + e, z ) - world.heightAt( x - e, z ) ) / ( 2 * e ), gz = ( world.heightAt( x, z + e ) - world.heightAt( x, z - e ) ) / ( 2 * e );

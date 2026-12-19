@@ -41,9 +41,9 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
   climbing cost stamina (out of it: a jog, no attacks or rolls, and you let go of a climb until it's back). Falls past
   6 m hurt. At no hit points you die (the death clip of the weapon in hand) and respawn at the camp; slimes never spawn within 45 m of it or go within 22 m. Cheats: `!slimes on|off|here`,
   `!heal`; URL `mobs=0` starts with none.
-- **Climbing:** bare-handed, push into a steep slope (from ~38°, before it gets too steep to walk at ~42°) and she takes hold: toward the slope
+- **Climbing:** bare-handed, push into a steep slope (from ~46°, before it gets too steep to walk at ~50°) and she takes hold: toward the slope
   climbs up, away climbs down, sideways goes across; where it levels off she pulls herself over the top, and Space
-  lets go. Slopes are otherwise slower going from ~20° and can't be walked up past ~42°.
+  lets go. Slopes are otherwise slower going from ~25° and can't be walked up past ~50°.
 - **The time and weather for game code:** `env` (`src/game/environment.js`; `window.env` in the console) answers
   `env.isNight`, `env.period`, `env.moon.isFull`, `env.raining`, `env.storm`, `env.foggy`, `env.weather`, `env.wind`…, forecasts
   any time (`env.forecast( day, hour )`: the weather is worked out from the clock, so it is known ahead), and has

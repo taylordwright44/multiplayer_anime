@@ -35,8 +35,8 @@ export async function createMover( { heightAt, obstacles, radius = 0.35, height 
 	kcc.setSlideEnabled( true );
 	kcc.enableAutostep( STEP, 0.15, true );
 	kcc.enableSnapToGround( SNAP );
-	kcc.setMaxSlopeClimbAngle( 50 * Math.PI / 180 );
-	kcc.setMinSlopeSlideAngle( 40 * Math.PI / 180 );
+	kcc.setMaxSlopeClimbAngle( 55 * Math.PI / 180 );
+	kcc.setMinSlopeSlideAngle( 52 * Math.PI / 180 );
 
 	// obstacles by cell, made as she comes near, dropped when she's gone
 	const grid = new Map();
