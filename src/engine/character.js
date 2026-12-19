@@ -45,7 +45,7 @@ export const PHYSICS = {
 // the game's gravity (game.js: vy −= 16 a second): how long a jump stays up, for the jump clip's timing
 const GRAVITY = 16;
 // in the air longer than this (s): she lands hard (the hard landing clip, where the set has one)
-export const HARD_FALL = 1.0;
+export const HARD_FALL = 1.5;
 
 const damp = ( a, b, rate, dt ) => a + ( b - a ) * ( 1 - Math.exp( - rate * dt ) );
 const angleDamp = ( a, b, rate, dt ) => { const d = Math.atan2( Math.sin( b - a ), Math.cos( b - a ) ); return a + d * ( 1 - Math.exp( - rate * dt ) ); };
@@ -286,7 +286,7 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 		swim: 0, stroke: 0, swimMove: 0, crouch: 0, fight: 0, block: 0,
 		spd: 0, u: 0, idleT: 0, airT: null, airDur: 1, fallT: 0, fallW: 0, landT: null, landClip: null, airTotal: 0, swimT: 0, wasGround: true, vy: 0,
 		jumpClip: null, uc: 0, flyT: 0, lx: 0, lz: 1, xf: 0, lastPunch: - 1, lastRoll: 0, rec: null, fist: 0, lastK: null,
-		armed: null, drawT: 9, fightKey: '' };
+		armed: null, drawT: 9, fightKey: '', climbW: 0, cuT: 0, cdT: 0, cDown: 0 };
 
 	// the clips (moves.js; `moves`: a clip set's URL): idle, walk, run (and sprint) by speed, the feet on the ground;
 	// a jump and a fall in the air, the jump's landing after. Without them (or flying) the procedural moves below
@@ -371,7 +371,9 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 	/** the greatsword's slam, onto a pose, by k (0–1): bowed forward from the spine (bend), turned (yaw), both arms
 	 * swung down about the shoulders' line (arm) — the blade driven down into the ground ahead (radians) */
 	// (measured: the tip in the ground ~1.2 m ahead of her, in line with her; her left hand still on the grip)
-	const SLAM = { bend: 0.6, yaw: - 0.3, arm: 0.45, drop: 0.12 };
+	// climbing: the wall clips' hips raised by this (hips heights) — the clips start with the feet on the ground below
+const CLIMB_HIPS = 0;
+const SLAM = { bend: 0.6, yaw: - 0.3, arm: 0.45, drop: 0.12 };
 	const slamPose = ( P, k ) => {
 
 		if ( k <= 1e-3 ) return;
@@ -583,6 +585,32 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 
 		}
 
+		// climbing (act.climb 1: on the slope, game.js; 2: pulling up over the top): the wall clips, the body pitched
+		// against the slope below (update). Up or down by the way she goes, each clip's time run by the distance
+		// climbed (held still when she is); over the top, its clip at act.climbT, its hips' rise and step taken out (the
+		// game moves her up over the top along the same curve: climbTop.progress)
+		if ( s.climbW > 1e-3 && C.climbUp ) {
+
+			const ca = p.act ?? {};
+			let cp;
+			if ( ca.climb === 2 && C.climbTop ) {
+
+				const T = C.climbTop;
+				cp = sample( part, T, ca.climbT ?? 0, false );
+				const h0 = sample( side, T, 0, false ).h;
+				cp.h[ 1 ] -= ( cp.h[ 1 ] - h0[ 1 ] ) * 1; cp.h[ 2 ] = h0[ 2 ];
+
+			} else {
+
+				cp = sample( part, C.climbUp, s.cuT );
+				if ( C.climbDown && s.cDown > 1e-3 ) blend( cp, sample( pose, C.climbDown, s.cdT ), s.cDown );
+
+			}
+			cp.h[ 1 ] += CLIMB_HIPS;
+			blend( tmp, cp, s.climbW );
+
+		}
+
 		// a weapon in hand: an attack plays its slash (the combo'th of the set's, in turn), blocking holds its block;
 		// the upper body always, the legs and hips too standing still (moving, the gait keeps them: the attack's hips
 		// turn goes to the spine). Each change (an attack starting, ending, blocking or not) fades over
@@ -757,7 +785,8 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 
 		dt = Math.max( dt, 1e-4 );
 		const first = s.lastX === null || Math.hypot( p.x - s.lastX, p.z - s.lastZ ) > 5 || Math.abs( p.y - ( s.lastY ?? p.y ) ) > 5;
-		s.vy = p.vy ?? ( p.y - ( s.lastY ?? p.y ) ) / dt; // (another player's: from their height, frame to frame)
+		const dyF = p.y - ( s.lastY ?? p.y ); // (this frame's rise: climbing)
+		s.vy = p.vy ?? dyF / dt; // (another player's: from their height, frame to frame)
 		s.lastY = p.y;
 		const dx = s.lastX === null ? 0 : p.x - s.lastX, dz = s.lastZ === null ? 0 : p.z - s.lastZ;
 		s.lastX = p.x; s.lastZ = p.z;
@@ -790,6 +819,21 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 		s.swimMove = damp( s.swimMove, swim ? sstep( 0.3, 1.8, speed ) : 0, 4, dt );
 		s.stroke += dt * ( 2.2 + s.swimMove * 2.4 );
 		s.crouch = damp( s.crouch, a.crouch ? 1 : 0, 12, dt );
+		// climbing: the clips' time by the way climbed (along the slope: up, down; across it: the up clip)
+		s.climbW = damp( s.climbW, a.climb ? 1 : 0, 7, dt );
+		if ( a.climb === 1 && C.climbUp && Math.abs( dyF ) < 2 ) {
+
+			const m = dist > 2 ? 0 : Math.hypot( dist, dyF ), H = hipsY * height;
+			if ( m / dt > 0.05 ) {
+
+				const down = dyF < - 0.3 * m;
+				s.cDown = damp( s.cDown, down ? 1 : 0, 8, dt );
+				const up = C.climbUp, dn = C.climbDown ?? up;
+				if ( down ) s.cdT += m / ( Math.abs( dn.rise ?? 1 ) * H ) * dn.duration; else s.cuT += m / ( Math.abs( up.rise ?? 1 ) * H ) * up.duration;
+
+			}
+
+		}
 		const punching = a.punch >= 0;
 		// (a punch: at once — the punch itself fades in from where she was, poseFromClips' crossfade; blocking eases in)
 		s.fight = punching && C.punch ? 1 : damp( s.fight, punching || a.block || s.rec !== null ? 1 : 0, punching ? 14 : 8, dt );
@@ -949,6 +993,9 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 
 		}
 
+		// climbing: pitched forward against the slope (act.climbPitch: 0 on a wall … ~0.8 on a 42° slope) about her feet
+		if ( s.climbW > 1e-3 ) { pitch += ( a.climbPitch ?? 0 ) * s.climbW; pivotH *= 1 - s.climbW; }
+
 		// blinking
 		s.blinkT -= dt;
 		if ( s.blinkT < 0 ) { s.blink = 1; s.blinkT = 2 + Math.random() * 4; }
@@ -1086,9 +1133,22 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 
 	const dispose = () => { vrm.scene.removeFromParent(); VRMUtils.deepDispose( vrm.scene ); };
 
+	// climbing over the top (game.js): the clip's length, and how far through its rise it is at time t (0 … 1: the hips'
+	// rise, the curve the game moves her up by); null without the clips
+	let topInfo;
+	const climbTopInfo = () => {
+
+		if ( topInfo !== undefined ) return topInfo;
+		const T = baseC.climbTop;
+		if ( ! T || ! baseC.climbUp ) return ( topInfo = null );
+		const y = ( t ) => sample( side, T, t, false ).h[ 1 ], y0 = y( 0 ), y1 = y( T.duration );
+		return ( topInfo = { duration: T.duration, progress: ( t ) => THREE.MathUtils.clamp( ( y( t ) - y0 ) / ( y1 - y0 || 1 ), 0, 1 ) } );
+
+	};
+
 	/** her size (1: as made): the model scaled, feet on the ground; the eyes' height follows */
 	const setHeight = ( k ) => { height = k; vrm.scene.scale.setScalar( k ); };
 
-	return { vrm, chest, object: vrm.scene, update, dispose, setFirstPerson, fists, setHits, eyes, attackTiming, plungeTiming, bladeAt, get weapon() { return held.name; }, get eyeHeight() { return eyeHeight * height; }, setHeight, meta: vrm.meta, setYaw: ( y ) => { s.yaw = y; }, get yaw() { return s.yaw; }, get state() { return s; } };
+	return { vrm, chest, object: vrm.scene, update, dispose, setFirstPerson, fists, setHits, eyes, attackTiming, plungeTiming, bladeAt, get weapon() { return held.name; }, get climbTop() { return climbTopInfo(); }, get eyeHeight() { return eyeHeight * height; }, setHeight, meta: vrm.meta, setYaw: ( y ) => { s.yaw = y; }, get yaw() { return s.yaw; }, get state() { return s; } };
 
 }

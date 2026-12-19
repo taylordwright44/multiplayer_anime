@@ -161,12 +161,24 @@ function convert( file, name ) {
 	// the ground, frame by frame — the game moves her up and down itself (her feet at its height)
 	if ( /^(jump|runJump|fall|hardLand)/.test( name ) ) for ( let i = 0; i < frames; i ++ ) hp[ i ].y -= Math.max( 0, Math.min( fy[ i ][ 0 ], fy[ i ][ 1 ] ) - toe0 );
 	const loco = /^(walk|run|sprint|swim|strafe|back|crouchWalk|fly|roll)/.test( name ); // (moving clips: their travel taken out; runJump too)
+	// climbing a wall: the loops' travel taken out, up and down too (the game moves her: rise, hips heights a loop); the
+	// pull over the top keeps its rise and its step forward (top: the game moves her to the top over the clip). wall:
+	// how far in front of the hips the wall is (hands and toes on it, on average), in hips heights
+	const climbLoop = /^climb(Up|Down)/.test( name );
+	if ( /^climb/.test( name ) ) {
+
+		const dd = hp[ frames - 1 ].clone().sub( hp[ 0 ] );
+		out.rise = r4( dd.y / H ); out.ahead = r4( dd.z / H );
+		let w = 0; for ( let i = 0; i < frames; i ++ ) w += ( rh[ i ].z + fz[ i ] ) / 2; out.wall = r4( w / frames / H );
+
+	}
 	const d = hp[ frames - 1 ].clone().sub( hp[ 0 ] );
 	for ( let i = 0; i < frames; i ++ ) {
 
 		const t = i / ( frames - 1 );
 		const p = hp[ i ].clone();
 		if ( loco ) p.x -= d.x * t, p.z -= d.z * t; // (the forward motion out; the sway stays)
+		if ( climbLoop ) p.x -= d.x * t, p.y -= d.y * t, p.z -= d.z * t;
 		// relative to the rest's x, z (what's left of the travel's start centred), in hips heights
 		out.hips.push( r4( ( p.x - ( loco ? hp[ 0 ].x : restHips.x ) ) / H ), r4( p.y / H ), r4( ( p.z - ( loco ? hp[ 0 ].z : restHips.z ) ) / H ) );
 
@@ -236,6 +248,7 @@ function convert( file, name ) {
 		( out.takeoff !== undefined ? `, off the ground ${ out.takeoff }–${ out.land } s` : out.land !== undefined ? `, lands at ${ out.land } s` : '' ) +
 		( out.end !== undefined && out.strike === undefined ? `, down ${ out.start }–${ out.end } s` : '' ) + ( out.turned ? ', turned round' : '' ) +
 		( out.strike !== undefined && ! out.hand ? `, swings ${ out.start }–${ out.end } s, the blow at ${ out.strike } s` : '' ) +
+		( out.rise !== undefined ? `, rises ${ ( out.rise * H / 100 ).toFixed( 2 ) } m, forward ${ ( out.ahead * H / 100 ).toFixed( 2 ) } m, the wall ${ ( out.wall * H / 100 ).toFixed( 2 ) } m ahead (motion's scale)` : '' ) +
 		( out.hand ? `, ${ out.hand } fist out from ${ out.start } s, furthest at ${ out.strike } s, aimed ${ ( out.aim * 180 / Math.PI ).toFixed( 0 ) }° off straight` : '' ) );
 	return out;
 

@@ -25,6 +25,9 @@ SHARED=(
 	"roll=$SRC/Sprinting Forward Roll.fbx"
 	"fly=$SRC/Flying.fbx"
 	"back=$SRC/Run Backward.fbx"
+	"climbUp=$SRC/Climbing Up Wall.fbx"
+	"climbDown=$SRC/Climbing Down Wall.fbx"
+	"climbTop=$SRC/Climbing To Top.fbx"
 )
 cd "$HERE/../.."
 node tools/anims/convert.mjs female "$TMP/f" idle=idle.fbx walk=walking.fbx run=running.fbx jump=jump.fbx \

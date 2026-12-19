@@ -927,7 +927,6 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		const y = heightAt( x, z );
 		if ( y < SEA - 1 ) continue;
 		rockSpots.push( { x, y, z, s, rot: rand() * Math.PI * 2, hue: rand() } );
-		if ( s > 0.9 ) colliders.push( [ x, z, 0.85 * s ] );
 
 	}
 
@@ -936,6 +935,30 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	const rockDetail = tex ? detailMul( triplanar( tex.rock, positionWorld, normalWorld, 1 / 1.8 ), 0.8 ) : float( 1 );
 	const rockM = toon( { colorNode: snowNode( mix( color( 0x9a978c ), color( 0x7aa344 ), moss.mul( 0.8 ).mul( float( 1 ).sub( smoothstep( SNOW - 120, SNOW - 30, positionWorld.y ) ) ) ).mul( rockDetail ) ), rimStrength: 0.25 } ); // (no moss up high; snow above the snow line)
 	const rockMesh = instanced( rockG, rockM, rockSpots, ( t ) => { q.setFromEuler( new THREE.Euler( t.hue, t.rot, t.hue * 0.7 ) ); m4.compose( v.set( t.x, t.y - 0.25 * t.s, t.z ), q, sv.set( t.s * 1.3, t.s * 0.8, t.s ) ); } );
+	// every rock collides as its own shape: the convex hull of its points as drawn (mover.js, physics.js make it when
+	// it's near), round its middle — not an upright cylinder (a wall up to 5 m, nothing to jump over, and small rocks
+	// had none). The entry's circle (x, z, r) is only for the coarse checks
+	const rockPoints = ( () => {
+
+		const p = rockG.attributes.position, seen = new Set(), out = [];
+		for ( let i = 0; i < p.count; i ++ ) { const k = `${ p.getX( i ).toFixed( 4 ) },${ p.getY( i ).toFixed( 4 ) },${ p.getZ( i ).toFixed( 4 ) }`; if ( ! seen.has( k ) ) { seen.add( k ); out.push( p.getX( i ), p.getY( i ), p.getZ( i ) ); } }
+		return out;
+
+	} )();
+	for ( const t of rockSpots ) {
+
+		const hull = () => {
+
+			if ( t.hull ) return t.hull;
+			const m = new THREE.Matrix4().compose( new THREE.Vector3(), new THREE.Quaternion().setFromEuler( new THREE.Euler( t.hue, t.rot, t.hue * 0.7 ) ), new THREE.Vector3( t.s * 1.3, t.s * 0.8, t.s ) );
+			const a = new Float32Array( rockPoints.length ), w = new THREE.Vector3();
+			for ( let i = 0; i < rockPoints.length; i += 3 ) { w.set( rockPoints[ i ], rockPoints[ i + 1 ], rockPoints[ i + 2 ] ).applyMatrix4( m ); a[ i ] = w.x; a[ i + 1 ] = w.y; a[ i + 2 ] = w.z; }
+			return ( t.hull = a );
+
+		};
+		colliders.push( [ t.x, t.z, t.s, { at: [ t.x, t.y - 0.25 * t.s, t.z ], hull } ] );
+
+	}
 
 	// ---- grass: the stylized-grass look (github.com/James-Smyth/three-grass-demo, MIT, WebGL) for WebGPU and the
 	// meshlet pipeline. As there: thin five-vertex blades (wide base, narrow middle, a tip bent off to one side), ~95 per

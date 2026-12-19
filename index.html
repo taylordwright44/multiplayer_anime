@@ -280,6 +280,10 @@ body.creating #party-ui .party-btn { display: none; }
 #chat .msg.system { font-style: italic; opacity: .85; }
 #chat.open { pointer-events: auto; }
 #chat.open .log { background: rgba(14, 20, 26, .35); border-radius: 10px; padding: 4px; }
+/* (open with nothing said yet: a box of its own height, not a sliver; messages sit at its bottom, by the line) */
+#chat.open .log { min-height: 84px; box-sizing: border-box; }
+#chat.open .log > :first-child { margin-top: auto; }
+#chat.open .log:empty::before { content: 'no messages yet'; margin: auto; font-style: italic; opacity: .5; }
 #chat .line { margin-top: 6px; }
 #chat .line[hidden] { display: none; }
 #chat .line input { width: 100%; box-sizing: border-box; font: 15px system-ui, sans-serif; padding: 8px 10px; border-radius: 10px;

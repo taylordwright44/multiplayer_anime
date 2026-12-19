@@ -26,6 +26,9 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
   the far hills misted, and at worst a thunderstorm with lightning (struck by the wall clock: everyone sees the same
   bolts). About one morning in four (likelier after a wet night) a low fog lies in the valley at dawn and burns off
   by mid-morning. Fireflies over the grass from sunset into the night (not in the rain); now and then a shooting star.
+- **Climbing:** bare-handed, push into a steep slope (from ~38°, before it gets too steep to walk at ~42°) and she takes hold: toward the slope
+  climbs up, away climbs down, sideways goes across; where it levels off she pulls herself over the top, and Space
+  lets go. Slopes are otherwise slower going from ~20° and can't be walked up past ~42°.
 - **The time and weather for game code:** `env` (`src/game/environment.js`; `window.env` in the console) answers
   `env.isNight`, `env.period`, `env.moon.isFull`, `env.raining`, `env.storm`, `env.foggy`, `env.weather`, `env.wind`…, forecasts
   any time (`env.forecast( day, hour )`: the weather is worked out from the clock, so it is known ahead), and has

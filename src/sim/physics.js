@@ -67,8 +67,9 @@ export function createPhysics( ground ) {
 		// column-major: columns along x, rows along z (checked against Rapier 0.21: a ray probe)
 		for ( let c = 0; c <= n; c ++ ) for ( let r = 0; r <= n; r ++ ) h[ c * ( n + 1 ) + r ] = ground.heightAt( x0 + c * RES, z0 + r * RES );
 		const collider = world.createCollider( RAPIER.ColliderDesc.heightfield( n, n, h, { x: TILE, y: 1, z: TILE } ).setTranslation( x0 + TILE / 2, 0, z0 + TILE / 2 ).setFriction( 0.9 ) );
-		const trunks = ( trunkGrid.get( key( i, j ) ) ?? [] ).map( ( [ x, z, r ] ) => {
+		const trunks = ( trunkGrid.get( key( i, j ) ) ?? [] ).map( ( [ x, z, r, shape ] ) => {
 
+			if ( shape?.hull ) return world.createCollider( ( RAPIER.ColliderDesc.convexHull( shape.hull() ) ?? RAPIER.ColliderDesc.ball( r ) ).setTranslation( ...shape.at ) ); // (a rock: its own shape)
 			const y = ground.heightAt( x, z );
 			return world.createCollider( RAPIER.ColliderDesc.cylinder( 3, r ).setTranslation( x, y + 2.5, z ) );
 

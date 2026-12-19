@@ -54,7 +54,7 @@ import { createSlamFx } from './slamfx.js';
 import { createFireflies, firefliesAt, createMeteors } from './nightfx.js';
 import { createRain } from './rain.js';
 import { createSkybar } from '../ui/skybar.js';
-import { env, attachEnvironment, updateEnvironment, weatherAt, weatherName, FIXED, lightningAt, flashOf, fogAt } from './environment.js';
+import { env, attachEnvironment, updateEnvironment, weatherAt, weatherName, FIXED, lightningAt, flashOf, fogAt, worldWeather } from './environment.js';
 import { createDummies } from './dummy.js';
 import { createLockOn } from './lockon.js';
 import { createMover } from './mover.js';
@@ -649,7 +649,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// weather: how cloudy, drifting between clear spells and broken-to-heavy cloud over tens of minutes (two slow
 	// waves; faster while time runs), and thinner at night — mostly clear skies for the stars. cover= fixes it
 	leafLight.value = num( 'leafLight', leafLight.value );
-	const weather0 = num( 'weather', 0 );
+	const weather0 = worldWeather( seed, num( 'weather', 0 ) ); // (each world its own weather: environment.js)
 	// fronts now and then (environment.js weatherAt): the cloud thickening to overcast, rain, at worst a thunderstorm —
 	// the light dimmed and greyed, the grass blown hard, a mist, lightning. The same for everyone (the shared clock), or
 	// fixed by the !weather cheat (sim.clock.weather). What's drawn eases toward it (a fixed change rolls in over seconds)
@@ -795,7 +795,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		// the moves (character.js poses them): crouch (C held, or the touch button), a dodge roll (Z: s left of it,
 		// its direction), punches (left click: s since it began, which fist), a block (right button held)
 		act: { crouch: false, crouchToggle: false, roll: 0, rollT: 0.62, rx: 0, rz: 0, punch: - 1, punchT: 0.36, side: 1, block: false, stun: 0,
-			weapon: 'fists', combo: 0, strike: - 1, hit: - 1, lastAttack: - 9, plunge: - 1, plRate: 0, plState: null, plT: null, slam: 0 }, airT: 0 };
+			weapon: 'fists', combo: 0, strike: - 1, hit: - 1, lastAttack: - 9, plunge: - 1, plRate: 0, plState: null, plT: null, slam: 0, climb: 0, climbPitch: 0, climbT: 0 }, airT: 0, climb: null };
 	// swimming: in water deeper than this (m), she floats there (her feet this far down), not wading
 	const SWIM_DEPTH = 1.3;
 	const STUN = 1.0; // (s: after a hard landing)
@@ -978,6 +978,29 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		// a shove (shove.js): on top of her own moves, easing off
 		const sh = shoveStep( dt, mx, mz );
 		mx += sh.x; mz += sh.z;
+		// steep ground (the terrain's own, not a bridge or a crate: the controller doesn't hold the terrain, game.js
+		// keeps her on it): slower up it past ~20°, no way up past ~42° (the uphill part of her step taken away; across
+		// it is fine), and past ~45° she slides back down. Also just after a jump, so she can't hop up a cliff
+		if ( player.climb ) { climbStep( dt, mx, mz, amount ); if ( player.climb ) player.climb.at = [ player.x, player.z ]; return; }
+		const terrain = world.heightAt( player.x, player.z );
+		if ( ! player.fly && ! player.swim && player.y - terrain < 1.2 && world.deckAt( player.x, player.z ) < player.y - 0.5 ) {
+
+			const e = 0.4, gx = ( world.heightAt( player.x + e, player.z ) - world.heightAt( player.x - e, player.z ) ) / ( 2 * e );
+			const gz = ( world.heightAt( player.x, player.z + e ) - world.heightAt( player.x, player.z - e ) ) / ( 2 * e ), g = Math.hypot( gx, gz );
+			if ( g > 0.36 ) {
+
+				const ux = gx / g, uz = gz / g, up = mx * ux + mz * uz;
+				// (bare hands, on the ground, pushing into a slope too steep to walk: she takes hold and climbs)
+				const ml = Math.hypot( mx, mz );
+				if ( g > CLIMB.min && ml > 1e-5 && up / ml > 0.5 && canClimb() && player.onGround && player.y - terrain < 0.3 ) { startClimb(); return; }
+				const block = 0.45 * THREE.MathUtils.smoothstep( g, 0.36, 0.73 ) + 0.55 * THREE.MathUtils.smoothstep( g, 0.73, 0.9 ); // (tan 20°, 36°, 42°)
+				if ( up > 0 ) { mx -= up * ux * block; mz -= up * uz * block; }
+				const slide = THREE.MathUtils.smoothstep( g, 0.95, 1.25 ) * 4.5 * dt; // (tan 43.5°, 51°): 4.5 m/s down
+				if ( player.y - terrain < 0.3 ) { mx -= ux * slide; mz -= uz * slide; }
+
+			}
+
+		}
 		const lim = world.half - 4;
 		if ( player.fly ) {
 
@@ -1027,6 +1050,116 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// in hand: fists, sword & shield, greatsword (character.js holds and swings them; the others see it in my pose).
 	// An attack (left click) plays the next of the weapon's three swings if it comes soon after the last (a combo), its
 	// blow landing at the clip's own moment; blows on me are decided here, on my machine, from what I see of theirs
+	// ---------------------------------------------------------------- climbing
+	// Bare hands, on a slope steep enough to slow her (CLIMB.min, ~38°: before the walking limit stops her at ~42°, so
+	// she never stalls short of a hold; under ~36°, off, she steps off; under ~29° ahead, top, over the top): pushing into it she takes hold — toward the slope up,
+	// away down, sideways across. She keeps to its surface, held off it as far as the wall clips hold the body from
+	// the wall, pitched forward by how far it is from upright (character.js: the clips, the pitch). Where it turns
+	// gentle ahead she pulls herself over the top (the clip's own curve); down onto walkable ground she steps off;
+	// Space lets go; drawing a weapon too. The others see it all in my pose (act.climb, climbPitch, climbT)
+	const CLIMB = { min: 0.78, off: 0.72, top: 0.55, speed: 2.2, side: 1.4, wall: 0.3, topRate: 2.4, ahead: 1.1 };
+	const slopeAt = ( x, z ) => {
+
+		const e = 0.4, gx = ( world.heightAt( x + e, z ) - world.heightAt( x - e, z ) ) / ( 2 * e ), gz = ( world.heightAt( x, z + e ) - world.heightAt( x, z - e ) ) / ( 2 * e );
+		return { gx, gz, g: Math.hypot( gx, gz ) };
+
+	};
+	const canClimb = () => {
+
+		const a = player.act;
+		return a.weapon === 'fists' && ! player.fly && ! player.swim && a.roll <= 0 && a.plunge < 0 && a.stun <= 0 && ! a.crouch && a.punch < 0 && !! hero?.climbTop;
+
+	};
+	// her place from the point on the slope she holds: off it along its normal (the wall's distance), pitched
+	const placeOnSlope = ( C, off = 1 ) => {
+
+		const { gx, gz, g } = slopeAt( C.sx, C.sz ), n = Math.hypot( gx, 1, gz );
+		player.x = C.sx - gx / n * CLIMB.wall * off; player.z = C.sz - gz / n * CLIMB.wall * off;
+		player.y = world.heightAt( C.sx, C.sz ) + CLIMB.wall * off / n;
+		if ( g > 1e-3 ) { C.ux = gx / g; C.uz = gz / g; }
+		C.pitch = Math.PI / 2 - Math.atan( g );
+		return g;
+
+	};
+	const startClimb = () => {
+
+		const a = player.act, C = player.climb = { sx: player.x, sz: player.z, ux: 0, uz: 1, pitch: 0, t: 0, top: null, space: player.keys.has( 'Space' ) };
+		placeOnSlope( C );
+		C.at = [ player.x, player.z ];
+		a.climb = 1; a.climbPitch = C.pitch; a.climbT = 0; a.block = false;
+		player.vy = 0; player.onGround = true; player.airT = 0;
+
+	};
+	const endClimb = ( letGo = false ) => {
+
+		const a = player.act, C = player.climb;
+		player.climb = null; a.climb = 0; a.climbPitch = 0; a.climbT = 0;
+		if ( letGo && C ) { player.x -= C.ux * 0.35; player.z -= C.uz * 0.35; player.vy = 1.5; player.onGround = false; } // (pushed off a little, falling)
+		else { player.y = groundAt( player.x, player.z, player.y ); player.vy = 0; player.onGround = true; }
+
+	};
+	const climbStep = ( dt, mx, mz, amount ) => {
+
+		const a = player.act, C = player.climb;
+		// (moved from where the climb put her, a teleport, say: off the slope)
+		if ( C.at && Math.hypot( player.x - C.at[ 0 ], player.z - C.at[ 1 ] ) > 1 ) { endClimb(); return; }
+		player.airT = 0; player.vy = 0; player.onGround = true;
+		if ( C.top ) {
+
+			// over the top: along the clip's own rise curve, from where she held to standing on the top
+			C.t += dt * CLIMB.topRate;
+			const T = hero?.climbTop, d = T?.duration ?? 2, f = T ? T.progress( Math.min( C.t, d ) ) : Math.min( 1, C.t / d );
+			const o = C.top;
+			player.x = o.x0 + ( o.x1 - o.x0 ) * f; player.z = o.z0 + ( o.z1 - o.z0 ) * f;
+			player.y = o.y0 + ( world.heightAt( o.x1, o.z1 ) - o.y0 ) * f;
+			a.climbT = Math.min( C.t, d ); a.climbPitch = o.pitch * ( 1 - f );
+			if ( C.t >= d ) { player.x = o.x1; player.z = o.z1; endClimb(); }
+			return;
+
+		}
+		// letting go: Space (pressed anew), or a weapon drawn
+		const space = player.keys.has( 'Space' );
+		if ( ( space && ! C.space ) || a.weapon !== 'fists' || player.swim ) { endClimb( true ); return; }
+		C.space = space;
+		// the way pushed: along the slope (up, down) and across it
+		const ml = Math.hypot( mx, mz );
+		const du = ml > 1e-6 ? ( mx * C.ux + mz * C.uz ) / ml * amount : 0, ds = ml > 1e-6 ? ( - mx * C.uz + mz * C.ux ) / ml * amount : 0;
+		const cosT = Math.cos( Math.PI / 2 - C.pitch ); // (the slope's angle: horizontal per metre along it)
+		const px = player.x, py = player.y, pz = player.z;
+		C.sx += ( C.ux * du * CLIMB.speed * cosT - C.uz * ds * CLIMB.side ) * dt;
+		C.sz += ( C.uz * du * CLIMB.speed * cosT + C.ux * ds * CLIMB.side ) * dt;
+		let g = placeOnSlope( C );
+		// (through what's on the slope: rocks, trees — the controller's world, as walking; held where it stops her,
+		// sliding along it)
+		if ( mover ) {
+
+			placeThings();
+			const r = mover.move( px, py, pz, { x: player.x - px, y: player.y - py, z: player.z - pz }, dt );
+			if ( Math.hypot( r.x - player.x, r.y - player.y, r.z - player.z ) > 0.01 ) {
+
+				C.sx += r.x - player.x; C.sz += r.z - player.z;
+				g = slopeAt( C.sx, C.sz ).g;
+				player.x = r.x; player.y = r.y; player.z = r.z;
+
+			}
+
+		}
+		a.climbPitch = C.pitch; a.climbT = 0;
+		if ( du > 0.2 ) {
+
+			// gentle ahead: over the top
+			const ax = C.sx + C.ux * 0.8, az = C.sz + C.uz * 0.8;
+			if ( slopeAt( ax, az ).g < CLIMB.top ) {
+
+				C.top = { x0: player.x, z0: player.z, y0: player.y, x1: C.sx + C.ux * CLIMB.ahead, z1: C.sz + C.uz * CLIMB.ahead, pitch: C.pitch };
+				C.t = 0; a.climb = 2;
+
+			}
+
+		} else if ( g < CLIMB.off ) endClimb(); // (down, or across, onto ground she can walk)
+
+	};
+
 	const wheel = createWheel( { onPick: ( w ) => equip( w ) } );
 	const BLOW = { fists: 0, sword: 3.2, greatsword: 4.6 }; // (m/s: how hard a blow knocks you: shove.js)
 	const equip = ( w ) => {
@@ -1041,7 +1174,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const attack = () => {
 
 		const a = player.act;
-		if ( ! hero || player.fly || player.swim || a.roll > 0 || a.stun > 0 || a.hit >= 0 && a.hit < 0.4 || a.plunge >= 0 ) return;
+		if ( ! hero || player.fly || player.swim || player.climb || a.roll > 0 || a.stun > 0 || a.hit >= 0 && a.hit < 0.4 || a.plunge >= 0 ) return;
 		if ( ! player.onGround && player.airT > 0.05 && startPlunge() ) return; // (in the air: the jumping slash)
 		const now = performance.now() / 1000;
 		if ( a.punch >= 0 ) { if ( a.punch < a.punchT * 0.7 ) return; a.lastAttack = now; } // (late in a swing: the next one, at once)
@@ -1249,7 +1382,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		roll: () => {
 
 			const a = player.act;
-			if ( player.fly || player.swim || ! player.onGround || a.roll > 0 || a.stun > 0 || a.plunge >= 0 ) return;
+			if ( player.fly || player.swim || player.climb || ! player.onGround || a.roll > 0 || a.stun > 0 || a.plunge >= 0 ) return;
 			// toward where she's steered (keys or stick, relative to the camera), else the way she faces
 			const k = player.keys, st = player.stick;
 			let fx = ( k.has( 'KeyD' ) ? 1 : 0 ) - ( k.has( 'KeyA' ) ? 1 : 0 ), fz = ( k.has( 'KeyS' ) ? 1 : 0 ) - ( k.has( 'KeyW' ) ? 1 : 0 );
@@ -1862,6 +1995,9 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 				if ( bodiesNear.some( ( P ) => inBody( tx - fx * t, ty - fy * t, tz - fz * t, P, 0.42 ) ) ) { d = Math.max( 0.5, t - want / 24 ); break; }
 
 			}
+			// (and short of anything solid between her and it: trees, rocks, crates, the dummies, other players — a ball
+			// swept back from her head through the controller's world, mover.js)
+			if ( mover ) { const k = mover.sweep( tx, ty, tz, - fx * want, - fy * want, - fz * want, 0.22 ); if ( k < 1 ) d = Math.min( d, Math.max( 0.35, want * k - 0.05 ) ); }
 			camDist = d < camDist ? d : camDist + ( d - camDist ) * ( 1 - Math.exp( - 4 * frameDt ) ); // in at once, out gently
 			camera.position.set( tx - fx * camDist, ty - fy * camDist, tz - fz * camDist );
 			camera.rotation.set( pitch, player.yaw, 0 );
@@ -1992,8 +2128,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		// (shoved, and not steering: she keeps facing where she was and stumbles aside or back)
 		const shoved = shoves.speed > 0.5 && ! [ 'KeyW', 'KeyA', 'KeyS', 'KeyD' ].some( ( c ) => player.keys.has( c ) ) && ! ( player.stick && Math.hypot( player.stick.x, player.stick.y ) > 0.12 );
 		// (first person: always the way I look — her body under the camera, not turned toward where she steps)
-		const aim = player.act.block || player.act.punch >= 0 || player.act.plunge >= 0 || locked || ( shoved && !! hero ) || ( ! thirdPerson && !! hero );
-		const faceYaw = locked ? Math.atan2( lockT.pos.x - player.x, lockT.pos.z - player.z ) : shoved && hero && ! player.act.block && player.act.punch < 0 ? hero.yaw : player.yaw + Math.PI;
+		const aim = player.act.block || player.act.punch >= 0 || player.act.plunge >= 0 || locked || ( shoved && !! hero ) || ( ! thirdPerson && !! hero ) || !! player.climb;
+		const faceYaw = player.climb ? Math.atan2( player.climb.ux, player.climb.uz ) : locked ? Math.atan2( lockT.pos.x - player.x, lockT.pos.z - player.z ) : shoved && hero && ! player.act.block && player.act.punch < 0 ? hero.yaw : player.yaw + Math.PI;
 		hero?.update( dt, player, { face: thirdPerson && ! aim ? null : faceYaw, aim } );
 		// (the blade, as it moves: the plane of its swing cuts the barrels: myBlow)
 		if ( hero && player.act.weapon !== 'fists' ) { blade.prev.copy( blade.tip ); blade.ok = !! hero.bladeAt( blade.tip, blade.base ); }
@@ -2015,7 +2151,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		debris.update( dt );
 		slamFx.update( dt );
 		fireflies.update( dt, firefliesAt( hour ) * ( 1 - THREE.MathUtils.smoothstep( shown.rain, 0.03, 0.2 ) ), camera ); // (none in the rain)
-		rain.update( dt, shown.rain, camera, [ 0.93 * shown.wind * 5, 0.37 * shown.wind * 5 ], 0.3 + 0.7 * uSkyDay.value * ( 1 - 0.4 * uDark.value ) + 2 * uFlash.value );
+		rain.update( dt, shown.rain, camera, [ 0, 0 ], 0.3 + 0.7 * uSkyDay.value * ( 1 - 0.4 * uDark.value ) + 2 * uFlash.value );
 		meteors.update( uNight.value > 0.7 );
 		voice?.update( camera );
 		if ( n % 6 === 0 ) updateVoiceHud();

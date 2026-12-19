@@ -1,6 +1,6 @@
 // My character's movement through the world: Rapier's character controller (KinematicCharacterController), in a
 // small world of my own — not the shared one (sim.js), which only one player steps. It holds what she can bump into
-// near her: the trees, bushes, rocks and lanterns (world.colliders: circles, so tall cylinders), the crates and balls
+// near her: the trees, bushes and lanterns (world.colliders: circles, so tall cylinders), the rocks (their own shapes), the crates and balls
 // where I see them, the training dummies, and the other players. She slides along them, steps up onto anything low
 // (≤ 30 cm), and stands on crates.
 //
@@ -57,8 +57,10 @@ export async function createMover( { heightAt, obstacles, radius = 0.35, height 
 			const k = cellKey( ci + i, cj + j );
 			want.add( k );
 			if ( cells.has( k ) ) continue;
-			cells.set( k, ( grid.get( k ) ?? [] ).map( ( [ ox, oz, r ] ) =>
-				world.createCollider( R.ColliderDesc.cylinder( 3, r ).setTranslation( ox, heightAt( ox, oz ) + 2.5, oz ) ) ) );
+			cells.set( k, ( grid.get( k ) ?? [] ).map( ( [ ox, oz, r, shape ] ) =>
+				// (a rock: its own shape, world.js; else a trunk, a lantern: a tall cylinder)
+				world.createCollider( shape?.hull ? ( R.ColliderDesc.convexHull( shape.hull() ) ?? R.ColliderDesc.ball( r ) ).setTranslation( ...shape.at )
+					: R.ColliderDesc.cylinder( 3, r ).setTranslation( ox, heightAt( ox, oz ) + 2.5, oz ) ) ) );
 
 		}
 		for ( const [ k, list ] of cells ) if ( ! want.has( k ) ) { for ( const c of list ) world.removeCollider( c, false ); cells.delete( k ); }
@@ -97,6 +99,7 @@ export async function createMover( { heightAt, obstacles, radius = 0.35, height 
 
 	};
 	let slide = { x: 0, z: 0 }; // (off a head: carried into the next step)
+	let ball = null; // (the camera's: sweep)
 
 	return {
 
@@ -141,6 +144,18 @@ export async function createMover( { heightAt, obstacles, radius = 0.35, height 
 
 			}
 			return out;
+
+		},
+
+		/**
+		 * the camera's way back from (x, y, z) by (dx, dy, dz): a ball of radius r swept along it through what's around
+		 * her (trees, rocks, crates, the dummies, the other players; not her): how far it gets (0 … 1)
+		 */
+		sweep( x, y, z, dx, dy, dz, r = 0.2 ) {
+
+			ball ??= new R.Ball( r );
+			const hit = world.castShape( { x, y, z }, { x: 0, y: 0, z: 0, w: 1 }, { x: dx, y: dy, z: dz }, ball, 0, 1, true, undefined, undefined, me );
+			return hit ? Math.max( 0, Math.min( 1, hit.time_of_impact ) ) : 1;
 
 		},
 

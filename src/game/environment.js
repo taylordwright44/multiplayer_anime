@@ -40,15 +40,28 @@ const valueNoise = ( x, salt ) => {
 // Two parts: the fair-weather clouds (two slow waves: clear spells to broken cloud over a few game hours; thinner at
 // night, for the stars), and fronts — a slow noise over game hours that now and then rises into a front: the cloud
 // thickens to overcast, then rain, then at its height a thunderstorm. Rain about a fifth of the time, storms rarer.
-// t: game hours since day 0 0:00; offset: the world's weather= (seconds of the old weather clock); night: 0 … 1
+// A new world opens in fair weather (it starts at 15:30 on day 0): no front before its first evening, so nobody's first
+// look at a world is a downpour. Then each world has its own: offset (the world's seed and weather=, worldWeather)
+// shifts the waves and the fronts.
+// t: game hours since day 0 0:00; offset: seconds of the weather clock; night: 0 … 1
+export const CALM_UNTIL = 18; // game hours (day 0, 18:00)
+export function worldWeather( seed, extra = 0 ) {
+
+	let h = 2166136261; // (FNV-1a over the seed as text: a number or words)
+	for ( const ch of String( seed ) ) { h ^= ch.charCodeAt( 0 ); h = Math.imul( h, 16777619 ) >>> 0; }
+	return extra + ( h % 100003 ) * 1013; // (seconds: hundreds of game days apart)
+
+}
 export function weatherAt( t, { offset = 0, night = 0 } = {} ) {
 
 	const wc = offset + t * 310;
 	const w = 0.5 + 0.32 * Math.sin( wc / 430 + 2.2 ) + 0.2 * Math.sin( wc / 170 + 4.4 );
 	const fair = smooth( w, 0.22, 0.95 ) * ( 1 - 0.7 * night );
 	const T = t + offset / 310;
-	const front = 0.72 * valueNoise( T / 5.5, 17 ) + 0.28 * valueNoise( T / 1.7, 91 );
-	return fromFront( front, fair );
+	const front0 = 0.72 * valueNoise( T / 5.5, 17 ) + 0.28 * valueNoise( T / 1.7, 91 );
+	const calm = 1 - smooth( t, CALM_UNTIL - 1.5, CALM_UNTIL + 1 ); // (fair to start with; fronts from the first evening)
+	const front = front0 - calm * Math.max( 0, front0 - 0.42 );
+	return fromFront( front, fair * ( 1 - 0.6 * calm ) );
 
 }
 

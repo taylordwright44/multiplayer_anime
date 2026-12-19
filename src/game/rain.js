@@ -3,7 +3,7 @@ import { uniform, vec2, vec3, vec4, float, instanceIndex, hash, mod, mrt, length
 
 // Rain: thin streaks falling through a box that moves with the camera, laid out on the GPU (each drop's place from its
 // index and the time: nothing written per frame). A drop keeps its place in the world as the camera moves (its
-// position wraps round the box, not with it). How many fall: amount (env.rain); slanted by the wind. Solid, pale and
+// position wraps round the box, not with it). How many fall: amount (env.rain); straight down (game.js passes no wind: drifting streaks that stay upright looked like sliding rain). Solid, pale and
 // thin (see-through blends nothing in this renderer); marked as grass in the normal target (no outlines)
 const DROPS = 7000, BOX = [ 30, 18, 30 ];
 

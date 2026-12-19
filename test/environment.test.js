@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { weatherAt, weatherName, lightningAt, env, attachEnvironment, updateEnvironment, FIXED, fogAt } from '../src/game/environment.js';
+import { weatherAt, weatherName, lightningAt, env, attachEnvironment, updateEnvironment, FIXED, fogAt, worldWeather } from '../src/game/environment.js';
 
 test( 'the weather: the same for the same time, rain about a quarter of the time, storms within it', () => {
 
@@ -63,5 +63,20 @@ test( 'morning fog: some mornings only, gone by late morning and in the rain', (
 
 	}
 	assert.ok( foggy > 40 && foggy < 160, `foggy mornings ${ foggy } / 400` );
+
+} );
+
+test( 'a new world opens in fair weather, and each seed has its own weather after', () => {
+
+	const days = new Set();
+	for ( let s = 0; s < 500; s ++ ) {
+
+		const o = worldWeather( s );
+		for ( let h = 15.5; h <= 17.5; h += 0.25 ) assert.ok( weatherAt( h, { offset: o } ).rain === 0, `seed ${ s } rains at ${ h }` );
+		days.add( [ 30, 42, 54, 66, 78 ].map( ( h ) => weatherName( weatherAt( h, { offset: o } ) ) ).join() );
+
+	}
+	assert.ok( days.size > 50, `only ${ days.size } different weathers over 500 seeds` );
+	assert.equal( worldWeather( 'cats' ), worldWeather( 'cats' ) );
 
 } );
