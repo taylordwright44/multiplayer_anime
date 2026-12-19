@@ -80,7 +80,7 @@ export class Session {
 	}
 
 	// ---------------------------------------------------------------- starting
-	static async host( { transport, name, look, seed, config = {}, autoAccept = false, ...o } ) {
+	static async host( { transport, name, look, seed, config = {}, autoAccept = true, ...o } ) { // (autoAccept: whoever has the code was invited)
 
 		const s = new Session( { transport, name, look, ...o } );
 		await transport.ready;

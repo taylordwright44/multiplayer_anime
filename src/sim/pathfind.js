@@ -2,6 +2,10 @@
 //
 //   const pf = createPathfinder( { heightAt, colliders, sea, maxSlope, clearance } )
 //   pf.walkable( x, z )                 can a creature stand here (dry, not too steep, not in a trunk or rock)
+//   pf.heightAt( x, z )                 the ground a creature stands on there (a building's foundation, or the terrain)
+//   pf.step( x0, z0, x1, z1 )           a move between two neighbouring places allowed (onto a foundation: a low edge
+//                                       only, as a step)
+//   pf.invalidate( x, z, r )            what's walkable around there worked out again (a tree cut, a piece built)
 //   pf.clear( x0, z0, x1, z1 )          a straight walk between the two, every cell on the way walkable
 //   pf.find( x0, z0, x1, z1, budget )   [ x0, z0, x1, z1, … ] (corner points, smoothed), or null: no way at all;
 //                                       when the goal can't be reached in budget expansions, the way to the nearest
@@ -12,11 +16,18 @@
 // typed arrays in a window around the start (no objects per node), a binary heap, octile distance, no corner cutting,
 // a cap on expansions; the corners are then pulled tight (a straight walk wherever one is clear). Callers try clear()
 // first: in the open, most chases need no search at all.
+//
+// Buildings (nav: building.js navAt): a cell on a foundation is ground at the foundation's top (2 in the chunk; 1 is
+// the terrain's); walls, doorways' posts and stairs block their cells; a doorway's opening doesn't. Between two cells
+// where either is a building's, the step up or down must be at most STEP: a foundation low on the ground is walked
+// onto, a high one (on a slope) only where the ground meets it. So the creatures come in through doorways and round
+// walls; a base walled all round can't be reached at all (npcs.js: they then attack the walls).
 
 const CHUNK = 16, WIN = 96; // (m: a chunk; the search window's side, around the start)
 const SQ2 = Math.SQRT2;
+const STEP = 0.8; // m: the most a creature steps up or down onto or off a building's foundation
 
-export function createPathfinder( { heightAt, colliders = [], sea = 0, maxSlope = 0.75, clearance = 0.45, maxChunks = 600 } ) {
+export function createPathfinder( { heightAt, colliders = [], sea = 0, maxSlope = 0.75, clearance = 0.45, maxChunks = 600, nav = null, cross = null } ) {
 
 	// the trunks and rocks, bucketed (8 m)
 	const B = 8, buckets = new Map();
@@ -37,12 +48,13 @@ export function createPathfinder( { heightAt, colliders = [], sea = 0, maxSlope 
 	const blockedByThing = ( x, z ) => {
 
 		const l = buckets.get( Math.floor( x / B ) * 73856093 ^ Math.floor( z / B ) * 19349663 );
-		if ( l ) for ( const c of l ) { const r = c[ 2 ] + clearance; if ( ( c[ 0 ] - x ) ** 2 + ( c[ 1 ] - z ) ** 2 < r * r ) return true; }
+		if ( l ) for ( const c of l ) { if ( c.off ) continue; const r = c[ 2 ] + clearance; if ( ( c[ 0 ] - x ) ** 2 + ( c[ 1 ] - z ) ** 2 < r * r ) return true; }
 		return false;
 
 	};
 
-	// chunks: 1 = walkable, 0 = not; Map keeps insertion order (the oldest dropped first)
+	// chunks: 1 = walkable, 0 = not, 2 = walkable, on a building (its height in c.h); Map keeps insertion order (the
+	// oldest dropped first)
 	const chunks = new Map();
 	const chunk = ( cx, cz ) => {
 
@@ -50,6 +62,7 @@ export function createPathfinder( { heightAt, colliders = [], sea = 0, maxSlope 
 		let c = chunks.get( key );
 		if ( c ) return c;
 		c = new Uint8Array( CHUNK * CHUNK );
+		c.h = null; c.w = null; // (c.w: cells by a wall — a step to or from them checked against it)
 		const x0 = cx * CHUNK, z0 = cz * CHUNK;
 		// heights on the cell corners (17 × 17), once
 		const H = new Float32Array( ( CHUNK + 1 ) ** 2 );
@@ -60,6 +73,15 @@ export function createPathfinder( { heightAt, colliders = [], sea = 0, maxSlope 
 			const gx = ( h10 + h11 - h00 - h01 ) / 2, gz = ( h01 + h11 - h00 - h10 ) / 2;
 			const dry = Math.min( h00, h10, h01, h11 ) > sea + 0.15;
 			c[ j * CHUNK + i ] = dry && Math.hypot( gx, gz ) < maxSlope && ! blockedByThing( x0 + i + 0.5, z0 + j + 0.5 ) ? 1 : 0;
+			const b = nav?.( x0 + i + 0.5, z0 + j + 0.5, ( h00 + h10 + h01 + h11 ) / 4 );
+			if ( b?.wall ) ( c.w ??= new Uint8Array( CHUNK * CHUNK ) )[ j * CHUNK + i ] = 1;
+			if ( b && ! b.ground ) {
+
+				c.h ??= new Float32Array( CHUNK * CHUNK ).fill( NaN );
+				c[ j * CHUNK + i ] = b.blocked ? 0 : 2;
+				c.h[ j * CHUNK + i ] = b.h;
+
+			}
 
 		}
 
@@ -75,7 +97,47 @@ export function createPathfinder( { heightAt, colliders = [], sea = 0, maxSlope 
 		return chunk( cx, cz )[ ( j - cz * CHUNK ) * CHUNK + ( i - cx * CHUNK ) ];
 
 	};
-	const walkable = ( x, z ) => cell( Math.floor( x ), Math.floor( z ) ) === 1;
+	const walkable = ( x, z ) => cell( Math.floor( x ), Math.floor( z ) ) > 0;
+	// a cell's ground height: a building's (cells marked 2), else the terrain's at (x, z)
+	const cellH = ( i, j ) => {
+
+		const cx = Math.floor( i / CHUNK ), cz = Math.floor( j / CHUNK ), c = chunk( cx, cz );
+		return c.h ? c.h[ ( j - cz * CHUNK ) * CHUNK + ( i - cx * CHUNK ) ] : NaN;
+
+	};
+	const byWall = ( i, j ) => {
+
+		if ( ! cross ) return false;
+		const cx = Math.floor( i / CHUNK ), cz = Math.floor( j / CHUNK ), c = chunk( cx, cz );
+		return !! c.w?.[ ( j - cz * CHUNK ) * CHUNK + ( i - cx * CHUNK ) ];
+
+	};
+	const navHeight = ( x, z ) => { const i = Math.floor( x ), j = Math.floor( z ); return cell( i, j ) === 2 ? cellH( i, j ) : heightAt( x, z ); };
+	// from cell a to its neighbour b: both walkable, and a building's edge only as a step
+	const pass = ( ai, aj, bi, bj ) => {
+
+		const va = cell( ai, aj ), vb = cell( bi, bj );
+		if ( ! vb || ! va ) return false;
+		if ( ( byWall( ai, aj ) || byWall( bi, bj ) ) && cross( ai + 0.5, aj + 0.5, bi + 0.5, bj + 0.5, Math.min( navHeight( ai + 0.5, aj + 0.5 ), navHeight( bi + 0.5, bj + 0.5 ) ) ) ) return false;
+		if ( va !== 2 && vb !== 2 ) return true;
+		const ha = va === 2 ? cellH( ai, aj ) : heightAt( ai + 0.5, aj + 0.5 ), hb = vb === 2 ? cellH( bi, bj ) : heightAt( bi + 0.5, bj + 0.5 );
+		return Math.abs( ha - hb ) <= STEP;
+
+	};
+	const step = ( x0, z0, x1, z1 ) => {
+
+		const ai = Math.floor( x0 ), aj = Math.floor( z0 ), bi = Math.floor( x1 ), bj = Math.floor( z1 );
+		// (by a wall: the very step, not the cells' middles)
+		if ( ( byWall( ai, aj ) || byWall( bi, bj ) ) && cross( x0, z0, x1, z1, Math.min( navHeight( x0, z0 ), navHeight( x1, z1 ) ) ) ) return false;
+		if ( ai === bi && aj === bj ) return cell( bi, bj ) > 0;
+		return pass( ai, aj, bi, bj ) && ( ai === bi || aj === bj || ( pass( ai, aj, bi, aj ) && pass( ai, aj, ai, bj ) ) );
+
+	};
+	const invalidate = ( x, z, r = 4 ) => {
+
+		for ( let cx = Math.floor( ( x - r - 1 ) / CHUNK ); cx <= Math.floor( ( x + r + 1 ) / CHUNK ); cx ++ ) for ( let cz = Math.floor( ( z - r - 1 ) / CHUNK ); cz <= Math.floor( ( z + r + 1 ) / CHUNK ); cz ++ ) chunks.delete( cx * 100003 + cz );
+
+	};
 
 	// a straight walk: the cells the line passes through (a grid walk, Amanatides & Woo), all walkable
 	const clear = ( x0, z0, x1, z1 ) => {
@@ -85,11 +147,13 @@ export function createPathfinder( { heightAt, colliders = [], sea = 0, maxSlope 
 		const si = Math.sign( dx ), sj = Math.sign( dz );
 		const tdx = si ? Math.abs( 1 / dx ) : Infinity, tdz = sj ? Math.abs( 1 / dz ) : Infinity;
 		let tx = si ? ( si > 0 ? i + 1 - x0 : x0 - i ) * tdx : Infinity, tz = sj ? ( sj > 0 ? j + 1 - z0 : z0 - j ) * tdz : Infinity;
+		if ( cell( i, j ) === 0 ) return false;
 		for ( let n = 0; n < 400; n ++ ) {
 
-			if ( cell( i, j ) !== 1 ) return false;
 			if ( i === ie && j === je ) return true;
+			const pi = i, pj = j;
 			if ( tx < tz ) { tx += tdx; i += si; } else { tz += tdz; j += sj; }
+			if ( ! pass( pi, pj, i, j ) ) return false;
 
 		}
 		return false;
@@ -110,7 +174,7 @@ export function createPathfinder( { heightAt, colliders = [], sea = 0, maxSlope 
 		const oi = si - WIN / 2, oj = sj - WIN / 2; // (the window's corner)
 		// (a goal outside the window: aimed at its edge, the way to it)
 		gi = Math.min( Math.max( gi, oi + 1 ), oi + WIN - 2 ); gj = Math.min( Math.max( gj, oj + 1 ), oj + WIN - 2 );
-		if ( cell( si, sj ) !== 1 ) return null;
+		if ( cell( si, sj ) === 0 ) return null;
 		if ( ++ gen === 0xffffffff ) { gen = 1; stamp.fill( 0 ); closed.fill( 0 ); }
 		const h = ( i, j ) => { const a = Math.abs( i - gi ), b = Math.abs( j - gj ); return a + b + ( SQ2 - 2 ) * Math.min( a, b ); };
 		let n = 0;
@@ -156,9 +220,9 @@ export function createPathfinder( { heightAt, colliders = [], sea = 0, maxSlope 
 				const ni = li + DI[ d ], nj = lj + DJ[ d ];
 				if ( ni < 0 || nj < 0 || ni >= WIN || nj >= WIN ) continue;
 				const nk = nj * WIN + ni;
-				if ( closed[ nk ] === gen || cell( ni + oi, nj + oj ) !== 1 ) continue;
+				if ( closed[ nk ] === gen || ! pass( ci, cj, ni + oi, nj + oj ) ) continue;
 				// (diagonals: both sides open — no cutting a trunk's corner)
-				if ( d >= 4 && ( cell( ci + DI[ d ], cj ) !== 1 || cell( ci, cj + DJ[ d ] ) !== 1 ) ) continue;
+				if ( d >= 4 && ( ! pass( ci, cj, ci + DI[ d ], cj ) || ! pass( ci, cj, ci, cj + DJ[ d ] ) ) ) continue;
 				const ng = g[ k ] + ( d >= 4 ? SQ2 : 1 );
 				if ( stamp[ nk ] === gen && ng >= g[ nk ] ) continue;
 				stamp[ nk ] = gen; g[ nk ] = ng; from[ nk ] = k;
@@ -191,6 +255,6 @@ export function createPathfinder( { heightAt, colliders = [], sea = 0, maxSlope 
 
 	};
 
-	return { walkable, clear, find, get chunks() { return chunks.size; } };
+	return { walkable, clear, find, step, invalidate, heightAt: navHeight, get chunks() { return chunks.size; } };
 
 }

@@ -30,6 +30,7 @@ import { MeshletDrawingPipeline } from 'three/addons/pipelines/MeshletDrawingPip
 import { createDevice } from '../engine/lib/device.js';
 import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import { GodRays } from '../engine/lib/godrays.js';
+import { outlineEdge, ink, finalGrade, cloudLayer } from '../engine/celpost.js';
 import { loadCharacter, HARD_FALL, SIT } from '../engine/character.js';
 import { BASE } from '../engine/paths.js';
 import { isTouch, setupTouch } from '../engine/touch.js';
@@ -71,6 +72,13 @@ import { createGameMenu } from '../ui/game-menu.js';
 import { loadParams, saveSetting, clearSettings } from './settings.js';
 import { saved } from './name.js';
 import { paintMap, createMinimap, createFullMap } from './map.js';
+import { createLayout, PIECES, PIECE_TYPES, boxesOf, quatOf, ROOF_RISE, FLAT_T, costOf } from './building.js';
+import { createWorldState } from '../sim/worldstate.js';
+import { createInventory, ITEMS } from './inventory.js';
+import { shortId } from '../net/shortid.js';
+import { createHarvest } from './harvest.js';
+import { createBuildView } from './build-view.js';
+import { createSaves, SLOT_RE } from './save.js';
 
 const q = loadParams(); // (the saved settings, then the URL's: settings.js)
 const num = ( k, d ) => ( q.has( k ) ? Number( q.get( k ) ) : d );
@@ -101,10 +109,10 @@ const horizonFade = ( y ) => THREE.MathUtils.smoothstep( y, 0.02, 0.22 );
 
 // 0 … 1 … 0: the sun low but up (from ~30°, full under ~12°, gone at the horizon) — early enough that the golden
 // light still reaches the land before the sun drops behind the ranges
-const goldenOf = ( y ) => ( 1 - THREE.MathUtils.smoothstep( y, 0.2, 0.5 ) ) * THREE.MathUtils.smoothstep( y, - 0.02, 0.08 );
+export const goldenOf = ( y ) => ( 1 - THREE.MathUtils.smoothstep( y, 0.2, 0.5 ) ) * THREE.MathUtils.smoothstep( y, - 0.02, 0.08 );
 
 // sun path: rises in the east at 6, sets in the west at 19, never overhead
-function sunAt( h ) {
+export function sunAt( h ) {
 
 	const t = ( h - 6 ) / 13; // 0 … 1 over the day
 	const el = Math.sin( Math.PI * THREE.MathUtils.clamp( t, 0, 1 ) ) * 0.95 - 0.06;
@@ -153,9 +161,10 @@ const START_HOUR = 15.5; // (the moon's phase counts days from here: the same on
  * @param {string} [o.name] — my name (to open a solo world to friends)
  * @param {boolean} [o.cheats] — solo: cheats allowed from the start (a session: its config.cheats)
  */
-export async function startGame( { seed, session = null, welcomeSnap = null, name = 'player', cheats = false } ) {
+export async function startGame( { seed, session = null, welcomeSnap = null, name = 'player', cheats = false, slot = null, worldName = null, device: given = null } ) {
 
 	start.classList.remove( 'hidden' );
+	start.classList.add( 'sky' ); // (the loading screen: the title's waiting sky behind it, index.html; off once it draws)
 	hud.textContent = ''; // (the loading screen says what's happening)
 
 
@@ -166,7 +175,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		return;
 
 	}
-	const { device } = await createDevice();
+	// (the title's background made one already: the game goes on with it)
+	const device = given ?? ( await createDevice() ).device;
 	// (trackTimestamp: the GPU's own time per frame for the readout, where the device has timestamp queries)
 	const renderer = new THREE.WebGPURenderer( { device, antialias: false, trackTimestamp: q.get( 'gputime' ) !== '0' } );
 	renderer.setPixelRatio( 1 );
@@ -198,7 +208,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	loading( 'generating the world', 0 );
 	await new Promise( ( r ) => setTimeout( r, 0 ) );
 	const t0 = performance.now();
-	const world = await createWorld( { seed, cell: cfg.cell, grassLevel: cfg.grass, grassWind: cfg.wind, grassThin: q.has( 'thin' ) ? num( 'thin', 10 ) : null, treeRing: num( 'treeRing', 3 ), impostors: cfg.impostors, bushShadows: ( q.get( 'bushShadows' ) ?? ( touch ? '0' : '1' ) ) === '1', canopyGrass: num( 'canopyGrass', touch ? 0.65 : 0.45 ), viewHeight: cfg.height, pipeline, renderer, onProgress: ( t, f ) => loading( t, f == null ? null : f * 0.8 ) } );
+	const world = await createWorld( { seed, cell: cfg.cell, grassLevel: cfg.grass, grassWind: cfg.wind, grassThin: q.has( 'thin' ) ? num( 'thin', 10 ) : null, treeRing: num( 'treeRing', 3 ), treeTile: num( 'treeTile', 0 ), impostors: cfg.impostors, bushShadows: ( q.get( 'bushShadows' ) ?? ( touch ? '0' : '1' ) ) === '1', canopyGrass: num( 'canopyGrass', touch ? 0.65 : 0.45 ), viewHeight: cfg.height, pipeline, renderer, onProgress: ( t, f ) => loading( t, f == null ? null : f * 0.8 ) } );
 	const buildMs = performance.now() - t0;
 	const { scene, sun } = world;
 	// the camp at the spawn: a tent, a campfire, a climbing wall (camp.js: the wall is ground — world.heightAt wraps it —
@@ -433,22 +443,10 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		// by day, a pale moon: its lit side only, washed into the blue
 		sky = mix( sky, vec3( 0.93, 0.95, 1.0 ), disc.mul( litSide ).mul( float( 1 ).sub( uNight ) ).mul( 0.4 ).mul( smoothstep( 0.0, 0.08, uMoonDir.y ) ) );
 
-		// clouds (world.js cloudField): where the view ray meets the layer. Painted: a crisp edge, two toon tones —
-		// lit, or shaded where the cloud is thicker toward the sun (the field sampled 160 m that way) — a bright
-		// rim against the sun, warm at sunset, dark blue at night with a moonlit edge; far ones fade into the haze
-		const ct = float( CLOUD_ALT ).sub( uCamPos.y ).div( max( dir.y, 0.004 ) );
-		const hit = uCamPos.xz.add( dir.xz.mul( ct ) );
-		const detail = smoothstep( 14000, 5000, ct );
-		const cn = cloudField( hit, detail );
-		const toSun = normalize( uSunDir.xz.add( vec2( 1e-4, 0 ) ) );
-		const thick = smoothstep( 0.3, 0.36, cloudField( hit.add( toSun.mul( 160 ) ), detail ) );
-		const calpha = smoothstep( CLOUD_EDGE[ 0 ], CLOUD_EDGE[ 1 ], cn ).mul( smoothstep( 0.0, 0.06, dir.y ) ).mul( cloudsOn );
-		const sunset = float( 1 ).sub( smoothstep( 0.05, 0.4, uSunDir.y ) );
-		const lit = mix( vec3( 1.0, 0.99, 0.97 ), uSunCol.mul( vec3( 1.05, 0.95, 0.9 ) ), sunset.mul( 0.7 ) );
-		const shade = mix( vec3( 0.66, 0.73, 0.86 ), vec3( 0.62, 0.5, 0.58 ), sunset.mul( 0.8 ) );
-		let cc = mix( lit, shade, thick.mul( 0.85 ) );
-		const rim = smoothstep( CLOUD_EDGE[ 0 ], CLOUD_EDGE[ 0 ] + 0.025, cn ).mul( smoothstep( CLOUD_EDGE[ 1 ] + 0.04, CLOUD_EDGE[ 0 ] + 0.025, cn ) );
-		cc = cc.add( uSunCol.mul( rim.mul( pow( max( dot( dir, uSunDir ), 0 ), 6 ) ).mul( 0.9 ) ) );
+		// clouds (celpost.js cloudLayer: world.js cloudField, painted in two toon tones with a rim against the sun);
+		// dark blue at night with a moonlit edge; far ones fade into the haze
+		const { cc: dayC, rim, alpha: calpha, ct } = cloudLayer( { dir, camPos: uCamPos, sunDir: uSunDir, sunCol: uSunCol } );
+		let cc = dayC;
 		const nightC = vec3( 0.05, 0.065, 0.1 ).add( vec3( 0.25, 0.3, 0.42 ).mul( rim.mul( 0.5 ).add( 0.15 ) ).mul( pow( max( dot( dir, uMoonDir ), 0 ), 3 ) ).mul( uMoonLit ) );
 		cc = mix( nightC, cc, smoothstep( - 0.03, 0.1, uSunDir.y ) ); // (not uSkyDay: it never quite reaches 0 at night)
 		const cloudHaze = smoothstep( 3000, 26000, ct ).mul( 0.85 );
@@ -464,27 +462,14 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		const inBolt = smoothstep( - 0.01, 0.02, bu ).mul( smoothstep( 1.02, 0.98, bu ) );
 		const boltLight = vec3( 3.5, 3.5, 4.5 ).mul( smoothstep( 0.003, 0.0008, bd ).add( smoothstep( 0.014, 0.0, bd ).mul( 0.25 ) ) ).mul( inBolt ).mul( uBolt.w );
 
-		// outlines: a pixel nearer than a neighbour by > 6 % of its depth (silhouette) or with a normal turning > ~40°
-		const z = perspectiveDepthToViewZ( d, uNear, uFar ).negate();
-		const nc = texture( normalTex, uv ).level( 0 );
-		const edge = float( 0 ).toVar();
-		for ( const [ ox, oy ] of [ [ 1, 0 ], [ - 1, 0 ], [ 0, 1 ], [ 0, - 1 ] ] ) {
-
-			const o = uv.add( px.mul( vec2( ox, oy ) ) );
-			const dn = texture( depthTex, o ).level( 0 ).x;
-			const zn = perspectiveDepthToViewZ( dn, uNear, uFar ).negate();
-			const nn = texture( normalTex, o ).level( 0 );
-			const sil = smoothstep( 0.04, 0.09, zn.sub( z ).div( z ) );
-			const crease = smoothstep( 0.82, 0.6, dot( nc.xyz, nn.xyz ) ).mul( float( 1 ).sub( nn.w ) );
-			edge.assign( max( edge, max( sil, crease ) ) );
-
-		}
+		// outlines (celpost.js: silhouettes and creases, from the depth and the view normals)
+		const { edge, z, nc } = outlineEdge( { depthTex, normalTex, uv, px, near: uNear, far: uFar } );
 
 		const noLine = nc.w; // grass
 		const fade = float( 1 ).sub( smoothstep( 25, 110, z ) );
 		const line = edge.mul( float( 1 ).sub( noLine ) ).mul( fade ).mul( uOutlines );
 		let c = texture( colorTex, uv ).level( 0 ).rgb;
-		c = mix( c, c.mul( 0.28 ).add( vec3( 0.01, 0.012, 0.02 ) ), line.mul( 0.85 ) );
+		c = ink( c, line );
 		if ( aoMode_ > 0 ) {
 
 			const occ = mix( float( 1 ), aoDenoised.r, uAOStrength.mul( float( 1 ).sub( smoothstep( 60, 180, z ) ) ) );
@@ -569,9 +554,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	{
 
 		const fl = flare(); // (rgb: the flare; a: how open the sky is over the sun — a cloud over it, no glare)
-		const graded = saturation( neutralToneMapping( texture( src, screenUV ).rgb, exposure.mul( float( 1 ).sub( uGlare.mul( fl.a ).mul( 0.35 ) ) ) ), 1.12 );
-		// golden hour: a warm grade over all (highlights a little gold, shadows a little rose)
-		return mix( graded, graded.mul( vec3( 1.08, 0.99, 0.84 ) ).add( vec3( 0.025, 0.008, 0 ) ), uGolden.mul( 0.8 ) ).add( fl.rgb );
+		// (celpost.js: tone mapping, saturation, golden hour's warm grade)
+		return finalGrade( texture( src, screenUV ).rgb, exposure.mul( float( 1 ).sub( uGlare.mul( fl.a ).mul( 0.35 ) ) ), uGolden ).add( fl.rgb );
 
 	} )() } ) );
 	const quads = { plain: display( gradedRT.texture ), shafts: display( godrays.output ),
@@ -604,8 +588,46 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		return dry > 0.5 ? 2 : rock > Math.max( tree, grass ) ? 3 : tree > grass ? 1 : 0;
 
 	};
-	sim.npcs = createNpcs( { heightAt: world.heightAt, pathfinder: createPathfinder( { heightAt: world.heightAt, colliders: world.colliders, sea: SEA } ), kindAt,
-		isNight: () => sim.clock.hour < 5.5 || sim.clock.hour > 19.5, spawn: world.spawn } );
+	// what players change in the world (worldstate.js): buildings (building.js: the rules), trees and rocks cut down
+	// (world.nodes). Trees, rocks, bushes and lanterns stand in a building's way unless cut (their collider off)
+	const obstacleGrid = new Map(), OB = 8;
+	for ( const c of world.colliders ) { const k = ( Math.floor( c[ 0 ] / OB ) + 4096 ) * 8192 + Math.floor( c[ 1 ] / OB ) + 4096; if ( ! obstacleGrid.has( k ) ) obstacleGrid.set( k, [] ); obstacleGrid.get( k ).push( c ); }
+	const obstaclesNear = ( x, z, r ) => {
+
+		const out = [], R = r + 8;
+		for ( let i = Math.floor( ( x - R ) / OB ); i <= Math.floor( ( x + R ) / OB ); i ++ ) for ( let j = Math.floor( ( z - R ) / OB ); j <= Math.floor( ( z + R ) / OB ); j ++ ) {
+
+			for ( const c of obstacleGrid.get( ( i + 4096 ) * 8192 + j + 4096 ) ?? [] ) if ( ! c.off && Math.hypot( c[ 0 ] - x, c[ 1 ] - z ) < r + c[ 2 ] ) out.push( c );
+
+		}
+		return out;
+
+	};
+	const layout = createLayout( { heightAt: world.heightAt, sea: SEA, spawn: world.spawn, obstaclesNear } );
+	const ws = sim.world = createWorldState( { layout, node: ( key ) => world.nodes.get( key ) ?? null } );
+	const pf = createPathfinder( { heightAt: world.heightAt, colliders: world.colliders, sea: SEA, nav: ( x, z, h ) => layout.navAt( x, z, h ), cross: ( x0, z0, x1, z1, y ) => layout.crosses( x0, z0, x1, z1, y ) } );
+	// (the creatures and buildings: the nearest wall, doorway or foundation to attack when walled out; damage to it; no
+	// spawning within 30 m of a foundation)
+	const raidable = new Set( [ 'wall', 'doorway', 'window', 'door', 'foundation', 'stairs' ] );
+	const pieces = {
+		near: ( x, z, r ) => {
+
+			let best = null, bd = Infinity;
+			for ( const p of layout.near( x, z, r + 2 ) ) {
+
+				if ( ! raidable.has( p.type ) ) continue;
+				const d = layout.distTo( p, x, z );
+				if ( d < r && d < bd ) { bd = d; best = p; }
+
+			}
+			return best && { id: best.id, x: best.x, z: best.z };
+
+		},
+		hurt: ( id, dmg ) => { if ( ws.hurtPiece( id, dmg, sim.tick ) ) sim.structureChanged = true; },
+		base: ( x, z ) => layout.near( x, z, 30 ).some( ( p ) => p.type === 'foundation' )
+	};
+	sim.npcs = createNpcs( { heightAt: world.heightAt, pathfinder: pf, kindAt,
+		isNight: () => sim.clock.hour < 5.5 || sim.clock.hour > 19.5, spawn: world.spawn, pieces } );
 	sim.npcs.enabled = q.get( 'mobs' ) !== '0';
 	let npcView = [];
 	let coop = null;
@@ -639,6 +661,27 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	};
 
 	if ( ! session || session.isOwner ) startingBodies( sim, ground, world.spawn );
+	// the save (save.js, in the browser's own files): the world as its owner left it — the clock, the buildings, the
+	// trees and rocks still cut. Only the owner's counts (a guest gets the world from them)
+	const saves = createSaves();
+	const owner = () => ! session || session.isOwner;
+	// (its files: the slot chosen on the title screen — a guest's, and the saves from before slots: the seed)
+	slot = ( owner() && ( slot ?? q.get( 'slot' ) ) ) || String( seed );
+	if ( ! SLOT_RE.test( slot ) ) slot = String( seed );
+	if ( owner() && q.get( 'load' ) !== '0' ) {
+
+		const w = await saves.read( 'world-' + slot );
+		if ( w?.name && ! worldName ) worldName = w.name;
+		if ( w?.ws ) {
+
+			if ( Number.isFinite( w.clock?.hour ) ) sim.clock.hour = w.clock.hour;
+			if ( Number.isFinite( w.clock?.day ) ) sim.clock.day = w.clock.day;
+			ws.load( w.ws, sim.tick );
+			console.log( `[save] world ${ seed } loaded: ${ ws.pieces.size } pieces, ${ ws.cut.size } trees and rocks cut, day ${ sim.clock.day + 1 }` );
+
+		}
+
+	}
 	if ( welcomeSnap ) sim.apply( welcomeSnap, performance.now(), true );
 	if ( session ) attach( session ); else sim.start( null );
 	// a solo world opened to friends (Baldur's Gate style): a session hosted now, with this world as it is; voice chat
@@ -663,6 +706,108 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// a barrel broken (by anyone: sim.js 'break'): its pieces, here
 	const debris = createDebris( scene, world.heightAt );
 	sim.onBreak = ( e ) => debris.breakBarrel( e, e.dir );
+	// the inventory (what I carry: inventory.js), the trees and rocks as cut (harvest.js), building (build-view.js)
+	const inv = createInventory();
+	// (something that stood in the way gone or back — a tree, a rock: the movers, the shared physics and the creatures'
+	// paths take it in)
+	const obstacleChanged = ( x, z, r = 1 ) => {
+
+		for ( const [ dx, dz ] of [ [ - r, - r ], [ r, - r ], [ - r, r ], [ r, r ] ] ) { mover?.refresh( x + dx, z + dz ); sim.physics?.refresh( x + dx, z + dz ); }
+		pf.invalidate( x, z, r + 1 );
+
+	};
+	const harvest = createHarvest( { scene, world, ws, onObstacle: obstacleChanged } );
+	const bv = createBuildView( { scene, layout, ws, inv } );
+	// a piece's solid boxes for my movement: walls and the like whole; a foundation only below its top (walked onto
+	// from low ground; its top and a floor's are surfaces: groundAt), stairs not at all (a ramp: groundAt)
+	const moverBoxes = ( p ) => {
+
+		if ( p.type === 'stairs' ) return [];
+		if ( p.type === 'foundation' ) { const b = p.b ?? p.y - 1, h = ( p.y - 0.4 - b ) / 2; return h > 0.03 ? [ { c: [ p.x, b + h, p.z ], h: [ 2, h, 2 ], q: quatOf( { rot: p.rot } ) } ] : []; }
+		return boxesOf( p ).map( ( b ) => ( { c: b.c, h: b.h, q: quatOf( b ) } ) );
+
+	};
+	const piecesChanged = ( { added, removed } ) => {
+
+		// (no grass through a foundation: the world's grass mask)
+		// (no rain under a roof or a floor, nor through a foundation: rain.js)
+		if ( added.length || removed.length ) rain.setCover( [ ...ws.pieces.values() ].filter( ( p ) => p.type === 'foundation' || p.type === 'floor' || p.type === 'flatroof' || p.type === 'roof' )
+			.map( ( p ) => p.type === 'roof' ? { x: p.x, z: p.z, rot: p.rot, hx: 2.1, hz: 2.1, y: p.y + 0.1 - 0.05 * ROOF_RISE, rise: ROOF_RISE / 4 } : { x: p.x, z: p.z, rot: p.rot, hx: 2, hz: 2, y: p.y + ( p.type === 'flatroof' ? FLAT_T : 0 ) } ) );
+		if ( [ ...added, ...removed ].some( ( p ) => p.type === 'foundation' ) ) world.coverGrass( [ ...ws.pieces.values() ].filter( ( p ) => p.type === 'foundation' ).map( ( p ) => ( { x: p.x, z: p.z, rot: p.rot, hx: 2, hz: 2 } ) ) );
+
+		for ( const p of removed ) { mover?.removeStatic( 'piece-' + p.id ); sim.physics?.removeStatic( 'piece-' + p.id ); pf.invalidate( p.x, p.z, 4 ); }
+		for ( const p of added ) {
+
+			mover?.addStatic( 'piece-' + p.id, moverBoxes( p ) );
+			sim.physics?.addStatic( 'piece-' + p.id, boxesOf( p ).map( ( b ) => ( { c: b.c, h: b.h, q: quatOf( b ) } ) ) );
+			pf.invalidate( p.x, p.z, 4 );
+
+		}
+
+	};
+	// what I cut off a tree or rock: my share of its logs or stone, as my blows land (the last blow fells it: the
+	// world's runner decides)
+	const HARVEST_DMG = { tree: { fists: 5, sword: 12, greatsword: 18 }, rock: { fists: 3, sword: 6, greatsword: 16 } };
+	const ITEM_OF = { tree: 'log', rock: 'stone' };
+	const mine = new Map(); // key → { d: damage I did, g: items I got }
+	harvest.onGrow = ( key ) => mine.delete( key );
+	const hitNode = ( x, y, z, yaw, w, combo = 0 ) => {
+
+		const n = harvest.target( x, y, z, yaw, REACH[ w ] + 0.4 );
+		if ( ! n || ws.cut.has( n.key ) ) return false;
+		const dmg = Math.round( HARVEST_DMG[ n.kind ][ w ] * ( combo === 2 ? 1.3 : 1 ) ), fx = Math.sin( yaw ), fz = Math.cos( yaw );
+		act( { type: 'harvest', key: n.key, dmg, dir: [ + fx.toFixed( 3 ), + fz.toFixed( 3 ) ] } );
+		const share = mine.get( n.key ) ?? { d: 0, g: 0 };
+		share.d += dmg;
+		const total = Math.min( n.yield, Math.floor( share.d / n.hp * n.yield + 1e-9 ) );
+		if ( total > share.g ) { inv.add( ITEM_OF[ n.kind ], total - share.g ); share.g = total; }
+		mine.set( n.key, share );
+		// (chips from where the blow lands: the trunk's or rock's side toward her, about chest high)
+		const dx = n.x - x, dz = n.z - z, d = Math.hypot( dx, dz ) || 1, k = Math.max( 0, d - n.r ) / d;
+		harvest.chips( x + dx * k, Math.max( y + 1.1, n.kind === 'rock' ? n.y + n.s * 0.3 : y + 1.1 ), z + dz * k, n.kind === 'rock' ? 'stone' : 'wood', n.kind === 'rock' ? 5 : 6, 0.1, 2.6 );
+		return true;
+
+	};
+	// what comes back to me from the world's runner: a piece it wouldn't build (paid for: given back), pieces I took down
+	let seenRefund = 0;
+	const takeRefunds = () => {
+
+		for ( const e of ws.events ) {
+
+			if ( e.n <= seenRefund ) continue;
+			seenRefund = e.n;
+			if ( e.k === 'refund' && e.to === myId() ) for ( const [ k, n ] of Object.entries( e.items ?? {} ) ) inv.add( k, n );
+
+		}
+
+	};
+	// the first tree or rock cut in a session made a frame or two of ~60 ms (the meshlet pipeline's code for a mesh that
+	// changed, first run): done once at the start instead — a far tree and rock hidden for a few frames, then back,
+	// and a few chips thrown far away
+	let warmFrame = 0;
+	const warming = [];
+	const warmCutting = () => {
+
+		if ( warmFrame > 12 ) return;
+		warmFrame ++;
+		if ( warmFrame === 4 ) {
+
+			for ( const kind of [ 'tree', 'rock' ] ) {
+
+				let far = null;
+				for ( const n of world.nodes.values() ) if ( n.kind === kind && ! ws.cut.has( n.key ) && Math.hypot( n.x - player.x, n.z - player.z ) > 400 ) { far = n; break; }
+				if ( far && world.setNodeGone( far.key, true ) ) warming.push( far.key );
+
+			}
+			for ( const k of [ 'wood', 'stone', 'bark' ] ) harvest.chips( player.x + 3000, - 500, player.z, k, 2 );
+
+		}
+		if ( warmFrame === 9 ) for ( const key of warming ) if ( ! ws.cut.has( key ) ) world.setNodeGone( key, false );
+
+	};
+	// (a guest: the events already in the welcome's state are from before me)
+	for ( const e of ws.events ) seenRefund = Math.max( seenRefund, e.n );
+	harvest.skipEvents();
 	// a greatsword slam's release of force (anyone's): the shockwave, the dust, the camera shaken nearby
 	const slamFx = createSlamFx( scene, world.heightAt );
 	const fireflies = createFireflies( scene, world );
@@ -832,19 +977,61 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	player.yaw = num( 'yaw', player.yaw ); player.pitch = num( 'pitch', player.pitch );
 	// the ground under the player: the terrain (in deeper water: wading at the surface), or a bridge's deck when the
 	// player is on it or above it (a step's height below it counts: up a ramp) — not when wading under its arches
+	// …or what's built there: a foundation's or floor's top, stairs (building.js surfaceAt: the highest no more than a
+	// step above her — under an upper floor she stays on the one below)
 	const groundAt = ( x, z, y = Infinity ) => {
 
-		const g = Math.max( world.heightAt( x, z ), SEA - SWIM_DEPTH ), d = world.deckAt( x, z );
-		return d > g && y > d - 0.7 ? d : g;
+		const g = Math.max( world.heightAt( x, z ), SEA - SWIM_DEPTH ), d = world.deckAt( x, z ), r = d > g && y > d - 0.7 ? d : g;
+		const b = layout.surfaceAt( x, z, y );
+		return b > r ? b : r;
 
 	};
 	player.y = groundAt( player.x, player.z );
 	if ( q.has( 'y' ) ) { player.fly = true; player.y += num( 'y', 0 ); }
+	// ---- saving (save.js): the world (its owner: soon after a change, and every 30 s) and me in it (everyone: what I
+	// carry, where I stand), also when the tab is hidden or closed. URL load=0: start without them
+	let playerDirty = false, saveT = 0, lastSave = 0, worldSeen = ws.version, worldChangedAt = - 1;
+	const playerSave = q.get( 'load' ) !== '0' ? await saves.read( 'player-' + slot ) : null;
+	if ( playerSave ) {
+
+		inv.load( playerSave.inv );
+		const P = playerSave.pos;
+		if ( P && Number.isFinite( P.x ) && Number.isFinite( P.z ) && ! q.has( 'pos' ) && Math.abs( P.x ) < world.half - 10 && Math.abs( P.z ) < world.half - 10 ) {
+
+			player.x = P.x; player.z = P.z; player.y = groundAt( P.x, P.z, Number.isFinite( P.y ) ? P.y + 0.1 : Infinity );
+			if ( Number.isFinite( P.yaw ) ) player.yaw = P.yaw;
+
+		}
+
+	}
+	const saveNow = async () => {
+
+		const now = Date.now(), jobs = [ saves.write( 'player-' + slot, { v: 1, savedAt: now, inv: inv.toJSON(), pos: { x: + player.x.toFixed( 2 ), y: + player.y.toFixed( 2 ), z: + player.z.toFixed( 2 ), yaw: + player.yaw.toFixed( 3 ) } } ) ];
+		if ( owner() ) jobs.push( saves.write( 'world-' + slot, { v: 1, name: worldName || `World ${ seed }`, seed, savedAt: now, clock: { hour: sim.clock.hour, day: sim.clock.day }, ws: ws.save( sim.tick ) } ) );
+		playerDirty = false;
+		return ( await Promise.all( jobs ) ).every( Boolean );
+
+	};
+	const saveTick = ( dt ) => {
+
+		saveT += dt;
+		if ( ws.version !== worldSeen ) { worldSeen = ws.version; worldChangedAt = saveT; }
+		const changed = ( owner() && worldChangedAt >= 0 && saveT - worldChangedAt > 4 ) || ( playerDirty && saveT - lastSave > 8 );
+		if ( changed || saveT - lastSave > 30 ) { lastSave = saveT; worldChangedAt = - 1; saveNow(); }
+
+	};
+	document.addEventListener( 'visibilitychange', () => { if ( document.visibilityState === 'hidden' ) saveNow(); } );
+	window.addEventListener( 'pagehide', () => { saveNow(); } );
 	const RADIUS = 0.35;
 	// her movement: Rapier's character controller (mover.js), once loaded (the shared world loaded Rapier already);
 	// until then (or if it fails) the old way: pushed out of circles (collide)
 	let mover = null;
-	createMover( { heightAt: world.heightAt, obstacles: world.colliders, radius: RADIUS } ).then( ( m ) => { mover = m; }, ( e ) => console.warn( 'mover:', e ) );
+	createMover( { heightAt: world.heightAt, obstacles: world.colliders, radius: RADIUS } ).then( ( m ) => {
+
+		mover = m;
+		for ( const p of ws.pieces.values() ) mover.addStatic( 'piece-' + p.id, moverBoxes( p ) ); // (what's built already)
+
+	}, ( e ) => console.warn( 'mover:', e ) );
 	// shoves (shove.js): other players running into me, crates and balls coming at me, as I see them
 	const shoves = createShoves( { radius: RADIUS } );
 	const shoveStep = ( dt, mx, mz ) => {
@@ -874,7 +1061,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	let EYE = hero ? hero.eyeHeight : 1.65;
 	// the camera: third person (behind her, orbiting with the mouse, pulled in where the ground is in the way) or
 	// first person (her eyes; she's then seen only by her shadow). V switches; URL cam=1 starts in first person
-	let thirdPerson = hero !== null && q.get( 'cam' ) !== '1', camDist = 3.6, frameDt = 1 / 60, camLift = 0, camClose = 0, camShoulder = 0;
+	let thirdPerson = hero !== null && q.get( 'cam' ) !== '1', camDist = 3.6, frameDt = 1 / 60, camLift = 0, camClose = 0, camShoulder = 0, camIn = 0;
 	const CAM_DIST = 3.8, CAM_TILT = 0.2;
 	const eyeAt = new THREE.Vector3(), eyeOff = new THREE.Vector3(), tmpV = new THREE.Vector3(); // (first person: frame())
 	let CAM_HEIGHT = hero ? hero.eyeHeight + 0.05 : 1.5; // (looking a little down on her, over the grass)
@@ -1021,8 +1208,9 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		// keeps her on it): slower up it past ~25°, no way up past ~50° (the uphill part of her step taken away; across
 		// it is fine), and past ~52° she slides back down. Also just after a jump, so she can't hop up a cliff
 		if ( player.climb ) { climbStep( dt, mx, mz, amount ); if ( player.climb ) player.climb.at = [ player.x, player.z ]; return; }
+		if ( airGrab( dt, mx, mz ) ) return;
 		const terrain = world.heightAt( player.x, player.z );
-		if ( ! player.fly && ! player.swim && player.y - terrain < 1.2 && world.deckAt( player.x, player.z ) < player.y - 0.5 ) {
+		if ( ! player.fly && ! player.swim && player.y - terrain < 1.2 && world.deckAt( player.x, player.z ) < player.y - 0.5 && layout.surfaceAt( player.x, player.z, player.y ) < player.y - 0.5 ) {
 
 			const e = 0.4, gx = ( world.heightAt( player.x + e, player.z ) - world.heightAt( player.x - e, player.z ) ) / ( 2 * e );
 			const gz = ( world.heightAt( player.x, player.z + e ) - world.heightAt( player.x, player.z - e ) ) / ( 2 * e ), g = Math.hypot( gx, gz );
@@ -1100,23 +1288,31 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// An attack (left click) plays the next of the weapon's three swings if it comes soon after the last (a combo), its
 	// blow landing at the clip's own moment; blows on me are decided here, on my machine, from what I see of theirs
 	// ---------------------------------------------------------------- climbing
-	// Bare hands, on a slope steep enough to slow her (CLIMB.min, ~46°: before the walking limit stops her at ~50°, so
+	// With anything in hand (put away while she climbs: startClimb), on a slope steep enough to slow her (CLIMB.min, ~46°: before the walking limit stops her at ~50°, so
 	// she never stalls short of a hold; under ~43°, off, she steps off; under ~29° ahead, top, over the top): pushing into it she takes hold — toward the slope up,
 	// away down, sideways across. She keeps to its surface, held off it as far as the wall clips hold the body from
 	// the wall, pitched forward by how far it is from upright (character.js: the clips, the pitch). Where it turns
 	// gentle ahead she pulls herself over the top (the clip's own curve); down onto walkable ground she steps off;
-	// Space lets go; drawing a weapon too. The others see it all in my pose (act.climb, climbPitch, climbT)
+	// Space lets go; drawing a weapon too. The others see it all in my pose (act.climb, climbPitch, climbT). What's
+	// built climbs the same (climbH: building.js's climbAt over the terrain): a wall a face, its top a ridge to stand on
 	const CLIMB = { min: 1.04, off: 0.93, top: 0.55, speed: 2.2, side: 1.4, wall: 0.3, topRate: 2.4, ahead: 1.1 };
+	// what she climbs: the terrain, and what's built (building.js climbAt: walls, a doorway's posts, foundations'
+	// sides, roofs — each a steep face from the ground to its top)
+	// (as it is for her, at her height: a roof over the room she stands in is no wall to climb at its doorway)
+	const climbH = ( x, z ) => Math.max( world.heightAt( x, z ), layout.climbAt( x, z, player.y ) );
+	const onBuilt = ( x, z ) => layout.climbAt( x, z, player.y ) > world.heightAt( x, z ) - 0.01;
 	const slopeAt = ( x, z ) => {
 
-		const e = 0.4, gx = ( world.heightAt( x + e, z ) - world.heightAt( x - e, z ) ) / ( 2 * e ), gz = ( world.heightAt( x, z + e ) - world.heightAt( x, z - e ) ) / ( 2 * e );
+		// (the terrain's slope over 0.8 m, as ever; a building's, its faces being sharp, over 8 cm)
+		const e = onBuilt( x, z ) ? 0.04 : 0.4, gx = ( climbH( x + e, z ) - climbH( x - e, z ) ) / ( 2 * e ), gz = ( climbH( x, z + e ) - climbH( x, z - e ) ) / ( 2 * e );
 		return { gx, gz, g: Math.hypot( gx, gz ) };
 
 	};
+	// (with anything in hand: it's put away while she climbs, and drawn again after — startClimb, endClimb)
 	const canClimb = () => {
 
 		const a = player.act;
-		return a.weapon === 'fists' && ! player.fly && ! player.swim && a.roll <= 0 && a.plunge < 0 && a.stun <= 0 && ! a.crouch && a.punch < 0 && !! hero?.climbTop && ! vitals.exhausted && ! ( a.down > 0 );
+		return ! player.fly && ! player.swim && a.roll <= 0 && a.plunge < 0 && a.stun <= 0 && ! a.crouch && a.punch < 0 && !! hero?.climbTop && ! vitals.exhausted && ! ( a.down > 0 );
 
 	};
 	// her place from the point on the slope she holds: off it along its normal (the wall's distance), pitched
@@ -1124,25 +1320,76 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		const { gx, gz, g } = slopeAt( C.sx, C.sz ), n = Math.hypot( gx, 1, gz );
 		player.x = C.sx - gx / n * CLIMB.wall * off; player.z = C.sz - gz / n * CLIMB.wall * off;
-		player.y = world.heightAt( C.sx, C.sz ) + CLIMB.wall * off / n;
+		player.y = climbH( C.sx, C.sz ) + CLIMB.wall * off / n;
 		if ( g > 1e-3 ) { C.ux = gx / g; C.uz = gz / g; }
 		C.pitch = Math.PI / 2 - Math.atan( g );
 		return g;
 
 	};
-	const startClimb = () => {
+	const startClimb = ( sx = player.x, sz = player.z ) => {
 
-		const a = player.act, C = player.climb = { sx: player.x, sz: player.z, ux: 0, uz: 1, pitch: 0, t: 0, top: null, space: player.keys.has( 'Space' ) };
+		const a = player.act, C = player.climb = { sx, sz, ux: 0, uz: 1, pitch: 0, t: 0, top: null, space: player.keys.has( 'Space' ), stowed: null };
+		// (a weapon in hand: put away while she climbs, drawn again when she's done)
+		if ( a.weapon !== 'fists' ) { C.stowed = a.weapon; equip( 'fists' ); }
+		const ox = player.x, oy = player.y, oz = player.z;
 		placeOnSlope( C );
+		// (from where she was onto the wall: eased over ~0.1 s, not a jump — climbStep)
+		C.ease = [ ox - player.x, oy - player.y, oz - player.z ];
+		player.x = ox; player.y = oy; player.z = oz;
 		C.at = [ player.x, player.z ];
 		a.climb = 1; a.climbPitch = C.pitch; a.climbT = 0; a.block = false;
 		player.vy = 0; player.onGround = true; player.airT = 0;
+
+	};
+	// In the air (a jump, a fall), moving into a slope steep enough to climb: she grabs it at once, where it is at her
+	// feet's height (within GRAB_REACH ahead), as on the ground. Not just after letting go (player.grabWait)
+	const GRAB_REACH = 0.7;
+	const airGrab = ( dt, mx, mz ) => {
+
+		if ( player.grabWait > 0 ) player.grabWait = Math.max( 0, player.grabWait - dt );
+		if ( player.fly || player.swim || player.grabWait > 0 || ! canClimb() ) return false;
+		// (on the ground: only what's built — a face rising a metre or more ahead, a wall, not a foundation's step;
+		// the terrain's slopes she takes hold of in the walking code)
+		if ( player.onGround ) return grabAhead( mx, mz, true );
+		return grabAhead( mx, mz, false );
+
+	};
+	const grabAhead = ( mx, mz, built ) => {
+
+		const ml = Math.hypot( mx, mz );
+		if ( ml < 1e-5 ) return false;
+		const dx = mx / ml, dz = mz / ml, y = player.y;
+		// the wall ahead: the first point whose ground is above her feet, then the point between at her feet's height
+		let d0 = 0, d1 = - 1;
+		for ( let d = 0; d <= GRAB_REACH + 1e-6; d += 0.1 ) {
+
+			if ( climbH( player.x + dx * d, player.z + dz * d ) > y ) { d1 = d; break; }
+			d0 = d;
+
+		}
+		if ( d1 <= 0 ) return false; // (nothing ahead, or she's already in the ground: the walking code's)
+		for ( let i = 0; i < 6; i ++ ) {
+
+			const m = ( d0 + d1 ) / 2;
+			if ( climbH( player.x + dx * m, player.z + dz * m ) > y ) d1 = m; else d0 = m;
+
+		}
+		const sx = player.x + dx * d1, sz = player.z + dz * d1, { gx, gz, g } = slopeAt( sx, sz );
+		if ( g < CLIMB.min || ( dx * gx + dz * gz ) / g < 0.5 ) return false; // (not steep, or not moving into it)
+		if ( built && ( ! onBuilt( sx, sz ) || climbH( sx + dx * 0.3, sz + dz * 0.3 ) < y + 1 ) ) return false;
+		// (a face as wide as she is, not a corner brushed going by — a doorway's post: either side of her too)
+		if ( built && [ - 0.25, 0.25 ].some( ( o ) => climbH( sx + dx * 0.3 - dz * o, sz + dz * 0.3 + dx * o ) < y + 1 ) ) return false;
+		if ( world.deckAt( sx, sz ) > y - 0.5 ) return false; // (a bridge or deck there, not the slope)
+		startClimb( sx, sz );
+		return true;
 
 	};
 	const endClimb = ( letGo = false ) => {
 
 		const a = player.act, C = player.climb;
 		player.climb = null; a.climb = 0; a.climbPitch = 0; a.climbT = 0;
+		if ( C?.stowed ) equip( C.stowed ); // (what she had in hand, back)
+		if ( letGo ) player.grabWait = 0.5; // (no grabbing the same wall again at once: airGrab)
 		if ( letGo && C ) { player.x -= C.ux * 0.35; player.z -= C.uz * 0.35; player.vy = 1.5; player.onGround = false; } // (pushed off a little, falling)
 		else { player.y = groundAt( player.x, player.z, player.y ); player.vy = 0; player.onGround = true; }
 
@@ -1160,7 +1407,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			const T = hero?.climbTop, d = T?.duration ?? 2, f = T ? T.progress( Math.min( C.t, d ) ) : Math.min( 1, C.t / d );
 			const o = C.top;
 			player.x = o.x0 + ( o.x1 - o.x0 ) * f; player.z = o.z0 + ( o.z1 - o.z0 ) * f;
-			player.y = o.y0 + ( world.heightAt( o.x1, o.z1 ) - o.y0 ) * f;
+			player.y = o.y0 + ( o.y1 - o.y0 ) * f;
 			a.climbT = Math.min( C.t, d ); a.climbPitch = o.pitch * ( 1 - f );
 			if ( C.t >= d ) { player.x = o.x1; player.z = o.z1; endClimb(); }
 			return;
@@ -1168,6 +1415,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		}
 		// letting go: Space (pressed anew), or a weapon drawn
 		const space = player.keys.has( 'Space' );
+		if ( a.weapon !== 'fists' ) C.stowed = null; // (a weapon drawn: she lets go, holding it)
 		if ( ( space && ! C.space ) || a.weapon !== 'fists' || player.swim ) { endClimb( true ); return; }
 		C.space = space;
 		player.peakY = null;
@@ -1194,18 +1442,35 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			}
 
 		}
+		// (just grabbed: still easing onto the wall from where she was)
+		if ( C.ease ) {
+
+			const k = Math.exp( - dt / 0.04 );
+			C.ease[ 0 ] *= k; C.ease[ 1 ] *= k; C.ease[ 2 ] *= k;
+			player.x += C.ease[ 0 ]; player.y += C.ease[ 1 ]; player.z += C.ease[ 2 ];
+			if ( Math.hypot( ...C.ease ) < 1e-3 ) C.ease = null;
+
+		}
 		a.climbPitch = C.pitch; a.climbT = 0;
 		// (it tires her: holding on a little, climbing more; out of breath, she lets go)
 		vitals.drain( Math.abs( du ) + Math.abs( ds ) > 0.1 ? COST.climb : COST.climbHold, dt );
 		if ( vitals.st <= 0 ) { endClimb( true ); return; }
 		if ( du > 0.2 ) {
 
-			// gentle ahead: over the top
-			const ax = C.sx + C.ux * 0.8, az = C.sz + C.uz * 0.8;
-			if ( slopeAt( ax, az ).g < CLIMB.top ) {
+			// gentle ahead, and no lower than where she holds: over the top (the ground there: she stands on it)
+			const ax = C.sx + C.ux * 0.8, az = C.sz + C.uz * 0.8, h0 = climbH( C.sx, C.sz );
+			const topAt = ( x1, z1, h ) => { C.top = { x0: player.x, z0: player.z, y0: player.y, x1, z1, y1: groundAt( x1, z1, h + 0.1 ), pitch: C.pitch }; C.t = 0; a.climb = 2; };
+			// (and on what's built, within reach: a roof 0.8 m ahead may be a storey above her hands)
+			// (nor anything higher on the way there — a wall's 20 cm, with the floor beyond it)
+			let between = - Infinity;
+			for ( let d = 0.1; d < 0.8; d += 0.1 ) between = Math.max( between, climbH( C.sx + C.ux * d, C.sz + C.uz * d ) );
+			if ( slopeAt( ax, az ).g < CLIMB.top && climbH( ax, az ) > h0 - 0.3 && between < climbH( ax, az ) + 0.3 && ( ! onBuilt( ax, az ) || climbH( ax, az ) < h0 + 0.5 ) ) topAt( C.sx + C.ux * CLIMB.ahead, C.sz + C.uz * CLIMB.ahead, climbH( C.sx + C.ux * CLIMB.ahead, C.sz + C.uz * CLIMB.ahead ) );
+			else if ( onBuilt( C.sx, C.sz ) && climbH( C.sx + C.ux * 0.3, C.sz + C.uz * 0.3 ) < h0 + 0.05 ) {
 
-				C.top = { x0: player.x, z0: player.z, y0: player.y, x1: C.sx + C.ux * CLIMB.ahead, z1: C.sz + C.uz * CLIMB.ahead, pitch: C.pitch };
-				C.t = 0; a.climb = 2;
+				// (a ridge: a wall's top — no higher ahead, and no flat top beyond it: she stands on its highest point)
+				let bd = 0, bh = h0;
+				for ( let d = 0.05; d <= 0.6; d += 0.05 ) { const h = climbH( C.sx + C.ux * d, C.sz + C.uz * d ); if ( h > bh + 1e-3 ) { bh = h; bd = d; } }
+				topAt( C.sx + C.ux * ( bd + 0.12 ), C.sz + C.uz * ( bd + 0.12 ), bh );
 
 			}
 
@@ -1436,15 +1701,38 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		else if ( a.sitT >= standUp ) { a.sit = 0; a.sitT = 0; }
 
 	};
+	// the action key (F, or the prompt): the door I'm by (building.js 'door': open or shut, for everyone), else the fire
+	const doorNear = () => {
+
+		if ( player.climb || player.fly || player.swim || player.act.sit > 0 ) return null;
+		let best = null, bd = 2.2;
+		for ( const p of layout.near( player.x, player.z, 2.5 ) ) {
+
+			if ( p.type !== 'door' || Math.abs( p.y - player.y ) > 1.5 ) continue;
+			const d = Math.hypot( p.x - player.x, p.z - player.z );
+			if ( d < bd ) { bd = d; best = p; }
+
+		}
+		return best;
+
+	};
+	const action = () => {
+
+		const d = doorNear();
+		if ( d ) { act( { type: 'door', id: d.id, open: ! d.open } ); return; }
+		toggleSit();
+
+	};
 	const prompt = document.createElement( 'button' );
 	prompt.id = 'prompt'; prompt.hidden = true;
 	for ( const t of [ 'pointerdown', 'mousedown' ] ) prompt.addEventListener( t, ( e ) => e.stopPropagation() );
-	prompt.addEventListener( 'click', ( e ) => { e.stopPropagation(); toggleSit(); } );
+	prompt.addEventListener( 'click', ( e ) => { e.stopPropagation(); action(); } );
 	document.body.appendChild( prompt );
 	let promptText = '';
 	const updatePrompt = () => {
 
-		const a = player.act, text = a.sit === 2 ? 'Stand up' : ! a.sit && canSit() ? 'Sit by the fire' : '';
+		const a = player.act, door = bv.active ? null : doorNear();
+		const text = door ? ( door.open ? 'Close the door' : 'Open the door' ) : a.sit === 2 ? 'Stand up' : ! a.sit && canSit() ? 'Sit by the fire' : '';
 		if ( text === promptText ) return;
 		promptText = text;
 		prompt.hidden = ! text;
@@ -1465,6 +1753,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		const a = player.act, w = a.weapon, y = hero?.yaw ?? player.yaw + Math.PI, fx = Math.sin( y ), fz = Math.cos( y );
 		dummies?.punch( player.x, player.z, y, REACH[ w ], 0, w === 'greatsword' ? 2 : 1.4 );
 		hitSlimes( player.x, player.y, player.z, y, REACH[ w ], Math.round( DMG[ w ] * ( a.combo === 2 ? 1.3 : 1 ) ), KB[ w ] ); // (a combo's last blow: harder)
+		hitNode( player.x, player.y, player.z, y, w, a.combo ); // (a tree or a rock in reach: logs, stone)
 		for ( const b of [ ...sim.bodies.values() ] ) {
 
 			const s = sim.where( b );
@@ -1543,7 +1832,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			// a crate or ball in front of her, within reach: knocked away (whoever runs the world does it)
 			const y = hero?.yaw ?? player.yaw + Math.PI, fx = Math.sin( y ), fz = Math.cos( y );
 			dummies?.punch( player.x, player.z, y );
-			{ const x = player.x, z = player.z, py = player.y; pendingHits.push( { t: 0.12, f: () => hitSlimes( x, py, z, y, REACH.fists, DMG.fists, KB.fists ) } ); } // (as the fist lands)
+			{ const x = player.x, z = player.z, py = player.y; pendingHits.push( { t: 0.12, f: () => { hitSlimes( x, py, z, y, REACH.fists, DMG.fists, KB.fists ); hitNode( x, py, z, y, 'fists' ); } } ); } // (as the fist lands)
 			let best = null, bd = 1.5;
 			for ( const b of sim.bodies.values() ) {
 
@@ -1586,6 +1875,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	canvas.addEventListener( 'mousedown', ( e ) => {
 
 		if ( document.pointerLockElement !== canvas ) return;
+		// (building: left click builds the piece shown, right click leaves)
+		if ( bv.active ) { if ( e.button === 0 ) placePiece(); if ( e.button === 2 ) bv.toggle( false ); return; }
 		if ( e.button === 0 && ! wheel.open ) moves.punch();
 		if ( e.button === 2 ) moves.block( true );
 
@@ -1659,9 +1950,11 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		[ 'day', '+n | -n', 'days on or back (the moon follows)' ],
 		[ 'moon', 'new | crescent | first | gibbous | full | last', 'the next night with that moon' ],
 		[ 'fog', FOG_NAMES.join( ' | ' ) + ' | auto', 'auto: morning fog as it comes' ],
-		[ 'weather', WEATHERS.join( ' | ' ), 'the weather (auto: as it comes)' ]
+		[ 'weather', WEATHERS.join( ' | ' ), 'the weather (auto: as it comes)' ],
+		[ 'give', 'wood | stone [amount] [player ID]', 'into your inventory, or that player\'s (IDs: the Players page); 1 if no amount' ],
+		[ 'save', '', 'save now (the world: the host\'s; what you carry: yours)' ]
 	];
-	const CHEAT_FREE = new Set( [ 'help', 'cheats', 'pos' ] );
+	const CHEAT_FREE = new Set( [ 'help', 'cheats', 'pos', 'save' ] );
 	const command = ( text ) => {
 
 		const [ name = '', ...args ] = text.slice( 1 ).trim().toLowerCase().split( /\s+/ );
@@ -1769,6 +2062,25 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 				break;
 
 			}
+			case 'give': {
+
+				// !give wood, !give wood 999, !give stone 50 X5S6 (the amount and the player in either order)
+				const item = { log: 'log', logs: 'log', wood: 'log', stone: 'stone', stones: 'stone', rock: 'stone', rocks: 'stone' }[ args[ 0 ] ];
+				if ( ! item ) { say( '!give wood | stone [amount] [player ID] — e.g. !give wood 999, !give stone 50 X5S6' ); break; }
+				let n = 1, who = null;
+				for ( const a of args.slice( 1 ) ) { if ( /^\d+$/.test( a ) ) n = Math.min( 999, Math.max( 1, parseInt( a, 10 ) ) ); else who = a.toUpperCase(); } // (999: all she can carry of a thing)
+				const what = `${ n } ${ item === 'log' ? ( n === 1 ? 'log' : 'logs' ) : ITEMS.stone.name.toLowerCase() }`;
+				if ( ! who || who === shortId( myId() ) ) { inv.add( item, n ); break; }
+				const m = session?.members.find( ( q ) => shortId( q.id ) === who );
+				if ( ! m ) { say( `No player with the ID ${ who } here (IDs: the Players page)` ); break; }
+				act( { type: 'give', to: m.id, items: { [ item ]: n } } );
+				say( `Gave ${ m.name } ${ what }` );
+				break;
+
+			}
+			case 'save':
+				saveNow().then( ( ok ) => say( ok ? ( owner() ? 'Saved (the world and what you carry)' : 'Saved what you carry (the world is the host\'s to save)' ) : 'Could not save (see the console)' ) );
+				break;
 			case 'weather': {
 
 				if ( ! WEATHERS.includes( args[ 0 ] ) ) { say( `!weather ${ WEATHERS.join( ', ' ) } (now: ${ env.weather })` ); break; }
@@ -1828,7 +2140,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	];
 	// the restart a saved setting needs: solo (not opened to friends), the page reloads into the same world; online,
 	// leaving would drop out of the session, so it waits for the next game
-	const restartGame = () => location.assign( `${ location.pathname }?solo=1&seed=${ seed }${ soloCheats ? '&cheats=1' : '' }` );
+	const restartGame = () => location.assign( `${ location.pathname }?solo=1&seed=${ seed }&slot=${ encodeURIComponent( slot ) }${ soloCheats ? '&cheats=1' : '' }` );
 	const controls = document.createElement( 'div' );
 	controls.className = 'controls';
 	const keyRows = touch ? [
@@ -1836,7 +2148,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		[ '👁', 'third / first person' ], [ 'right side', 'look around' ], [ '💬', 'chat' ], [ '🎤', 'push to talk (hold)' ], [ '👥', 'players' ], [ 'minimap', 'the full map' ], [ '☰', 'this menu' ]
 	] : [
 		[ 'W A S D', 'move' ], [ 'Shift', 'run' ], [ 'Space', 'jump' ], [ 'C', 'crouch (hold)' ], [ 'Z', 'dodge roll' ], [ 'left click', 'punch / attack (in the air with the greatsword: a jumping slash)' ],
-		[ 'right click', 'block (hold)' ], [ 'E', 'weapon wheel (hold, point, let go; a tap: the next one)' ], [ '1 2 3', 'fists, sword & shield, greatsword' ], [ 'Q', 'lock on (Q again: let go; a flick of the mouse: the next target)' ], [ 'V', 'third / first person' ], [ 'F', 'sit by the fire / stand up' ], [ 'M', 'the map' ], [ 'T', 'push to talk (hold)' ], [ 'Enter', 'chat' ], [ 'Tab', 'players' ], [ 'Esc', 'this menu' ]
+		[ 'right click', 'block (hold)' ], [ 'E', 'weapon wheel (hold, point, let go; a tap: the next one)' ], [ '1 2 3', 'fists, sword & shield, greatsword' ], [ 'Q', 'lock on (Q again: let go; a flick of the mouse: the next target)' ], [ 'V', 'third / first person' ], [ 'F', 'action: open or close a door, sit by the fire / stand up' ], [ 'B', 'build: the build menu (then click: place, R: turn, wheel: piece, G: wood / stone, F: make the piece looked at of that, X held: take down, B: the menu, right click: stop)' ], [ 'I', 'inventory' ], [ 'M', 'the map' ], [ 'T', 'push to talk (hold)' ], [ 'Enter', 'chat' ], [ 'Tab', 'players' ], [ 'Esc', 'this menu' ]
 	];
 	for ( const [ k, what ] of keyRows ) {
 
@@ -1992,7 +2304,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		},
 		home: { el: invite, refresh: refreshInvite },
 		summary: () => [
-			`World ${ seed }`,
+			`${ worldName || 'World' } · seed ${ seed }`,
 			`Day ${ day + 1} · ${ fmtHour( hour ) } · ${ phaseName( moonAge() ) }`,
 			session ? `Online · ${ session.members.length } of 4 players · code ${ session.code }` : 'Solo',
 			cheatsOn() ? 'Cheats allowed (!help in the chat)' : ''
@@ -2089,12 +2401,39 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// a click captures the mouse; losing it (Esc) opens the menu, unless the chat, the creator or the test took it.
 	// Never on a touch screen: a phone grants the lock to the tap, and then every touch goes to the canvas, none to
 	// the joystick
+	// The lock is granted a moment later (pointerlockchange), so the overlay stays hidden meanwhile. Chrome refuses a
+	// new lock for a short while after the player leaves one with Esc ("The user has exited the lock before this
+	// request was completed"): a click that closes the menu right away would be refused, and asked for again. So a
+	// refused lock is asked for again, quietly, every 250 ms for up to 4 s (the click still counts as the player's for
+	// a few seconds); only then does the overlay ask for a click
+	let lockTry = 0;
 	const lock = () => {
 
 		if ( touch ) return;
-		const shown = () => start.classList.toggle( 'hidden', document.pointerLockElement === canvas || menu.isOpen || chat.typing || q.get( 'overlay' ) === '0' );
-		try { canvas.requestPointerLock()?.catch?.( shown ); } catch { /* (no lock: the overlay asks for a click) */ }
-		shown();
+		const want = () => document.pointerLockElement !== canvas && ! menu.isOpen && ! chat.typing && ! creator?.open && ! bv.menuOpen;
+		const t0 = performance.now(), my = ++ lockTry;
+		const ask = () => {
+
+			if ( my !== lockTry || ! want() ) return;
+			const refused = ( e ) => {
+
+				if ( my !== lockTry || ! want() ) return;
+				if ( performance.now() - t0 < 4000 ) { setTimeout( ask, 250 ); return; }
+				console.warn( 'pointer lock refused:', e?.message ?? e );
+				start.classList.toggle( 'hidden', q.get( 'overlay' ) === '0' );
+
+			};
+			try {
+
+				const p = canvas.requestPointerLock();
+				if ( p?.catch ) p.catch( refused );
+				else document.addEventListener( 'pointerlockerror', refused, { once: true } ); // (no promise: an older browser)
+
+			} catch ( e ) { refused( e ); }
+
+		};
+		start.classList.add( 'hidden' );
+		ask();
 
 	};
 	let wasLocked = false;
@@ -2106,7 +2445,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 			const locked = document.pointerLockElement === canvas;
 			start.classList.toggle( 'hidden', locked || menu.isOpen || chat.typing || q.get( 'overlay' ) === '0' );
-			if ( wasLocked && ! locked && ! chat.typing && ! creator?.open && ! menu.isOpen && ! benching ) openMenu();
+			if ( wasLocked && ! locked && ! chat.typing && ! creator?.open && ! menu.isOpen && ! bv.menuOpen && ! benching ) openMenu();
 			wasLocked = locked;
 
 		} );
@@ -2148,6 +2487,9 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	window.addEventListener( 'keydown', ( e ) => {
 
 		if ( chat.typing || e.target?.closest?.( 'input, textarea' ) ) return;
+		if ( e.code === 'Escape' && bv.menuOpen ) { bv.closeMenu(); return; }
+		if ( bv.menuOpen && e.code === 'KeyB' ) { if ( ! e.repeat ) bv.closeMenu(); return; }
+		if ( bv.menuOpen && e.code !== 'KeyG' ) return;
 		if ( e.code === 'Escape' ) {
 
 			// (the menu: a page back, then closed; Esc that just freed the mouse opened it — not closed at once)
@@ -2160,12 +2502,17 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		player.keys.add( e.code );
 		switch ( e.code ) {
 
+			case 'KeyB': if ( ! e.repeat ) buildKey(); break;
+			case 'KeyI': if ( ! e.repeat ) inv.toggle(); break;
+			case 'KeyR': if ( bv.active ) bv.turn(); break;
+			case 'Digit4': case 'Digit5': case 'Digit6': case 'Digit7': case 'Digit8': case 'Digit9': case 'Digit0': if ( bv.active ) bv.select( PIECE_TYPES.findIndex( ( t ) => PIECES[ t ].key === e.code.slice( 5 ) ) ); break;
+			case 'KeyG': if ( bv.active && ! e.repeat ) bv.nextMat(); break;
 			case 'KeyZ': if ( ! e.repeat ) moves.roll(); break;
 			case 'KeyQ': if ( ! e.repeat ) toggleLock(); break;
-			case 'KeyE': if ( ! e.repeat ) wheel.show(); break;
-			case 'Digit1': case 'Digit2': case 'Digit3': equip( WEAPONS[ + e.code.slice( 5 ) - 1 ] ); break;
+			case 'KeyE': if ( ! e.repeat && ! bv.active ) wheel.show(); break;
+			case 'Digit1': case 'Digit2': case 'Digit3': if ( bv.active ) bv.select( PIECE_TYPES.findIndex( ( t ) => PIECES[ t ].key === e.code.slice( 5 ) ) ); else equip( WEAPONS[ + e.code.slice( 5 ) - 1 ] ); break;
 			case 'KeyV': setView( ! thirdPerson ); break;
-			case 'KeyF': if ( ! e.repeat ) toggleSit(); break;
+			case 'KeyF': if ( ! e.repeat ) { if ( bv.active ) restylePiece(); else action(); } break;
 			case 'KeyT': if ( ! e.repeat ) talk( true ); break;
 
 		}
@@ -2173,6 +2520,41 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	} );
 	window.addEventListener( 'keyup', ( e ) => { player.keys.delete( e.code ); if ( e.code === 'KeyT' ) talk( false ); if ( e.code === 'KeyE' ) wheel.hide(); } );
 	window.addEventListener( 'blur', () => { player.keys.clear(); moves.block( false ); talk( false ); wheel.cancel(); } );
+	// building (B): bare-handed and on foot; the mouse wheel chooses the piece
+	const toggleBuild = ( on = ! bv.active ) => {
+
+		if ( on && ( player.fly || player.swim || player.act.down > 0 || player.act.sit > 0 ) ) return;
+		if ( on ) { if ( player.climb ) player.climb.stowed = null; equip( 'fists' ); moves.block( false ); lockOn.release?.(); } // (building: bare hands, after a climb too)
+		bv.toggle( on );
+
+	};
+	// B: building — the build menu (the mouse freed for it; a piece picked, back to aiming); B again: the menu again
+	const buildKey = () => {
+
+		if ( ! bv.active ) { toggleBuild( true ); if ( bv.active ) bv.openMenu(); }
+		else if ( bv.menuOpen ) bv.closeMenu();
+		else bv.openMenu();
+
+	};
+	bv.onMenu( ( open ) => { if ( open ) { player.keys.clear(); if ( document.pointerLockElement ) document.exitPointerLock(); } else if ( ! menu.isOpen ) lock(); } );
+	window.addEventListener( 'wheel', ( e ) => { if ( bv.active && document.pointerLockElement === canvas ) bv.select( Math.sign( e.deltaY ), true ); }, { passive: true } );
+	const placePiece = () => {
+
+		const p = bv.place();
+		if ( ! p || ! inv.take( costOf( p.type, p.mat ) ) ) return;
+		act( { type: 'build', p } );
+
+	};
+	// (F in build mode) the piece I look at made of the chosen material: paid now, the old given back (worldstate.js)
+	const restylePiece = () => {
+
+		const r = bv.restyle();
+		if ( ! r ) return;
+		if ( ! inv.take( r.cost ) ) { chat.system( 'Not enough to make it of that' ); return; }
+		act( { type: 'restyle', id: r.id, mat: r.mat } );
+
+	};
+	inv.onChange = () => { bv.refreshCosts(); playerDirty = true; };
 
 	// ---------------------------------------------------------------- frame
 	const frame = () => {
@@ -2190,16 +2572,23 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			camLift += ( ( player.swim ? Math.max( 0, SEA + 0.85 - ( player.y + CAM_HEIGHT ) ) : 0 ) - camLift ) * ( 1 - Math.exp( - 4 * frameDt ) );
 			// (the creator open: in close, on her middle)
 			camClose += ( ( creator?.open ? 1 : 0 ) - camClose ) * ( 1 - Math.exp( - 5 * frameDt ) );
-			const want = CAM_DIST - 1.5 * camClose;
+			// (indoors — a floor or roof over her head: in closer and lower, under the ceiling; eased in and out)
+			const ceil = layout.ceilingAt( player.x, player.z, player.y + 0.5 );
+			camIn += ( ( ceil - player.y < 7 ? 1 : 0 ) - camIn ) * ( 1 - Math.exp( - 4 * frameDt ) );
+			const want = CAM_DIST - 1.5 * camClose - 1.3 * camIn;
 			// (locked on: over her right shoulder, so she doesn't stand in front of the target)
 			camShoulder += ( ( lockOn.target ? 0.65 : 0 ) - camShoulder ) * ( 1 - Math.exp( - 5 * frameDt ) );
-			const tx = player.x + Math.cos( player.yaw ) * camShoulder, ty = player.y + CAM_HEIGHT - 0.45 * player.crouchK + camLift - 0.6 * camClose * ( hero?.eyeHeight ?? 1.5 ) / 1.5, tz = player.z - Math.sin( player.yaw ) * camShoulder;
+			const tx = player.x + Math.cos( player.yaw ) * camShoulder, tz = player.z - Math.sin( player.yaw ) * camShoulder;
+			const ty = Math.min( player.y + CAM_HEIGHT - 0.45 * player.crouchK + camLift - 0.6 * camClose * ( hero?.eyeHeight ?? 1.5 ) / 1.5 - 0.25 * camIn, ceil - 0.35 );
 			let d = want;
 			for ( let i = 1; i <= 24; i ++ ) {
 
-				const t = want * i / 24;
-				// (above the ground, and above the water: its surface is seen from above only — under it, she'd swim in the sky)
-				if ( Math.max( groundAt( tx - fx * t, tz - fz * t ) + 0.4, SEA + 0.3 ) > ty - fy * t ) { d = Math.max( 0.7, t - want / 24 ); break; }
+				const t = want * i / 24, cy = ty - fy * t;
+				// (above the ground, and above the water: its surface is seen from above only — under it, she'd swim in the
+				// sky. The ground as it is under that point: a roof or floor over it is no ground — the ceiling, below)
+				if ( Math.max( groundAt( tx - fx * t, tz - fz * t, cy ) + 0.4, SEA + 0.3 ) > cy ) { d = Math.max( 0.7, t - want / 24 ); break; }
+				// (under a ceiling there)
+				if ( camIn > 0.01 && layout.ceilingAt( tx - fx * t, tz - fz * t, player.y + 0.5 ) - 0.3 < cy ) { d = Math.max( 0.5, t - want / 24 ); break; }
 				// (and in front of another player, not inside them)
 				if ( bodiesNear.some( ( P ) => inBody( tx - fx * t, ty - fy * t, tz - fz * t, P, 0.42 ) ) ) { d = Math.max( 0.5, t - want / 24 ); break; }
 
@@ -2240,6 +2629,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 				near = Math.min( near, Math.hypot( Math.hypot( c.x - P.x, c.z - P.z ), dy ) - 0.35 );
 
 			}
+			// (indoors, or held in by something solid: near enough not to cut away the wall behind her)
+			if ( camIn > 0.05 || camDist < CAM_DIST - 0.5 ) near = Math.min( near, 0.12 );
 			near = Math.max( 0.08, near );
 
 		}
@@ -2384,6 +2775,16 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		}
 		bodiesView.update( now );
+		// buildings, trees and rocks as the shared state has them; the ghost where I look; taking a piece down (X held)
+		harvest.sync();
+		piecesChanged( bv.sync() );
+		takeRefunds();
+		harvest.update( dt );
+		warmCutting();
+		if ( bv.active && ( player.fly || player.swim || player.act.down > 0 ) ) bv.toggle( false ); // (climbing: still building — up a wall to put a floor or a roof on)
+		bv.update( dt, { camera, player, heightAt: world.heightAt } );
+		{ const id = bv.dismantle( dt, player.keys.has( 'KeyX' ) ); if ( id !== null ) act( { type: 'unbuild', id } ); }
+		saveTick( dt );
 		debris.update( dt );
 		slamFx.update( dt );
 		fireflies.update( dt, firefliesAt( hour ) * ( 1 - THREE.MathUtils.smoothstep( shown.rain, 0.03, 0.2 ) ), camera ); // (none in the rain)
@@ -2445,10 +2846,12 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// the terrain's shadow) compiles here, still behind the loading text
 	for ( let i = 0; i < 4; i ++ ) { frame(); await device.queue.onSubmittedWorkDone(); }
 	start.textContent = touch ? 'tap to play' : 'click to play';
+	start.classList.remove( 'sky' ); document.body.classList.remove( 'sky' ); // (the world drawn: no waiting sky)
 	session?.setReady(); // (now I can be chosen to run the world; the host takes it at once)
+	setTimeout( () => bv.makeThumbs( device ), 4000 ); // (the build menu's pictures: a few seconds in, one a frame)
 
 	frame();
-	window.__game = { get vitals() { return vitals; }, get slimes() { return slimes; }, get npcView() { return npcView; }, lockOn, groundAt, moves, equip, wheel, get debris() { return debris; }, get slamFx() { return slamFx; }, fireflies, meteors, get mover() { return mover; }, get dummies() { return dummies; }, get voice() { return voice; }, talk, camera, minimap, fullMap, mapMs, mapMarkers, get waypoint() { return waypoint; }, get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
+	window.__game = { ws, layout, bv, inv, harvest, saves, saveNow, pf, toggleBuild, act, hitNode, get vitals() { return vitals; }, get slimes() { return slimes; }, get npcView() { return npcView; }, lockOn, groundAt, moves, equip, wheel, get debris() { return debris; }, get slamFx() { return slamFx; }, fireflies, meteors, get mover() { return mover; }, get dummies() { return dummies; }, get voice() { return voice; }, talk, camera, minimap, fullMap, mapMs, mapMarkers, get waypoint() { return waypoint; }, get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
 	window.__forest = { csm, get gpu() { return { render: gpuRender, compute: gpuCompute }; }, setCharacter, get hero() { return hero; }, renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { timeAct( { hour: h } ); sim.clock.hour = hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { timeAct( { dayStep: d - day } ); sim.clock.day = day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
 	window.renderer = renderer; // tools/page-eval.mjs waits for it
 	requestAnimationFrame( loop );

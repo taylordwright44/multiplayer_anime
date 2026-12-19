@@ -12,6 +12,8 @@
 //   sim.pose( id, out )                    a body's position + rotation to draw (7 numbers)
 //   sim.where( b )                         a body's state as I see it (predicted, or the authority's)
 //   sim.me, sim.tick, sim.clock, sim.bodies
+//   sim.world                              (set by the game) what players change: buildings, trees and rocks cut
+//                                          (worldstate.js) — stepped, sent and applied with the rest
 //
 // Prediction (players who don't run the world): my push would show only after a round trip to the authority and
 // back, plus the drawing delay — a split second. So my copy does it at once: the body I push, or walk into, is
@@ -157,6 +159,7 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 
 			sim.npcs?.step( 1 / HZ, players );
 			sim.tick ++;
+			if ( sim.world ) { sim.world.step( sim.tick ); if ( sim.world.takeDirty() ) sim.structureChanged = true; }
 			steps ++;
 			for ( let i = respawns.length - 1; i >= 0; i -- ) if ( respawns[ i ].tick <= sim.tick ) { addBody( respawns[ i ].d, respawns[ i ].s ); respawns.splice( i, 1 ); }
 			if ( breaks.length && breaks[ 0 ].tick < sim.tick - BREAK_KEEP ) breaks = breaks.filter( ( e ) => e.tick >= sim.tick - BREAK_KEEP );
@@ -180,6 +183,7 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 	sim.full = () => ( {
 		tick: sim.tick, full: true, clock: { ...sim.clock }, nextId: sim.nextId, acks: Object.fromEntries( acks ),
 		...( breaks.length ? { breaks } : {} ), ...( respawns.length ? { respawns } : {} ), ...( sim.npcs ? { npcs: sim.npcs.pack() } : {} ),
+		...( sim.world ? { ws: sim.world.pack( true, sim.tick ) } : {} ),
 		bodies: [ ...bodies.values() ].map( ( b ) => ( { id: b.id, d: b.desc, s: pack( b ), z: b.awake ? 0 : 1 } ) )
 	} );
 
@@ -197,7 +201,8 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 		}
 
 		lastDeltaTick = sim.tick;
-		return { tick: sim.tick, clock: { ...sim.clock }, bodies: list, ...( acks.size ? { acks: Object.fromEntries( acks ) } : {} ), ...( breaks.length ? { breaks } : {} ), ...( sim.npcs ? { npcs: sim.npcs.pack() } : {} ) };
+		const ws = sim.world?.pack( false, sim.tick );
+		return { tick: sim.tick, clock: { ...sim.clock }, bodies: list, ...( acks.size ? { acks: Object.fromEntries( acks ) } : {} ), ...( breaks.length ? { breaks } : {} ), ...( sim.npcs ? { npcs: sim.npcs.pack() } : {} ), ...( ws ? { ws } : {} ) };
 
 	};
 
@@ -222,6 +227,7 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 		}
 
 		sim.npcs?.apply( snap.npcs, snap.tick, takeover );
+		sim.world?.apply( snap.ws, takeover );
 		for ( const e of snap.breaks ?? [] ) seeBreak( e );
 		if ( snap.breaks ) breaks = snap.breaks;
 		for ( const e of snap.bodies ) {
@@ -489,6 +495,15 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 				break;
 
 			}
+
+			case 'give': // (cheats) items into a player's inventory (worldstate.js: an event they take)
+				if ( from !== ownerId && ! cheats ) return;
+				sim.world?.act( from, act, sim.tick );
+				break;
+
+			case 'build': case 'unbuild': case 'restyle': case 'door': case 'harvest': // what players change: buildings, trees and rocks (worldstate.js)
+				if ( sim.world?.act( from, act, sim.tick ) || sim.world?.takeDirty() ) sim.structureChanged = true;
+				break;
 
 			case 'hurt': // a blow on a creature (npcs.js): { id, dmg, dir, kb }
 				sim.npcs?.hurt( act, from );

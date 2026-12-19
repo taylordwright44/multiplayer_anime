@@ -67,7 +67,7 @@ export function createPhysics( ground ) {
 		// column-major: columns along x, rows along z (checked against Rapier 0.21: a ray probe)
 		for ( let c = 0; c <= n; c ++ ) for ( let r = 0; r <= n; r ++ ) h[ c * ( n + 1 ) + r ] = ground.heightAt( x0 + c * RES, z0 + r * RES );
 		const collider = world.createCollider( RAPIER.ColliderDesc.heightfield( n, n, h, { x: TILE, y: 1, z: TILE } ).setTranslation( x0 + TILE / 2, 0, z0 + TILE / 2 ).setFriction( 0.9 ) );
-		const trunks = ( trunkGrid.get( key( i, j ) ) ?? [] ).map( ( [ x, z, r, shape ] ) => {
+		const trunks = ( trunkGrid.get( key( i, j ) ) ?? [] ).filter( ( t ) => ! t.off ).map( ( [ x, z, r, shape ] ) => {
 
 			if ( shape?.hull ) return world.createCollider( ( RAPIER.ColliderDesc.convexHull( shape.hull() ) ?? RAPIER.ColliderDesc.ball( r ) ).setTranslation( ...shape.at ) ); // (a rock: its own shape)
 			const y = ground.heightAt( x, z );
@@ -262,10 +262,36 @@ export function createPhysics( ground ) {
 	// copy (prediction) starts without a stall
 	const prepare = ( x, z ) => keepGround( [ [ x, z, PLAYER_REACH ] ], 1 );
 
+	// (a tree cut down or grown back, a rock smashed: its tile's trunks made again, from what stands now)
+	const refresh = ( x, z ) => {
+
+		const i = Math.floor( x / TILE ), j = Math.floor( z / TILE ), t = tiles.get( key( i, j ) );
+		if ( ! t ) return;
+		for ( const c of t.trunks ) world.removeCollider( c, false );
+		t.trunks = buildTile.trunksOf( i, j );
+
+	};
+	buildTile.trunksOf = ( i, j ) => ( trunkGrid.get( key( i, j ) ) ?? [] ).filter( ( t ) => ! t.off ).map( ( [ x, z, r, shape ] ) => {
+
+		if ( shape?.hull ) return world.createCollider( ( RAPIER.ColliderDesc.convexHull( shape.hull() ) ?? RAPIER.ColliderDesc.ball( r ) ).setTranslation( ...shape.at ) );
+		return world.createCollider( RAPIER.ColliderDesc.cylinder( 3, r ).setTranslation( x, ground.heightAt( x, z ) + 2.5, z ) );
+
+	} );
+	// what's built (building.js): solid boxes by key, until taken away — crates rest on foundations, stop at walls
+	const statics = new Map();
+	const removeStatic = ( k ) => { for ( const c of statics.get( k ) ?? [] ) world.removeCollider( c, true ); statics.delete( k ); };
+	const addStatic = ( k, boxes ) => {
+
+		removeStatic( k );
+		statics.set( k, boxes.map( ( b ) => world.createCollider( RAPIER.ColliderDesc.cuboid( ...b.h ).setTranslation( ...b.c ).setRotation( { x: b.q[ 0 ], y: b.q[ 1 ], z: b.q[ 2 ], w: b.q[ 3 ] } ).setFriction( 0.8 ) ) ) );
+		for ( const rb of bodies.values() ) rb.wakeUp(); // (something built under or against a sleeping crate)
+
+	};
+
 	const impulse = ( id, imp, point ) => bodies.get( id )?.applyImpulseAtPoint( imp, point ?? bodies.get( id ).translation(), true );
 
 	return {
-		world, bodies, addBody, removeBody, setState, getState, setPlayer, step, impulse, touching, prepare,
+		world, bodies, addBody, removeBody, setState, getState, setPlayer, step, impulse, touching, prepare, refresh, addStatic, removeStatic,
 		isSleeping: ( id ) => bodies.get( id )?.isSleeping() ?? true,
 		get tiles() { return tiles.size; }
 	};

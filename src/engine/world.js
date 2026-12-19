@@ -47,7 +47,7 @@ function toonGradient() {
 
 }
 
-const GRADIENT = toonGradient();
+export const GRADIENT = toonGradient();
 
 /** the sun direction (world, toward the sun) for the rim light; set by main.js */
 export const sunDirUniform = uniform( new THREE.Vector3( 0.4, 0.6, 0.3 ) );
@@ -83,6 +83,7 @@ export const windTime = uniform( 0 ); // seconds (the wind, the clouds)
 export const windStrength = uniform( 0.15 );
 export const windPhase = uniform( 0 );
 export const cloudsOn = uniform( 1 ); // 0: a clear sky
+export const cloudShadows = uniform( 1 ); // 0: the clouds cast no shade on the land (the title's clearing)
 export const cloudCover = uniform( 0.5 );
 export const leafLight = uniform( 2.2 );
 /** the sky's colours, zenith and horizon (main.js sets them as it paints the sky): what the water reflects */
@@ -102,15 +103,25 @@ const cloudShade = () => {
 
 	const L = sunDirUniform, h = max( float( CLOUD_ALT ).sub( positionWorld.y ), 0 );
 	const n = cloudField( positionWorld.xz.add( L.xz.mul( h.div( max( L.y, 0.08 ) ) ) ), float( 0.6 ) );
-	return float( 1 ).sub( smoothstep( CLOUD_EDGE[ 0 ] - 0.04, CLOUD_EDGE[ 1 ] + 0.06, n ).mul( cloudsOn.mul( 0.6 ) ) );
+	return float( 1 ).sub( smoothstep( CLOUD_EDGE[ 0 ] - 0.04, CLOUD_EDGE[ 1 ] + 0.06, n ).mul( cloudsOn.mul( cloudShadows ).mul( 0.6 ) ) );
 
 };
 
-const terrainShadowNode = ( s ) => s.mul( terrainSun() ).mul( cloudShade() );
+export const terrainShadowNode = ( s ) => s.mul( terrainSun() ).mul( cloudShade() );
+/** the terrain's shadow maps set to `v` all over (1: no hill shades anything) — a scene with no world (the title's) */
+export function clearTerrainShadow( renderer, v = 1 ) {
+
+	const was = renderer.getRenderTarget(), col = renderer.getClearColor( new THREE.Color() ), a = renderer.getClearAlpha();
+	renderer.setClearColor( new THREE.Color( v, v, v ), 1 );
+	for ( const rt of terrainShadowRTs ) { renderer.setRenderTarget( rt ); renderer.clear(); }
+	renderer.setRenderTarget( was );
+	renderer.setClearColor( col, a );
+
+}
 
 // the stylized-grass demo's field texture: a mottle of yellow-green highlights and dark blue-green spots ~0.5–3 m
 // across, made procedural over a base colour (and the demo shader's contrast ×1.2 and lift)
-const fieldColor = ( base, p = positionWorld.xz ) => {
+export const fieldColor = ( base, p = positionWorld.xz ) => {
 
 	const m1 = mx_noise_float( vec3( p.mul( 0.55 ), 0.5 ) ), m2 = mx_noise_float( vec3( p.mul( 0.17 ), 2.5 ) );
 	let c = base.mul( 1.2 ).add( 0.025 );
@@ -118,6 +129,16 @@ const fieldColor = ( base, p = positionWorld.xz ) => {
 	return mix( c, c.mul( vec3( 0.5, 0.72, 0.78 ) ), smoothstep( - 0.15, - 0.5, m1.mul( 0.5 ).add( m2 ) ).mul( 0.75 ) );
 
 };
+
+// the grass's wind (and the flowers'): how far a blade at p (world xz) leans, gusts travelling across the field;
+// SWAY the way it leans. (windStrength 0.15, a breeze: as it always was; a storm: blades flattened further and whipping)
+export const grassSway = ( p ) => {
+
+	const phase = windPhase.sub( p.x.mul( 0.3 ) ).sub( p.y.mul( 0.12 ) ), k = windStrength.sub( 0.15 ).max( 0 );
+	return sin( phase ).mul( k.mul( 0.2 ).add( 0.2 ) ).add( sin( phase.mul( 2.3 ).add( positionGeometry.x.mul( 9 ) ) ).mul( k.mul( 0.12 ).add( 0.05 ) ) ).add( k.mul( 0.3 ).add( 0.1 ) );
+
+};
+export const SWAY = vec2( 0.93, 0.37 );
 
 // rim light: a bright edge on surfaces seen at a grazing angle, stronger on the sunlit side (the painted-edge look)
 const rim = ( strength ) => {
@@ -225,13 +246,49 @@ function cactusGeometry() {
 
 }
 
+// the pack's trees and bushes: leaf cards (pack.js gives them soft normals). Cel tricks over the toon bands:
+// - the leaves cut out of the mask; the cut keeps its coverage down the mip chain (far crowns don't thin out)
+// - the painted crown: darker low, lighter on top, a slow mottle across it
+// - hue-shifted light: the side turned from the sun cool blue-green, the sunlit side warm yellow-green
+// - light through the leaves at the edges, toward the sun (as the other crowns)
+// - no outline around every card (the outline pass skips normal.w = 1); the wood keeps its outlines
+// - a sway, more up high, and a flutter
+export const cardShadow = new WeakMap(); // (not in userData: that's serialized)
+export const cardMaterial = ( mask, height, { light = 1, flutterAmp = 0.03, rimStrength = 0.3 } = {} ) => {
+
+	// (the slow terms per vertex: cards overlap many deep, so per pixel the noises and the cloud and hill
+	// shadows cost several ms)
+	const leafNoise = varying( mx_noise_float( positionWorld.mul( 0.9 ) ) );
+	const shadowed = varying( terrainSun().mul( cloudShade() ) );
+	const a = texture( mask, uv() ).a;
+	const lod = max( log2( max( length( dFdx( uv().mul( 512 ) ) ), length( dFdy( uv().mul( 512 ) ) ) ) ), 0 );
+	const shade = mix( float( 0.66 ), float( 1.12 ), smoothstep( height * 0.3, height, positionGeometry.y ) );
+	const sunSide = smoothstep( - 0.35, 0.45, dot( normalWorld, sunDirUniform ) );
+	const col = color( 0xffffff ).mul( shade ).mul( leafNoise.mul( 0.14 ).add( 1 ) ).mul( mix( vec3( 0.8, 0.95, 1.1 ), vec3( 1.07, 1.03, 0.88 ), sunSide ) );
+	const m = toon( { colorNode: vec4( col, a.mul( lod.mul( 0.35 ).add( 1 ) ) ), rimStrength } );
+	m.alphaTest = 0.5;
+	m.mrtNode = mrt( { normal: vec4( normalView, 1 ) } );
+	cardShadow.set( m, shadowed ); // (the hills' and clouds' shadow on the cards: per vertex)
+	const V = cameraPosition.sub( positionWorld ).normalize();
+	const back = pow( max( dot( V.negate(), sunDirUniform ), 0 ), 2.5 );
+	const thin = pow( float( 1 ).sub( abs( dot( normalWorld, V ) ) ), 1.6 ).mul( 0.9 ).add( 0.1 ).mul( smoothstep( - 0.3, 0.5, leafNoise ).mul( 0.6 ).add( 0.4 ) );
+	m.emissiveNode = m.emissiveNode.add( diffuseColor.rgb.pow( vec3( 0.75 ) ).mul( vec3( 1.25, 1.3, 0.55 ) ).mul( sunColorUniform ).mul( back.mul( thin ).mul( leafLight ).mul( light ) ).mul( shadowed ) );
+	const wp = positionLocal, hgt = smoothstep( 0, height, positionGeometry.y );
+	const sway = sin( windTime.mul( 1.1 ).add( wp.x.mul( 0.21 ) ).add( wp.z.mul( 0.17 ) ) ).mul( hgt ).mul( 0.012 * height );
+	const flutter = sin( windTime.mul( 2.6 ).add( wp.x.mul( 0.9 ) ).add( wp.y.mul( 1.7 ) ).add( wp.z.mul( 1.2 ) ) ).mul( flutterAmp );
+	m.positionNode = wp.add( vec3( sway.add( flutter ), flutter.mul( 0.5 ), sway.mul( 0.6 ).sub( flutter.mul( 0.7 ) ) ) );
+	return m;
+
+};
+export const paintedMaterial = ( map, rim = 0.2 ) => toon( { colorNode: texture( map, uv() ).rgb, rimStrength: rim } );
+
 // a patch of grass blades (the stylized-grass demo's blade): per blade bottom-left, bottom-right, middle-right,
 // middle-left, tip; three triangles, both windings (front faces only in the meshlet pipeline); normals up (the blades
 // shade like the ground under them: the material says so, as the normal attribute holds the blade's root instead,
 // (x, 1, z) at all five vertices — the distance thinning collapses a blade onto it. Not uv: the meshlet pipeline can
 // bound (and so cull) a deformed position that reads only position and normal; any other attribute and it culls
 // nothing). Origin at the patch centre, blades over size × size, heights 0.55–1 m
-function bladePatch( rand, size, blades, from = 0, to = blades ) {
+export function bladePatch( rand, size, blades, from = 0, to = blades ) {
 
 	const W = 0.075, pos = [], nrm = [], idx = [];
 	for ( let b = 0; b < blades; b ++ ) {
@@ -336,7 +393,7 @@ async function computeGrid( pool, { x0, z0, spacing, cols }, progress ) {
 // the leaf atlas is 4 leaf clumps with alpha
 // (served from paths.js's BASE: the dev server's root, or a build's folder)
 
-async function loadTextures( renderer ) {
+export async function loadTextures( renderer ) {
 
 	const loader = new KTX2Loader().setTranscoderPath( DECODERS + 'basis/' ).detectSupport( renderer );
 	const get = async ( name ) => {
@@ -383,7 +440,7 @@ const triplanar = ( tex, p, n, scale ) => {
 
 };
 
-export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline = null, renderer = null, grassLevel = 'full', grassWind = true, grassThin = null, treeRing = 3, impostors = true, bushShadows = true, canopyGrass = 0.45, viewHeight = 1080, onProgress = () => {} } = {} ) {
+export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline = null, renderer = null, grassLevel = 'full', grassWind = true, grassThin = null, treeRing = 3, treeTile = 0, impostors = true, bushShadows = true, canopyGrass = 0.45, viewHeight = 1080, onProgress = () => {} } = {} ) {
 
 	// (never waits more than 20 s: a transcoder that fails to start leaves the loader's promise pending — the world
 	// then comes untextured)
@@ -613,8 +670,9 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 			const y = heightAt( x, z );
 			const coniferP = THREE.MathUtils.smoothstep( y, 70, 200 ) * 0.9 + ( noise( x / 260, 1.1, z / 260 ) > 0.15 ? 0.45 : 0.05 );
 			const s = 0.75 + rand() * 0.6;
-			( r2 < coniferP ? conifer : broad ).push( { x, y, z, s, rot: rand() * Math.PI * 2, hue: rand() } );
-			colliders.push( [ x, z, 0.45 * s ] );
+			const t = { x, y, z, s, rot: rand() * Math.PI * 2, hue: rand() };
+			( r2 < coniferP ? conifer : broad ).push( t );
+			colliders.push( t.col = [ x, z, 0.45 * s ] ); // (t.col: switched off while the tree is cut down — nodes below)
 
 		} else if ( pack && dry < 0.4 && r < tree * 1.12 + 0.03 * bioAt( x, z, 2 ) ) {
 
@@ -782,41 +840,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 
 	const leafM = crownMaterial( { low: 4.5, high: 10 } );
 
-	// the pack's trees and bushes: leaf cards (pack.js gives them soft normals). Cel tricks over the toon bands:
-	// - the leaves cut out of the mask; the cut keeps its coverage down the mip chain (far crowns don't thin out)
-	// - the painted crown: darker low, lighter on top, a slow mottle across it
-	// - hue-shifted light: the side turned from the sun cool blue-green, the sunlit side warm yellow-green
-	// - light through the leaves at the edges, toward the sun (as the other crowns)
-	// - no outline around every card (the outline pass skips normal.w = 1); the wood keeps its outlines
-	// - a sway, more up high, and a flutter
-	const cardShadow = new WeakMap(); // (not in userData: that's serialized)
-	const cardMaterial = ( mask, height, { light = 1, flutterAmp = 0.03, rimStrength = 0.3 } = {} ) => {
-
-		// (the slow terms per vertex: cards overlap many deep, so per pixel the noises and the cloud and hill
-		// shadows cost several ms)
-		const leafNoise = varying( mx_noise_float( positionWorld.mul( 0.9 ) ) );
-		const shadowed = varying( terrainSun().mul( cloudShade() ) );
-		const a = texture( mask, uv() ).a;
-		const lod = max( log2( max( length( dFdx( uv().mul( 512 ) ) ), length( dFdy( uv().mul( 512 ) ) ) ) ), 0 );
-		const shade = mix( float( 0.66 ), float( 1.12 ), smoothstep( height * 0.3, height, positionGeometry.y ) );
-		const sunSide = smoothstep( - 0.35, 0.45, dot( normalWorld, sunDirUniform ) );
-		const col = color( 0xffffff ).mul( shade ).mul( leafNoise.mul( 0.14 ).add( 1 ) ).mul( mix( vec3( 0.8, 0.95, 1.1 ), vec3( 1.07, 1.03, 0.88 ), sunSide ) );
-		const m = toon( { colorNode: vec4( col, a.mul( lod.mul( 0.35 ).add( 1 ) ) ), rimStrength } );
-		m.alphaTest = 0.5;
-		m.mrtNode = mrt( { normal: vec4( normalView, 1 ) } );
-		cardShadow.set( m, shadowed ); // (the hills' and clouds' shadow on the cards: per vertex)
-		const V = cameraPosition.sub( positionWorld ).normalize();
-		const back = pow( max( dot( V.negate(), sunDirUniform ), 0 ), 2.5 );
-		const thin = pow( float( 1 ).sub( abs( dot( normalWorld, V ) ) ), 1.6 ).mul( 0.9 ).add( 0.1 ).mul( smoothstep( - 0.3, 0.5, leafNoise ).mul( 0.6 ).add( 0.4 ) );
-		m.emissiveNode = m.emissiveNode.add( diffuseColor.rgb.pow( vec3( 0.75 ) ).mul( vec3( 1.25, 1.3, 0.55 ) ).mul( sunColorUniform ).mul( back.mul( thin ).mul( leafLight ).mul( light ) ).mul( shadowed ) );
-		const wp = positionLocal, hgt = smoothstep( 0, height, positionGeometry.y );
-		const sway = sin( time.mul( 1.1 ).add( wp.x.mul( 0.21 ) ).add( wp.z.mul( 0.17 ) ) ).mul( hgt ).mul( 0.012 * height );
-		const flutter = sin( time.mul( 2.6 ).add( wp.x.mul( 0.9 ) ).add( wp.y.mul( 1.7 ) ).add( wp.z.mul( 1.2 ) ) ).mul( flutterAmp );
-		m.positionNode = wp.add( vec3( sway.add( flutter ), flutter.mul( 0.5 ), sway.mul( 0.6 ).sub( flutter.mul( 0.7 ) ) ) );
-		return m;
-
-	};
-	const paintedM = ( map, rim = 0.2 ) => toon( { colorNode: texture( map, uv() ).rgb, rimStrength: rim } );
+	const paintedM = paintedMaterial; // (the pack's leaf cards: cardMaterial, above)
 	const needleM = crownMaterial( { low: 1.5, high: 11, needles: true } );
 
 	const cactusM = toon( { col: 0xffffff, rimStrength: 0.3 } );
@@ -897,7 +921,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		parts: [ { geo: kind.wood, mat: barkM }, { geo: kind.crown, mat: needleM, colors: needleColors, leaf: true } ]
 	} ) );
 	// near: the real trees in a ring around the player; far: impostors (forest.js)
-	const forest = createForest( { renderer, scene, kinds: forestKinds, half: HALF, ring: treeRing, impostors, gradientMap: GRADIENT, rim } );
+	const forest = createForest( { renderer, scene, kinds: forestKinds, half: HALF, ring: treeRing, tile: treeTile, impostors, gradientMap: GRADIENT, rim } );
 	// the trees and bushes (wood, leaves, shadow stand-ins, the impostors): the menu's "trees" switch (performance tests)
 	const treeMeshes = [ ...forest.meshes, ...forest.cards ];
 	if ( tex ) {
@@ -934,7 +958,16 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	const moss = smoothstep( 0.35, 0.75, normalWorld.y );
 	const rockDetail = tex ? detailMul( triplanar( tex.rock, positionWorld, normalWorld, 1 / 1.8 ), 0.8 ) : float( 1 );
 	const rockM = toon( { colorNode: snowNode( mix( color( 0x9a978c ), color( 0x7aa344 ), moss.mul( 0.8 ).mul( float( 1 ).sub( smoothstep( SNOW - 120, SNOW - 30, positionWorld.y ) ) ) ).mul( rockDetail ) ), rimStrength: 0.25 } ); // (no moss up high; snow above the snow line)
-	const rockMesh = instanced( rockG, rockM, rockSpots, ( t ) => { q.setFromEuler( new THREE.Euler( t.hue, t.rot, t.hue * 0.7 ) ); m4.compose( v.set( t.x, t.y - 0.25 * t.s, t.z ), q, sv.set( t.s * 1.3, t.s * 0.8, t.s ) ); } );
+	const placeRock = ( t ) => { q.setFromEuler( new THREE.Euler( t.hue, t.rot, t.hue * 0.7 ) ); m4.compose( v.set( t.x, t.y - 0.25 * t.s, t.z ), q, sv.set( t.s * 1.3, t.s * 0.8, t.s ) ); };
+	// the boulders and outcrops (scenery: never smashed) in one mesh; the smaller rocks, which players smash, in one a
+	// 1 km tile — the meshlet pipeline copies a mesh's every instance again when one changes (a rock smashed or grown
+	// back): a tile's few hundred, not every rock in the world (~40 ms)
+	const ROCK_TILE = 1024, SMASHABLE = 2.2;
+	const rockMesh = instanced( rockG, rockM, rockSpots.filter( ( t ) => t.s > SMASHABLE ), placeRock );
+	const rockTiles = new Map();
+	for ( const t of rockSpots ) if ( t.s <= SMASHABLE ) { const k = Math.floor( t.x / ROCK_TILE ) + ',' + Math.floor( t.z / ROCK_TILE ); if ( ! rockTiles.has( k ) ) rockTiles.set( k, [] ); rockTiles.get( k ).push( t ); }
+	const rockMeshes = [ rockMesh ];
+	for ( const list of rockTiles.values() ) { const m = instanced( rockG, rockM, list, placeRock ); list.forEach( ( t, i ) => { t.mesh = m; t.index = i; } ); rockMeshes.push( m ); }
 	// every rock collides as its own shape: the convex hull of its points as drawn (mover.js, physics.js make it when
 	// it's near), round its middle — not an upright cylinder (a wall up to 5 m, nothing to jump over, and small rocks
 	// had none). The entry's circle (x, z, r) is only for the coarse checks
@@ -956,7 +989,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 			return ( t.hull = a );
 
 		};
-		colliders.push( [ t.x, t.z, t.s, { at: [ t.x, t.y - 0.25 * t.s, t.z ], hull } ] );
+		colliders.push( t.col = [ t.x, t.z, t.s, { at: [ t.x, t.y - 0.25 * t.s, t.z ], hull } ] );
 
 	}
 
@@ -986,18 +1019,9 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	const bend = fy.mul( fy );
 	// wind from the middle up (the demo's tip / centre split as a curve), gusts travelling across the field
 	// (grassWind false: none — still grass and flowers, a lighter vertex shader: phones)
-	const swayAt = ( p ) => {
-
-		// (windStrength 0.15, a breeze: as it always was; a storm: blades flattened further and whipping)
-		const phase = windPhase.sub( p.x.mul( 0.3 ) ).sub( p.y.mul( 0.12 ) ), k = windStrength.sub( 0.15 ).max( 0 );
-		return sin( phase ).mul( k.mul( 0.2 ).add( 0.2 ) ).add( sin( phase.mul( 2.3 ).add( positionGeometry.x.mul( 9 ) ) ).mul( k.mul( 0.12 ).add( 0.05 ) ) ).add( k.mul( 0.3 ).add( 0.1 ) );
-
-	};
-
-	const SWAY = vec2( 0.93, 0.37 );
 	// colour from the field under the blade's ROOT: the pixel's place less the wind's push (else the colour slides
 	// along the blade as it sways — the field's 2 m mottle washing over the grass)
-	const root = grassWind ? positionWorld.xz.sub( SWAY.mul( swayAt( positionWorld.xz ) ).mul( bend ) ) : positionWorld.xz;
+	const root = grassWind ? positionWorld.xz.sub( SWAY.mul( grassSway( positionWorld.xz ) ).mul( bend ) ) : positionWorld.xz;
 	const field = fieldColor( texture( fineC, uvFine( root ) ).rgb, root );
 	const grassColor = mix( field.mul( 0.62 ), field.mul( 1.18 ), pow( fy, 1.3 ) );
 	// (the eye as a plain uniform: the pipeline also evaluates positionNode in its culling pass, which has no camera)
@@ -1022,7 +1046,50 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	// clearings (clearGrass: the camp's fire, tent, wall): up to four circles (x, z, radius; 0: none) the blades
 	// shrink away in, from 60 % of the radius out
 	const grassClears = [ 0, 1, 2, 3 ].map( () => uniform( new THREE.Vector3() ) );
-	const cleared = grassClears.reduce( ( a, c ) => a.mul( smoothstep( c.z.mul( 0.6 ), c.z.add( 0.001 ), distance( rootW, c.xy ) ) ), float( 1 ) );
+	// covered ground (coverGrass: what's built — foundations): a mask, 0.5 m a texel, over a 256 m window kept around
+	// the eye (redrawn as it moves 32 m, or the cover changes); a blade rooted under it shrinks away
+	const COVER_N = 512, COVER_M = 0.5, COVER_STEP = 32;
+	const coverData = new Uint8Array( COVER_N * COVER_N );
+	const coverTex = new THREE.DataTexture( coverData, COVER_N, COVER_N, THREE.RedFormat, THREE.UnsignedByteType );
+	coverTex.magFilter = coverTex.minFilter = THREE.LinearFilter;
+	coverTex.needsUpdate = true;
+	const uCoverAt = uniform( new THREE.Vector2( 1e7, 1e7 ) ); // (the window's corner, world x z)
+	let cover = [], coverAt = null;
+	const drawCover = () => {
+
+		coverData.fill( 0 );
+		const ox = uCoverAt.value.x, oz = uCoverAt.value.y;
+		for ( const c of cover ) {
+
+			const cs = Math.cos( c.rot ), sn = Math.sin( c.rot ), hx = c.hx + 0.1, hz = c.hz + 0.1, R = Math.hypot( hx, hz );
+			// (texels inside the window's edge only: the edge stays clear, and the clamped lookup beyond it too)
+			const i0 = Math.max( 1, Math.floor( ( c.x - R - ox ) / COVER_M ) ), i1 = Math.min( COVER_N - 2, Math.ceil( ( c.x + R - ox ) / COVER_M ) );
+			const j0 = Math.max( 1, Math.floor( ( c.z - R - oz ) / COVER_M ) ), j1 = Math.min( COVER_N - 2, Math.ceil( ( c.z + R - oz ) / COVER_M ) );
+			for ( let j = j0; j <= j1; j ++ ) for ( let i = i0; i <= i1; i ++ ) {
+
+				const dx = ox + ( i + 0.5 ) * COVER_M - c.x, dz = oz + ( j + 0.5 ) * COVER_M - c.z;
+				// (into the piece's frame: three's rotation.y)
+				if ( Math.abs( dx * cs - dz * sn ) <= hx && Math.abs( dx * sn + dz * cs ) <= hz ) coverData[ j * COVER_N + i ] = 255;
+
+			}
+
+		}
+		coverTex.needsUpdate = true;
+
+	};
+	const moveCover = ( pos, force = false ) => {
+
+		const cx = Math.round( pos.x / COVER_STEP ) * COVER_STEP, cz = Math.round( pos.z / COVER_STEP ) * COVER_STEP;
+		if ( ! force && coverAt && coverAt[ 0 ] === cx && coverAt[ 1 ] === cz ) return;
+		coverAt = [ cx, cz ];
+		uCoverAt.value.set( cx - COVER_N * COVER_M / 2, cz - COVER_N * COVER_M / 2 );
+		drawCover();
+
+	};
+	const coverUV = ( p ) => p.sub( uCoverAt ).div( COVER_N * COVER_M );
+	const coveredAt = ( p ) => texture( coverTex, coverUV( p ) ).level( 0 ).r;
+	const cleared = grassClears.reduce( ( a, c ) => a.mul( smoothstep( c.z.mul( 0.6 ), c.z.add( 0.001 ), distance( rootW, c.xy ) ) ), float( 1 ) )
+		.mul( float( 1 ).sub( smoothstep( 0.3, 0.7, coveredAt( rootW ) ) ) );
 	const grassSets = SETS.map( ( set ) => {
 
 		const geo = bladePatch( mulberry32( 5 ), PATCH, BLADES, set.from, set.to );
@@ -1038,7 +1105,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		m.normalNode = cameraViewMatrix.mul( vec4( 0, 1, 0, 0 ) ).xyz; // (up, in view space: see bladePatch)
 		// k: the blade's size, 0 (gone: a point) … 1 — the set's fade at the ring's edge times the thinning
 		const k = growOf( set ).mul( smoothstep( rank.mul( 0.8 ), rank.add( 0.001 ), keep ) ).mul( cleared );
-		const d = grassWind ? SWAY.mul( swayAt( wp.xz ) ).mul( bend ) : vec2( 0 );
+		const d = grassWind ? SWAY.mul( grassSway( wp.xz ) ).mul( bend ) : vec2( 0 );
 		const xz = rootW.add( positionGeometry.xz.sub( rootG ).mul( k.mul( widen ) ) ).add( d.mul( k ) );
 		// (a blade pushed far over bows: its tip drops, so a gale doesn't stretch it)
 		m.positionNode = vec3( xz.x, wp.y.sub( positionGeometry.y.mul( float( 1 ).sub( k ) ) ).sub( dot( d, d ).mul( 0.4 ).mul( k ) ), xz.y );
@@ -1057,12 +1124,14 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		flowerM = toon( { colorNode: vec4( t.rgb.mul( 1.1 ), t.a.mul( lod.mul( 0.3 ).add( 1 ) ) ), rimStrength: 0.15 } );
 		flowerM.alphaTest = 0.5;
 		flowerM.mrtNode = mrt( { normal: vec4( normalView, 1 ) } );
+		// (under what's built: sunk out of sight, into the ground)
+		const sink = vec3( 0, smoothstep( 0.3, 0.7, coveredAt( positionLocal.xz ) ).mul( - 1.5 ), 0 );
 		if ( grassWind ) {
 
-			const d = SWAY.mul( swayAt( positionLocal.xz ) ).mul( positionGeometry.y.mul( 0.9 ) );
-			flowerM.positionNode = positionLocal.add( vec3( d.x, 0, d.y ) );
+			const d = SWAY.mul( grassSway( positionLocal.xz ) ).mul( positionGeometry.y.mul( 0.9 ) );
+			flowerM.positionNode = positionLocal.add( vec3( d.x, 0, d.y ) ).add( sink );
 
-		}
+		} else flowerM.positionNode = positionLocal.add( sink );
 
 	}
 
@@ -1138,6 +1207,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	const update = ( pos ) => {
 
 		uEye.value.copy( pos );
+		moveCover( pos );
 		forest.update( pos, 68, viewHeight ); // (the trees' ring and impostors: every frame, it returns early)
 		const cx = Math.floor( pos.x / GCH ), cz = Math.floor( pos.z / GCH ), key = cx + ',' + cz;
 		if ( key === lastChunk ) return;
@@ -1225,16 +1295,51 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 
 	scene.traverse( ( o ) => { if ( o.isMesh && o.receiveShadow && o.material !== outerMat ) o.material.receivedShadowNode = cardShadow.has( o.material ) ? ( ( sh ) => ( s ) => s.mul( sh ) )( cardShadow.get( o.material ) ) : terrainShadowNode; } );
 
+	// ---- what can be cut down or smashed (worldstate.js, game.js): every tree, and the rocks up to a boulder's size —
+	// keyed by kind and index (the same on every machine: the lists come from the seed). setNodeGone hides one (its
+	// collider off: the movers, physics and paths are told by the game) or brings it back
+	const nodes = new Map();
+	broad.forEach( ( t, i ) => nodes.set( 'b' + i, { key: 'b' + i, kind: 'tree', x: t.x, y: t.y, z: t.z, s: t.s, r: 0.45 * t.s, hp: Math.round( 20 + 50 * t.s ), yield: Math.round( 3 + 4 * t.s ), t } ) );
+	conifer.forEach( ( t, i ) => nodes.set( 'c' + i, { key: 'c' + i, kind: 'tree', x: t.x, y: t.y, z: t.z, s: t.s, r: 0.45 * t.s, hp: Math.round( 20 + 50 * t.s ), yield: Math.round( 3 + 4 * t.s ), t } ) );
+	const rockMatrix = new THREE.Matrix4(), zeroMatrix = new THREE.Matrix4().makeScale( 0, 0, 0 );
+	rockSpots.forEach( ( t, i ) => {
+
+		if ( t.s > SMASHABLE ) return; // (boulders and outcrops stay: scenery)
+		nodes.set( 'r' + i, { key: 'r' + i, kind: 'rock', x: t.x, y: t.y, z: t.z, s: t.s, r: t.s, hp: Math.round( 30 + 40 * t.s ), yield: Math.max( 2, Math.round( 1 + 4 * t.s ) ), t } );
+
+	} );
+	const setNodeGone = ( key, gone ) => {
+
+		const n = nodes.get( key );
+		if ( ! n || !! n.t.gone === !! gone ) return false;
+		n.t.gone = !! gone;
+		if ( n.t.col ) n.t.col.off = !! gone;
+		if ( n.kind === 'tree' ) forest.setGone( n.t, !! gone );
+		else {
+
+			const mesh = n.t.mesh;
+			n.t.matrix ??= ( mesh.getMatrixAt( n.t.index, rockMatrix ), rockMatrix.toArray() );
+			mesh.setMatrixAt( n.t.index, gone ? zeroMatrix : rockMatrix.fromArray( n.t.matrix ) );
+			mesh.instanceMatrix.needsUpdate = true;
+
+		}
+		return true;
+
+	};
+
 	return {
+		nodes, setNodeGone, rockMesh,
 		scene, sun, time, treeMeshes, forest, colliders,
 		// (for the menu's benchmark)
 		wind: { strength: windStrength, phase: windPhase },
-		parts: { rocks: [ rockMesh ], grass: grassSets.map( ( s ) => s.mesh ), flowers: flowerSets }, heightAt, height: heightAt, deckAt, bioAt, half: HALF, size: WORLD, outer: OUTER, cell, update,
+		parts: { rocks: rockMeshes, grass: grassSets.map( ( s ) => s.mesh ), flowers: flowerSets }, heightAt, height: heightAt, deckAt, bioAt, half: HALF, size: WORLD, outer: OUTER, cell, update,
 		updateTerrainShadow, terrainShadowNode, 
 		spawn: { x: 1.5, z: 14, yaw: 0 },
 		get tufts() { return tuftsShown; },
 		/** a clearing in the grass (i: 0–3), r m round (x, z); r 0: none */
 		clearGrass: ( i, x, z, r ) => grassClears[ i ]?.value.set( x, z, r ),
+		/** ground covered (what's built): no grass or flowers there. rects: [ { x, z, rot, hx, hz } ] (rot: as three's rotation.y) */
+		coverGrass: ( rects ) => { cover = rects; if ( coverAt ) moveCover( { x: coverAt[ 0 ], z: coverAt[ 1 ] }, true ); },
 		maps: { fine, coarse }, // (the grids: the map, map.js)
 		trees: { broadleaf: broad, conifer }, // (where each tree stands: the map draws them)
 		counts: { broadleaf: broad.length, conifer: conifer.length, cacti: cacti.length, rocks: rockSpots.length, tiles: tileTotal, terrainTris, gridMs: tGrid, tilesMs: tTiles, ms: performance.now() - t0 }

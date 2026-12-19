@@ -15,6 +15,11 @@
 // somewhere near; a player who comes within AGGRO (alive, on the ground) is chased — along a path (pathfind.js) when
 // a straight hop isn't clear — until they're out of reach (LEASH). Close enough, it crouches (windup) and leaps at
 // them (lunge): touching them on the way is a hit. Hurt, it's knocked back and turns on whoever hit it.
+//
+// Buildings (pathfind.js): slimes hop onto low foundations and in through doorways, and go round walls. One that
+// can't reach its player at all (a base walled all round, the player inside) goes for the nearest piece in its
+// way instead (pieces.near): it leaps at it, and its blow damages the piece (pieces.hurt — worldstate.js; a piece
+// broken brings down what it held). None spawn near a building (pieces.base).
 
 export const SLIME_KINDS = [
 	//  name       hp  dmg  speed (m/s on a chasing hop)
@@ -36,7 +41,10 @@ const SAFE = 45, KEEP = 22;
 const SEARCHES = 3; // (path searches a tick, at most: the rest wait a tick)
 const EVENT_KEEP = 2.5; // (s: a hit stays in snapshots this long — everyone gets it once)
 
-export function createNpcs( { heightAt, pathfinder: pf, kindAt = () => 0, isNight = () => false, spawn = { x: 0, z: 0 }, rand = Math.random } ) {
+export function createNpcs( { heightAt: terrainAt, pathfinder: pf, kindAt = () => 0, isNight = () => false, spawn = { x: 0, z: 0 }, rand = Math.random, pieces = null } ) {
+
+	// (the ground they stand on: a building's foundation, or the terrain)
+	const heightAt = pf.heightAt ?? terrainAt;
 
 	const list = new Map(); // id → a slime (the authority's, stepped; a replica's: { …latest, samples })
 	let nextId = 1, seq = 0, time = 0, spawnT = 0, searches = 0;
@@ -59,6 +67,7 @@ export function createNpcs( { heightAt, pathfinder: pf, kindAt = () => 0, isNigh
 	const near = ( s, p, r ) => ( s.x - p.x ) ** 2 + ( s.z - p.z ) ** 2 < r * r;
 	const inCamp = ( x, z, r = KEEP ) => ( x - spawn.x ) ** 2 + ( z - spawn.z ) ** 2 < r * r;
 	const ok = ( x, z ) => ! inCamp( x, z ) && pf.walkable( x, z ); // (where one may be)
+	const okStep = ( s, x, z ) => ok( x, z ) && ( ! pf.step || pf.step( s.x, s.z, x, z ) ); // (and get to from where it is)
 
 	const hop = ( s, dx, dz, speed, D, H ) => {
 
@@ -109,7 +118,7 @@ export function createNpcs( { heightAt, pathfinder: pf, kindAt = () => 0, isNigh
 				if ( n < ( isNight() ? CAP_NIGHT : CAP_DAY ) ) {
 
 					const a = rand() * Math.PI * 2, r = SPAWN_MIN + rand() * ( SPAWN_MAX - SPAWN_MIN ), x = p.x + Math.sin( a ) * r, z = p.z + Math.cos( a ) * r;
-					const away = ps.every( ( o ) => ! near( { x, z }, o, SPAWN_MIN - 2 ) ) && ! inCamp( x, z, SAFE );
+					const away = ps.every( ( o ) => ! near( { x, z }, o, SPAWN_MIN - 2 ) ) && ! inCamp( x, z, SAFE ) && ! pieces?.base( x, z );
 					if ( away && ok( x, z ) ) make( kindAt( x, z ), x, z );
 
 				}
@@ -149,24 +158,32 @@ export function createNpcs( { heightAt, pathfinder: pf, kindAt = () => 0, isNigh
 			const K = SLIME_KINDS[ s.kind ], dist = T ? Math.hypot( T.x - s.x, T.z - s.z ) : Infinity;
 			switch ( s.st ) {
 
-				case ST.WINDUP: // crouched, facing them
-					if ( T ) s.yaw = Math.atan2( T.x - s.x, T.z - s.z );
+				case ST.WINDUP: // crouched, facing them (or the piece in its way)
+					if ( s.raid ) s.yaw = Math.atan2( s.raid.x - s.x, s.raid.z - s.z ); else if ( T ) s.yaw = Math.atan2( T.x - s.x, T.z - s.z );
 					if ( s.t >= WINDUP ) {
 
 						s.st = ST.LUNGE; s.t = 0; s.hitDone = false;
-						const tx = T ? T.x : s.x + Math.sin( s.yaw ), tz = T ? T.z : s.z + Math.cos( s.yaw );
+						const aim = s.raid ?? T;
+						const tx = aim ? aim.x : s.x + Math.sin( s.yaw ), tz = aim ? aim.z : s.z + Math.cos( s.yaw );
 						const d = Math.min( LUNGE_D, Math.max( 0.8, Math.hypot( tx - s.x, tz - s.z ) + 0.6 ) );
 						hop( s, tx - s.x, tz - s.z, d / LUNGE, LUNGE, 0.75 );
 
 					}
 					break;
 
-				case ST.LUNGE: // in the air at them: a touch is a hit (once)
+				case ST.LUNGE: // in the air at them: a touch is a hit (once); at a piece: its blow lands as it comes down
+					if ( s.raid ) {
+
+						if ( s.ph < 0 ) { pieces?.hurt( s.raid.id, Math.round( K.dmg * ( 0.7 + 0.3 * s.size ) ) ); s.raid = null; s.st = T ? ST.CHASE : ST.IDLE; s.t = 0; s.cd = COOLDOWN; s.rest = 0.5; }
+						break;
+
+					}
+					// (a touch: not through a wall)
 					if ( ! s.hitDone ) for ( const [ id, p ] of players ) {
 
 						if ( ! alive( p ) || p.fly ) continue;
 						const r = SLIME_R * s.size + 0.35, dy = s.y - p.y;
-						if ( Math.hypot( p.x - s.x, p.z - s.z ) < r && dy > - 0.6 && dy < 1.7 ) { s.hitDone = true; hitEvent( s, id, Math.round( K.dmg * ( 0.7 + 0.3 * s.size ) ) ); break; }
+						if ( Math.hypot( p.x - s.x, p.z - s.z ) < r && dy > - 0.6 && dy < 1.7 && ( ! pf.step || pf.step( s.x, s.z, p.x, p.z ) ) ) { s.hitDone = true; hitEvent( s, id, Math.round( K.dmg * ( 0.7 + 0.3 * s.size ) ) ); break; }
 
 					}
 					if ( s.ph < 0 ) { s.st = T ? ST.CHASE : ST.IDLE; s.t = 0; s.cd = COOLDOWN; s.rest = 0.35; }
@@ -178,10 +195,19 @@ export function createNpcs( { heightAt, pathfinder: pf, kindAt = () => 0, isNigh
 
 				case ST.CHASE:
 					if ( s.ph >= 0 || ( s.rest -= dt ) > 0 ) break;
-					if ( dist < ATTACK + 0.3 * s.size && s.cd <= 0 ) { s.st = ST.WINDUP; s.t = 0; s.yaw = Math.atan2( T.x - s.x, T.z - s.z ); break; }
+					if ( dist < ATTACK + 0.3 * s.size && s.cd <= 0 && pf.clear( s.x, s.z, T.x, T.z ) ) { s.st = ST.WINDUP; s.t = 0; s.yaw = Math.atan2( T.x - s.x, T.z - s.z ); break; }
 					{
 
 						const w = steer( s, T.x, T.z );
+						// (no way to them, or only to as near as it gets: a piece in the way, close by, is attacked)
+						// (or its hops keep stopping short against one: stuck at a corner, on a slope by a foundation)
+						if ( pieces && s.cd <= 0 && ( ! w || ( s.cut ?? 0 ) >= 3 || ( s.path && ! s.path.reached && Math.hypot( s.path.at( - 2 ) - s.x, s.path.at( - 1 ) - s.z ) < 1.2 ) ) ) {
+
+							const p = pieces.near( s.x, s.z, 2.4 );
+							if ( p ) { s.raid = p; s.cut = 0; s.st = ST.WINDUP; s.t = 0; s.yaw = Math.atan2( p.x - s.x, p.z - s.z ); break; }
+							if ( ( s.cut ?? 0 ) >= 3 ) { s.cut = 0; s.path = null; } // (nothing to break: look for another way)
+
+						}
 						if ( ! w ) { s.rest = 0.4; break; } // (no way: waits, and looks again)
 						const sp = K.speed / ( 0.6 + 0.4 * s.size );
 						// (a hop that doesn't overshoot them)
@@ -208,10 +234,10 @@ export function createNpcs( { heightAt, pathfinder: pf, kindAt = () => 0, isNigh
 			if ( s.ph >= 0 ) {
 
 				const nx = s.x + s.vx * dt, nz = s.z + s.vz * dt;
-				if ( ok( nx, nz ) ) { s.x = nx; s.z = nz; } else { s.vx = s.vz = 0; }
+				if ( okStep( s, nx, nz ) ) { s.x = nx; s.z = nz; } else { if ( s.vx || s.vz ) { s.cut = ( s.cut ?? 0 ) + 1; s.hopCut = true; } s.vx = s.vz = 0; } // (cut: hops stopped short, in a row)
 				s.ph = Math.min( 1, s.ph + dt / s.hopD );
 				s.y = heightAt( s.x, s.z ) + 4 * s.hopH * s.ph * ( 1 - s.ph );
-				if ( s.ph >= 1 ) { s.ph = - 1; s.vx = s.vz = 0; }
+				if ( s.ph >= 1 ) { s.ph = - 1; s.vx = s.vz = 0; if ( ! s.hopCut ) s.cut = 0; s.hopCut = false; }
 
 			} else s.y = heightAt( s.x, s.z );
 
@@ -224,7 +250,7 @@ export function createNpcs( { heightAt, pathfinder: pf, kindAt = () => 0, isNigh
 			const dx = s.x - p.x, dz = s.z - p.z, d = Math.hypot( dx, dz ), r = SLIME_R * s.size + 0.3;
 			if ( d >= r ) continue;
 			const ux = d > 1e-3 ? dx / d : Math.sin( s.yaw + Math.PI ), uz = d > 1e-3 ? dz / d : Math.cos( s.yaw + Math.PI ), k = Math.min( r - d, 6 * dt );
-			if ( ok( s.x + ux * k, s.z + uz * k ) ) { s.x += ux * k; s.z += uz * k; }
+			if ( okStep( s, s.x + ux * k, s.z + uz * k ) ) { s.x += ux * k; s.z += uz * k; }
 
 		}
 		// (apart from each other: overlapping slimes eased apart)
@@ -234,8 +260,8 @@ export function createNpcs( { heightAt, pathfinder: pf, kindAt = () => 0, isNigh
 			const a = L[ i ], b = L[ j ], dx = b.x - a.x, dz = b.z - a.z, d = Math.hypot( dx, dz ), r = SLIME_R * ( a.size + b.size );
 			if ( d >= r || d < 1e-4 ) continue;
 			const k = ( r - d ) / d * 0.25;
-			if ( ok( a.x - dx * k, a.z - dz * k ) ) { a.x -= dx * k; a.z -= dz * k; }
-			if ( ok( b.x + dx * k, b.z + dz * k ) ) { b.x += dx * k; b.z += dz * k; }
+			if ( okStep( a, a.x - dx * k, a.z - dz * k ) ) { a.x -= dx * k; a.z -= dz * k; }
+			if ( okStep( b, b.x + dx * k, b.z + dz * k ) ) { b.x += dx * k; b.z += dz * k; }
 
 		}
 
@@ -249,6 +275,7 @@ export function createNpcs( { heightAt, pathfinder: pf, kindAt = () => 0, isNigh
 		s.hp = Math.max( 0, s.hp - Math.min( 120, Math.max( 0, act.dmg ) ) );
 		const dir = Array.isArray( act.dir ) && act.dir.every( Number.isFinite ) ? act.dir : [ 0, 0 ];
 		const kb = Math.min( 12, Math.max( 0, act.kb ?? 4 ) );
+		s.raid = null;
 		if ( s.hp <= 0 ) { s.st = ST.DEAD; s.t = 0; s.ph = - 1; return; }
 		s.st = ST.HURT; s.t = 0; s.target = from;
 		hop( s, dir[ 0 ], dir[ 1 ], kb, 0.35, 0.35 + kb * 0.04 );

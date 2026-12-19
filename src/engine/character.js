@@ -847,7 +847,7 @@ const SLAM = { bend: 0.6, yaw: - 0.3, arm: 0.45, drop: 0.12 };
 		s.stroke += dt * ( 2.2 + s.swimMove * 2.4 );
 		s.crouch = damp( s.crouch, a.crouch ? 1 : 0, 12, dt );
 		// climbing: the clips' time by the way climbed (along the slope: up, down; across it: the up clip)
-		s.climbW = damp( s.climbW, a.climb ? 1 : 0, 7, dt );
+		s.climbW = damp( s.climbW, a.climb ? 1 : 0, a.climb ? 14 : 7, dt ); // (taking hold quickly: grabbed at once)
 		s.downW = damp( s.downW, a.down > 0 && ! C.die ? 1 : 0, 4, dt ); // (no death clip: tipped over instead)
 		if ( a.climb === 1 && C.climbUp && Math.abs( dyF ) < 2 ) {
 

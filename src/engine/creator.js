@@ -157,7 +157,9 @@ export function createCreator( { appearance, onClose = () => {}, onBase = null, 
 		get look() { return structuredClone( look ); },
 		setLook( l ) { look = appearance.apply( l ); save(); if ( ! panel.hidden ) render(); },
 		get open() { return ! panel.hidden; },
-		toggle( v = panel.hidden ) { if ( v ) render(); panel.hidden = ! v; if ( ! v ) onClose(); }
+		toggle( v = panel.hidden ) { if ( v ) render(); panel.hidden = ! v; if ( ! v ) onClose(); },
+		/** its panel taken away (the title's editor, before the game makes its own) */
+		dispose() { panel.remove(); }
 	};
 	return api;
 

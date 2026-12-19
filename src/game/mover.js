@@ -57,7 +57,7 @@ export async function createMover( { heightAt, obstacles, radius = 0.35, height 
 			const k = cellKey( ci + i, cj + j );
 			want.add( k );
 			if ( cells.has( k ) ) continue;
-			cells.set( k, ( grid.get( k ) ?? [] ).map( ( [ ox, oz, r, shape ] ) =>
+			cells.set( k, ( grid.get( k ) ?? [] ).filter( ( o ) => ! o.off ).map( ( [ ox, oz, r, shape ] ) =>
 				// (a rock: its own shape, world.js; else a trunk, a lantern: a tall cylinder)
 				world.createCollider( shape?.hull ? ( R.ColliderDesc.convexHull( shape.hull() ) ?? R.ColliderDesc.ball( r ) ).setTranslation( ...shape.at )
 					: R.ColliderDesc.cylinder( 3, r ).setTranslation( ox, heightAt( ox, oz ) + 2.5, oz ) ) ) );
@@ -66,6 +66,23 @@ export async function createMover( { heightAt, obstacles, radius = 0.35, height 
 		for ( const [ k, list ] of cells ) if ( ! want.has( k ) ) { for ( const c of list ) world.removeCollider( c, false ); cells.delete( k ); }
 
 	};
+
+	// (a tree cut down or grown back, a rock smashed: its cell made again, from what stands now)
+	const refresh = ( x, z ) => {
+
+		const k = cellKey( Math.floor( x / CELL ), Math.floor( z / CELL ) ), list = cells.get( k );
+		if ( list ) { for ( const c of list ) world.removeCollider( c, false ); cells.delete( k ); }
+
+	};
+	// what's built (building.js): solid boxes by key (a piece), until taken away
+	const statics = new Map();
+	const addStatic = ( key, boxes ) => {
+
+		removeStatic( key );
+		statics.set( key, boxes.map( ( b ) => world.createCollider( R.ColliderDesc.cuboid( ...b.h ).setTranslation( ...b.c ).setRotation( { x: b.q[ 0 ], y: b.q[ 1 ], z: b.q[ 2 ], w: b.q[ 3 ] } ) ) ) );
+
+	};
+	const removeStatic = ( key ) => { for ( const c of statics.get( key ) ?? [] ) world.removeCollider( c, false ); statics.delete( key ); };
 
 	// the things that move (crates, balls) and the other things to bump into: by key, placed each frame
 	const things = new Map(); // key → { collider, seen }
@@ -103,7 +120,7 @@ export async function createMover( { heightAt, obstacles, radius = 0.35, height 
 
 	return {
 
-		setThing, setPlayer,
+		setThing, setPlayer, refresh, addStatic, removeStatic,
 
 		/**
 		 * moves her (feet at x, y, z) by d ({ x, y, z }) as far as the things around her let her: where she ends up,

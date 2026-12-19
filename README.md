@@ -3,10 +3,17 @@
 The cel-shaded open world from [cel-forest](../cel-forest) turned into a game for up to 4 players, in the browser:
 peer-to-peer, with no game server, so it can be hosted as a static site (GitHub Pages).
 
-- **Start menu:** play solo, host a game, or join one with a code. A world seed is filled in at random (🎲 for
-  another); type any number or words instead, and the same seed always makes the same world. Every seed works: the
-  terrain always keeps the spawn a dry, gentle meadow (`test/seed.test.js` checks 300 random seeds). The host's
-  choices (voice chat, cheats, letting people in) are kept in the browser for next time.
+- **Title screen:** New game, Load game, Join game (with a code) and Character. Behind the menu is a small
+  hand-made clearing drawn with the game's own looks (toon shading, ink outlines, grade, grass, flowers, trees, the
+  campfire, fireflies, drifting clouds, a low sun with shafts through the trees): your character sits by the fire, and stands up and
+  turns to you when Character opens the editor (`src/ui/title-stage.js`; `?bg=0` leaves it out). It is kept small (the
+  scene at most 900 px tall, no AO), and the game goes on with its GPU device. While it, or a world, loads, a painted
+  sky in the same colours stands in (no black screen).
+- **New and load:** "Open to friends" (in both) hosts the world so friends can join with a code; left off, you play
+  solo, and can still open it later from the Players page. Cheats, open-or-not, voice chat and letting people in are
+  kept in the browser as your last choice. A new world's seed is filled in at random (🎲 for another); type any
+  number or words instead, and the same seed always makes the same world. Every seed works: the terrain always keeps
+  the spawn a dry, gentle meadow (`test/seed.test.js` checks 300 random seeds).
 - **Voice chat:** the host picks none, proximity (each voice comes from its character, panned and fading out by
   40 m) or global (everyone at full volume). Hold T (🎤 on a phone) to talk, or choose an open mic in Settings → Game,
   where there is also a voice volume. Each player can mute anyone in the Players page, and a 🎤 by a name shows who's
@@ -41,9 +48,12 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
   climbing cost stamina (out of it: a jog, no attacks or rolls, and you let go of a climb until it's back). Falls past
   6 m hurt. At no hit points you die (the death clip of the weapon in hand) and respawn at the camp; slimes never spawn within 45 m of it or go within 22 m. Cheats: `!slimes on|off|here`,
   `!heal`; URL `mobs=0` starts with none.
-- **Climbing:** bare-handed, push into a steep slope (from ~46°, before it gets too steep to walk at ~50°) and she takes hold: toward the slope
-  climbs up, away climbs down, sideways goes across; where it levels off she pulls herself over the top, and Space
-  lets go. Slopes are otherwise slower going from ~25° and can't be walked up past ~50°.
+- **Climbing:** push into a steep slope (from ~46°, before it gets too steep to walk at ~50°) and she takes hold:
+  toward the slope climbs up, away climbs down, sideways goes across. Where it levels off she pulls herself over the
+  top, and Space lets go. A weapon in hand is put away while she climbs and drawn again after; drawing one mid-climb
+  lets go. Buildings climb the same way: walls, a doorway's posts, foundations' sides and roofs. She can stand on a
+  wall's top or a roof, and build while climbing. Slopes are otherwise slower going from ~25° and can't be walked up
+  past ~50°.
 - **The time and weather for game code:** `env` (`src/game/environment.js`; `window.env` in the console) answers
   `env.isNight`, `env.period`, `env.moon.isFull`, `env.raining`, `env.storm`, `env.foggy`, `env.weather`, `env.wind`…, forecasts
   any time (`env.forecast( day, hour )`: the weather is worked out from the clock, so it is known ahead), and has
@@ -67,6 +77,49 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
 - **Chat:** press Enter (or tap 💬 on a phone) to type, Enter to send, Esc to close. Messages go straight to the other
   players over the peer-to-peer connections, and nothing stores them.
 - **Characters:** the creator's VRoid girl and boy bases (menu → Character). Your look is shown to the other players.
+- **Gathering:** hit a tree (with fists or a weapon) to cut it for logs, or a smaller rock to smash it for stone. Your
+  share comes as your blows land; whoever lands the last blow brings it down. Trees grow back after 3 minutes and
+  rocks after 4 (not while something is built over the spot). Press **I** for the inventory. Each player keeps their
+  own inventory.
+- **Building (B):** Palworld-style pieces on a 4 m grid. **B** opens the build menu: the pieces in groups, with their
+  costs, in wood or stone. Pick one and it's shown where you look, snapped to what is already built: blue where it can
+  go, red where it can't (with the reason why). Click to build it, **R** to turn it, the mouse wheel or **1–9, 0** for
+  another piece, **B** for the menu again, right click to stop, and hold **X** to take a piece down. Taking a piece down gives back what it cost, along with
+  anything that stood on it. **G** switches between wood and stone (stone costs the same count in stone, and is twice
+  as strong). **F** makes the piece you look at of the chosen material, giving back the old one's cost.
+  The menu has two tabs, **Building pieces** and **Furniture**, each piece shown by a picture of it (drawn from its
+  model a few seconds after loading). The bar at the bottom shows what you'd place ("Stone stairs").
+  - Furniture (table, chair, bed, shelf) doesn't snap: it goes where you look, on the ground or on a foundation, floor
+    or flat roof (turned square to it there), facing you; **R** turns it an eighth more. It's made of what it's made
+    of: no wood or stone choice. It can't go into a wall or other furniture, is solid to walk into, and comes down
+    (refunded) with the floor under it.
+  - A foundation needs clear ground (no tree, rock or other foundation in its way), no more than a 4 m drop under it,
+    and must be away from the camp.
+  - Walls, doorways and windows go on a foundation's edges or on other walls.
+  - A floor needs walls under it, and can reach one cell past a wall.
+  - A roof needs a foundation or floor under it, and rests on a wall along its low edge or a side (or reaches up to
+    two cells from a roof that does).
+  - A roof rises one storey (3 m) across its cell, so it runs from one wall's top to the next storey's. Press **R** to
+    lean it against a wall instead (its high edge at that wall's top), as for a porch.
+  - A gable (the triangle) goes on a wall's top and fills the space under a roof's side, sloping the same way. Higher
+    up a roof's side, stack walls and a gable.
+  - A flat roof goes on walls as a floor does, but as the top of a building (nothing is built on it).
+  - A door hangs in a doorway. **F** (the action key, which also sits you by the fire) opens or closes it for
+    everyone. Shut, slimes can't get through it, and they attack it instead.
+  - Stairs go on a foundation or a floor.
+  The one running the world checks every piece, so all players see the same buildings. Slimes can't walk through
+  walls (they path around them and through doorways). A slime walled away from you attacks the wall; enough hits
+  break it, and whatever it held comes down too. No slimes spawn within 30 m of a foundation.
+- **Shelter:** no rain falls under a roof or a floor, and no grass grows through a foundation.
+- **Saves:** kept in the browser's own files (OPFS; localStorage where the browser can't write them).
+  - Load game lists your worlds, newest first: play (or, open to friends, host) one, rename it (✏️) or delete it (🗑,
+    asked first). New game starts one with a name and a seed. Several worlds can share a seed.
+  - The world file holds its name, the buildings, the cut trees and rocks, and the day. Only the world's owner (solo,
+    or the host) saves it.
+  - Your inventory and where you stood are saved with the world; a guest's under the host's seed.
+  - Saves happen a few seconds after a change, every 30 s, when the tab is hidden and with `!save`. The title screen
+    lists the saved worlds. `?load=0` starts without the save. `!give wood 999`, `!give stone 50` (a cheat) fill your
+    inventory, and with a player ID from the Players page (`!give wood 999 X5S6`) theirs. With no amount, you get 1.
 
 ## Starting a new game from this
 
@@ -129,6 +182,12 @@ src/game/bodies.js     the shared crates and balls, drawn
 src/game/map.js        the map: painted from the world's grids; the minimap and the full map
 src/game/settings.js   the player's settings, kept in the browser (read like URL options)
 src/game/seed.js       world seeds: random, typed numbers or words
+src/game/building.js   building pieces and their rules: snapping, support, collapse, surfaces, creature nav
+src/game/build-view.js the pieces drawn, the ghost, build mode
+src/game/harvest.js    trees and rocks cut: hidden, felled, chips; the target of a blow
+src/game/inventory.js  what the player carries, the pickup popups, the bag (I)
+src/game/save.js       saves in OPFS (localStorage as the fallback)
+src/sim/worldstate.js  the shared buildings and cut trees/rocks: acts, regrowth, snapshots, saves
 src/net/transport.js   Netlib (and a same-browser loopback for tests)
 src/net/voice.js       voice chat over the players' WebRTC connections
 src/net/session.js     roster, admission, presence, authority terms and handovers
@@ -139,6 +198,8 @@ src/sim/physics.js     Rapier: bodies, streamed heightfield ground, player capsu
 src/ui/session-ui.js   party panel, join requests, toasts, "session over"
 src/ui/chat.js         text chat (lines starting with ! go to the game: commands)
 src/ui/game-menu.js    the game menu (Esc): resume, character, players, settings, controls, quit
+src/ui/title-stage.js  the title screen's campfire scene (and the character editor's stage there)
+src/engine/celpost.js  the outlines and final grade, shared by the game and the title scene
 src/engine/            cel-forest's world and character modules (world, terrain, trees, character, creator…)
 public/                models and textures (served as they are)
 ```

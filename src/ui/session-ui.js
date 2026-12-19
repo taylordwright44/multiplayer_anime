@@ -3,6 +3,8 @@
 // Players page (ui.panel is put there; Tab or the 👥 button call onPanel), join requests for the host (accept /
 // deny, and the tab's title flags them while it's in the background), toasts, and the "session over" screen.
 
+import { shortId } from '../net/shortid.js';
+
 const esc = ( s ) => String( s ).replace( /[&<>"]/g, ( c ) => ( { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' } )[ c ] );
 
 export function createSessionUI( { voice = () => null, onNotice = null, onOpen = null, onPanel = null, onLeave = () => location.assign( location.pathname ) } = {} ) {
@@ -67,7 +69,7 @@ export function createSessionUI( { voice = () => null, onNotice = null, onOpen =
 			const v = voice(), on = v && v.mode !== 'none';
 			const talking = on && ( m.id === s.me ? v.speaking : v.talking( m.id ) ) ? ' <span class="talking" title="talking">🎤</span>' : '';
 			const mute = on && m.id !== s.me ? `<button class="mute${ v.muted( m.id ) ? ' on' : '' }" data-id="${ esc( m.id ) }" title="${ v.muted( m.id ) ? 'unmute' : 'mute' } their voice">${ v.muted( m.id ) ? '🔇' : '🔈' }</button>` : '';
-			return `<div class="member"><span class="name">${ esc( m.name ) }${ m.id === s.ownerId ? ' <span class="host">host</span>' : '' }${ talking }</span><span class="state">${ state }${ runs }</span>${ mute }${ kick }</div>`;
+			return `<div class="member"><span class="name">${ esc( m.name ) } <span class="pid" title="player ID (for chat commands: !give wood 50 ${ shortId( m.id ) })">${ shortId( m.id ) }</span>${ m.id === s.ownerId ? ' <span class="host">host</span>' : '' }${ talking }</span><span class="state">${ state }${ runs }</span>${ mute }${ kick }</div>`;
 
 		} ).join( '' );
 		const html = `

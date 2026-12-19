@@ -115,7 +115,7 @@ async function party( n = 4, net = null ) {
 	const hub = new Hub( net );
 	const ps = [ ...'ABCD' ].slice( 0, n ).map( ( id ) => player( hub, id ) );
 	const [ A, ...rest ] = ps;
-	A.wire( await Session.host( { transport: A.t, name: 'A', seed: 42, now, visibility: A.visibility } ) );
+	A.wire( await Session.host( { transport: A.t, name: 'A', seed: 42, now, visibility: A.visibility, autoAccept: false } ) ); // (asking: the deny tests)
 	A.s.on( 'request', ( id ) => A.s.accept( id ) );
 	A.s.setReady();
 	for ( const p of rest ) {

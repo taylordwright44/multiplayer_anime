@@ -29,8 +29,11 @@ const VIEWS = 8;
  * @param {THREE.Texture} o.gradientMap — the toon bands (world.js)
  * @param {Function} [o.rim] — ( strength ) => the rim light's emissive node (world.js)
  * @param {boolean} [o.impostors=true] — false: every tree real (meshlets), all placed once; no ring, no bake
+ * @param {number} [o.tile=0] — without impostors: a kind's trees in a mesh per tile this many m across (0: one mesh a
+ *   kind). A tree cut down or grown back changes its mesh, which the meshlet pipeline copies whole again; measured
+ *   2026-12-19, tiles of 2 km (336 meshes) made a cut no smoother and cost ~0.5 ms a frame, so off
  */
-export function createForest( { renderer, scene, kinds, half, chunk = 48, ring = 3, cell = 192, gradientMap, rim = null, impostors = true } ) {
+export function createForest( { renderer, scene, kinds, half, chunk = 48, ring = 3, cell = 192, gradientMap, rim = null, impostors = true, tile = 0 } ) {
 
 	const q = new THREE.Quaternion(), up = new THREE.Vector3( 0, 1, 0 ), v = new THREE.Vector3(), sv = new THREE.Vector3(), m4 = new THREE.Matrix4();
 	const zero = new THREE.Matrix4().makeScale( 0, 0, 0 );
@@ -40,7 +43,7 @@ export function createForest( { renderer, scene, kinds, half, chunk = 48, ring =
 	const chunkOf = ( x ) => Math.floor( x / chunk ) - C0;
 
 	// ---- near: per kind, its trees by chunk; the meshes sized for the fullest ring
-	const meshes = [];
+	const allMeshes = [];
 	for ( const kind of kinds ) {
 
 		kind.dy ??= 0; kind.scale ??= 1;
@@ -48,6 +51,7 @@ export function createForest( { renderer, scene, kinds, half, chunk = 48, ring =
 		const counts = new Int32Array( CN * CN );
 		for ( const t of kind.list ) {
 
+			t.fk = kind; // (its kind: the parts, for game.js drawing a felled tree)
 			const cx = chunkOf( t.x ), cz = chunkOf( t.z ), key = cz * CN + cx;
 			counts[ key ] ++;
 			let a = kind.byChunk.get( key );
@@ -64,7 +68,21 @@ export function createForest( { renderer, scene, kinds, half, chunk = 48, ring =
 		for ( let z = 0; z + n <= CN; z ++ ) for ( let x = 0; x + n <= CN; x ++ ) capacity = Math.max( capacity, S[ ( z + n ) * W + x + n ] - S[ z * W + x + n ] - S[ ( z + n ) * W + x ] + S[ z * W + x ] );
 		if ( CN < n || ! impostors ) capacity = Math.max( capacity, kind.list.length );
 
-		kind.meshes = kind.parts.map( ( part ) => {
+		// the slots trees are drawn in: a group of meshes (one per part), its trees in slots, the free ones listed.
+		// With impostors one group, the ring; without, a group per tile, every tree placed once
+		if ( impostors && CN >= n ) kind.group = makeGroup( kind, capacity );
+		else {
+
+			const tiles = new Map();
+			for ( const t of kind.list ) { const k = tile > 0 ? Math.floor( t.x / tile ) + ',' + Math.floor( t.z / tile ) : '0'; if ( ! tiles.has( k ) ) tiles.set( k, [] ); tiles.get( k ).push( t ); }
+			kind.tiles = [ ...tiles.values() ].map( ( list ) => { const g = makeGroup( kind, list.length ); for ( const t of list ) t.g = g; g.list = list; return g; } );
+
+		}
+
+	}
+	function makeGroup( kind, capacity ) {
+
+		const meshes = kind.parts.map( ( part ) => {
 
 			const mesh = new THREE.InstancedMesh( part.geo, part.mat, capacity );
 			for ( let i = 0; i < capacity; i ++ ) mesh.setMatrixAt( i, zero );
@@ -74,58 +92,99 @@ export function createForest( { renderer, scene, kinds, half, chunk = 48, ring =
 			mesh.frustumCulled = false;
 			if ( kind.name && ! part.shadowOnly ) mesh.name = part.leaf ? kind.name : '';
 			scene.add( mesh );
-			meshes.push( mesh );
+			allMeshes.push( mesh );
 			return mesh;
 
 		} );
+		return { meshes, slots: [], free: [], n: 0 };
 
 	}
 
 	let lastKey = null;
 	const center = { x: 1e9, z: 1e9 };
+	const ZERO = zero.toArray( new Float32Array( 16 ) );
+	// a tree into slot i of a group's meshes (its matrix worked out once, then kept: refilling the ring is copying)
+	const arraysOf = ( g ) => g.meshes.map( ( m ) => m.instanceMatrix.array );
+	const colorsOf = ( g, kind ) => g.meshes.map( ( m, k ) => ( kind.parts[ k ].colors ? m.instanceColor.array : null ) );
+	const place = ( g, kind, t, arrs, cols, i ) => {
+
+		if ( ! t.m ) {
+
+			q.setFromAxisAngle( up, t.rot );
+			t.m = m4.compose( v.set( t.x, t.y + kind.dy * t.s, t.z ), q, sv.setScalar( kind.scale * t.s ) ).toArray( new Float32Array( 16 ) );
+
+		}
+		for ( let k = 0; k < arrs.length; k ++ ) {
+
+			arrs[ k ].set( t.m, i * 16 );
+			if ( cols[ k ] ) { t.tint ??= tint( kind.parts[ k ].colors, t.hue ); t.tint.toArray( cols[ k ], i * 3 ); }
+
+		}
+		g.slots[ i ] = t; t.si = i;
+
+	};
+	const updated = ( g, colors ) => { for ( const m of g.meshes ) { m.instanceMatrix.needsUpdate = true; if ( colors && m.instanceColor ) m.instanceColor.needsUpdate = true; } };
+	// a group filled with these trees (those not cut down)
+	const fill = ( g, kind, trees ) => {
+
+		const arrs = arraysOf( g ), cols = colorsOf( g, kind );
+		let i = 0;
+		for ( const t of trees ) if ( ! t.gone ) place( g, kind, t, arrs, cols, i ++ );
+		// (the slots past the last one used: zero — only those filled last time need it)
+		for ( const a of arrs ) for ( let j = i; j < ( g.filled ? g.n : a.length / 16 ); j ++ ) a.set( ZERO, j * 16 );
+		g.slots.length = i; g.n = i; g.free = []; g.filled = true;
+		updated( g, true );
+
+	};
+	// a tree cut down or grown back: only its slot changes (cut: zero, and the slot free; back: a free slot, or the
+	// next — or, with none, the ring filled again)
+	const setInGroup = ( t, gone ) => {
+
+		const kind = t.fk, g = t.g ?? kind.group;
+		if ( ! g?.filled ) return;
+		const arrs = arraysOf( g );
+		if ( gone ) {
+
+			if ( g.slots[ t.si ] !== t ) return;
+			for ( const a of arrs ) a.set( ZERO, t.si * 16 );
+			g.slots[ t.si ] = null; g.free.push( t.si );
+			updated( g, false );
+			return;
+
+		}
+		if ( g === kind.group ) { const cx = chunkOf( t.x ), cz = chunkOf( t.z ); if ( Math.abs( cx - center.x ) > ring || Math.abs( cz - center.z ) > ring ) return; } // (out of the ring)
+		const i = g.free.length ? g.free.pop() : g.n < arrs[ 0 ].length / 16 ? g.n ++ : - 1;
+		if ( i < 0 ) { fillRing( center.x, center.z ); return; }
+		place( g, kind, t, arrs, colorsOf( g, kind ), i );
+		updated( g, true );
+
+	};
 	const fillRing = ( pcx, pcz ) => {
 
 		for ( const kind of kinds ) {
 
-			let i = 0;
-			const arrs = kind.meshes.map( ( m ) => m.instanceMatrix.array );
-			const cols = kind.meshes.map( ( m, k ) => ( kind.parts[ k ].colors ? m.instanceColor.array : null ) );
+			if ( ! kind.group ) continue;
+			const trees = [];
 			for ( let dz = - ring; dz <= ring; dz ++ ) for ( let dx = - ring; dx <= ring; dx ++ ) {
 
 				const cx = pcx + dx, cz = pcz + dz;
 				if ( cx < 0 || cz < 0 || cx >= CN || cz >= CN ) continue;
 				const list = kind.byChunk.get( cz * CN + cx );
-				if ( ! list ) continue;
-				for ( const t of list ) {
-
-					q.setFromAxisAngle( up, t.rot );
-					m4.compose( v.set( t.x, t.y + kind.dy * t.s, t.z ), q, sv.setScalar( kind.scale * t.s ) );
-					for ( let k = 0; k < arrs.length; k ++ ) {
-
-						m4.toArray( arrs[ k ], i * 16 );
-						if ( cols[ k ] ) { t.tint ??= tint( kind.parts[ k ].colors, t.hue ); t.tint.toArray( cols[ k ], i * 3 ); }
-
-					}
-
-					i ++;
-
-				}
+				if ( list ) for ( const t of list ) trees.push( t );
 
 			}
-
-			for ( const a of arrs ) for ( let j = i; j < a.length / 16; j ++ ) zero.toArray( a, j * 16 );
-			for ( const m of kind.meshes ) { m.instanceMatrix.needsUpdate = true; if ( m.instanceColor ) m.instanceColor.needsUpdate = true; }
+			fill( kind.group, kind, trees );
 
 		}
 
 	};
 
+	for ( const kind of kinds ) for ( const g of kind.tiles ?? [] ) fill( g, kind, g.list ); // (tiles: every tree, for good)
+
 	// without impostors: every tree placed once (the whole map as one ring)
 	if ( ! impostors ) {
 
-		const all = Math.ceil( CN / 2 ), mid = Math.floor( CN / 2 );
-		const r0 = ring; ring = all; fillRing( mid, mid ); ring = r0;
-		return { meshes, cards: [], update() {} };
+		return { meshes: allMeshes, cards: [], update() {}, setGone( t, gone ) { t.gone = gone; setInGroup( t, gone ); } };
 
 	}
 
@@ -262,8 +321,10 @@ export function createForest( { renderer, scene, kinds, half, chunk = 48, ring =
 		g.index = quad.index; g.setAttribute( 'position', quad.attributes.position );
 		const tpos = new Float32Array( list.length * 4 ), tdata = new Float32Array( list.length * 4 ), tcol = new Float32Array( list.length * 3 );
 		let minY = Infinity, maxY = - Infinity;
+		const tposAttr = new THREE.InstancedBufferAttribute( tpos, 4 );
 		list.forEach( ( [ t, k, kind ], i ) => {
 
+			t.card = { attr: tposAttr, i };
 			tpos.set( [ t.x, t.y, t.z, t.s * kind.scale ], i * 4 );
 			tdata.set( [ t.rot, k, 0, 0 ], i * 4 );
 			const leafPart = kind.parts.find( ( p ) => p.colors );
@@ -271,7 +332,7 @@ export function createForest( { renderer, scene, kinds, half, chunk = 48, ring =
 			minY = Math.min( minY, t.y ); maxY = Math.max( maxY, t.y + 30 );
 
 		} );
-		g.setAttribute( 'tpos', new THREE.InstancedBufferAttribute( tpos, 4 ) );
+		g.setAttribute( 'tpos', tposAttr );
 		g.setAttribute( 'tdata', new THREE.InstancedBufferAttribute( tdata, 4 ) );
 		g.setAttribute( 'tcol', new THREE.InstancedBufferAttribute( tcol, 3 ) );
 		g.instanceCount = list.length;
@@ -288,7 +349,16 @@ export function createForest( { renderer, scene, kinds, half, chunk = 48, ring =
 
 
 	return {
-		meshes, cards, colorAtlas, normalAtlas,
+		meshes: allMeshes, cards, colorAtlas, normalAtlas,
+		// a tree cut down (gone) or grown back: out of the near ring, its card shrunk to nothing (or back)
+		setGone( t, gone ) {
+
+			t.gone = gone;
+			// (its card: that one value uploaded — the cards are plain draws, which take update ranges — not all of them)
+			if ( t.card ) { t.card.attr.array[ t.card.i * 4 + 3 ] = gone ? 0 : t.s * t.fk.scale; t.card.attr.addUpdateRange( t.card.i * 4 + 3, 1 ); t.card.attr.needsUpdate = true; }
+			if ( lastKey !== null ) setInGroup( t, gone );
+
+		},
 		update( pos, fovY = 68, height = 1080 ) {
 
 			const pcx = chunkOf( pos.x ), pcz = chunkOf( pos.z ), key = pcx + ',' + pcz;
