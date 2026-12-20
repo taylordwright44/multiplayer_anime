@@ -27,7 +27,7 @@ export const SKILLS = {
 		keys: '<kbd>Click</kbd> grab / set down · <kbd>F</kbd> throw · <kbd>Wheel</kbd> nearer, further',
 		desc: 'A beam that takes hold of a crate, a ball or a barrel where you point: it follows your aim. Click again to set it down, F to throw it — hard enough to hurt.' },
 	orb: { weapon: 'magic', name: 'Rolling Orb', icon: '🔮', level: 1, mana: 15, drain: 1, cd: 1, clip: null,
-		keys: '<kbd>Click</kbd> in / out · <kbd>Space</kbd> bounce · <kbd>Z</kbd> dash',
+		keys: '<kbd>Click</kbd> in / out · <kbd>Space</kbd> jump · <kbd>Z</kbd> dash',
 		desc: 'A ball of glass round you that rolls and bounces: steer it, roll down hills as fast as they take you, bounce off what you hit, skim across water — and no fall hurts you in it.' },
 	lances: { weapon: 'magic', name: 'Ice Lances', icon: '❄️', level: 2, mana: 16, cd: 1.2, clip: 0,
 		desc: 'Five shards of ice in a fan: deadly up close, a spray at range.' },

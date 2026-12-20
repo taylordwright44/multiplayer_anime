@@ -202,9 +202,12 @@ export async function createMover( { heightAt, obstacles, radius = 0.35, height 
 			const hit = world.castShape( { x, y, z }, { x: 0, y: 0, z: 0, w: 1 }, d, shape, 0, 1, false, undefined, undefined, me, undefined,
 				( c ) => ! thingHandles.has( c.handle ) || players.has( c.handle ) );
 			if ( ! hit ) return null;
+			// (the way out of what it hit: the contact's normal, turned against the way it was going — measured, Rapier's
+			// normal1 here points out of the obstacle, not out of the ball as its docs read; taken by the motion, either way)
 			const n = hit.normal1, l = Math.hypot( n.x, n.y, n.z );
-			if ( ! ( l > 0.5 ) ) return null; // (no way out of it to be had: let it through)
-			return { t: Math.max( 0, Math.min( 1, hit.time_of_impact ) ), n: { x: - n.x / l, y: - n.y / l, z: - n.z / l } };
+			if ( ! ( l > 0.5 ) ) return null;
+			const k = ( n.x * d.x + n.y * d.y + n.z * d.z ) > 0 ? - 1 / l : 1 / l;
+			return { t: Math.max( 0, Math.min( 1, hit.time_of_impact ) ), n: { x: n.x * k, y: n.y * k, z: n.z * k } };
 
 		},
 

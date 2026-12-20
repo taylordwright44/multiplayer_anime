@@ -2435,8 +2435,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// crates, dummies and creatures about (hurt by how fast it hits them), and skims over water. She runs inside it,
 	// upright; no fall hurts her while she's in it. Space bounces it, Z (her dodge) dashes it; a click lets her out
 	// (from there, she falls as usual). Its ball is drawn for everyone from her pose (orb), turned by how it moved
-	const ORB = { r: 0.95, g: 20, drive: 15, driveTop: 14, air: 0.25, top: 50, e: 0.5, eMin: 3, wall: 0.45, jump: 8, dash: 12, drag: 0.12, water: 1.2 };
-	const orb = { on: false, c: new THREE.Vector3(), v: new THREE.Vector3(), q: new THREE.Quaternion(), w: new THREE.Vector3(), space: false, contact: false, n: new THREE.Vector3( 0, 1, 0 ), knocked: new Map(), seen: new Map(), stuck: 0 };
+	const ORB = { r: 0.95, g: 20, drive: 15, driveTop: 14, air: 0.25, top: 50, e: 0.6, eMin: 2.5, wall: 0.75, jump: 9.5, coyote: 0.18, dash: 12, drag: 0.12, water: 1.2 };
+	const orb = { on: false, c: new THREE.Vector3(), v: new THREE.Vector3(), q: new THREE.Quaternion(), w: new THREE.Vector3(), space: false, contact: false, n: new THREE.Vector3( 0, 1, 0 ), knocked: new Map(), seen: new Map(), air: 0, jumpT: 0 };
 	const oN = new THREE.Vector3(), oT = new THREE.Vector3(), oD = new THREE.Vector3(), oQ = new THREE.Quaternion(), UP = new THREE.Vector3( 0, 1, 0 );
 	// (its floor: the ground as she'd stand on it — the water's top where it's deep — and which way that faces)
 	const orbFloor = ( x, z, y, n ) => {
@@ -2485,9 +2485,18 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		if ( a.down > 0 || player.fly || a.weapon !== 'magic' || ! vitals.useMana( SKILLS.orb.drain * dt ) ) { orbOut(); return; }
 		const amount = Math.min( 1, Math.hypot( wx, wz ) );
 		if ( mover ) placeThings();
-		// (Space: a bounce, off whatever it's on)
+		// (Space: a jump — up, leaning off what it's on — if it's touched down in the last moment; held, the next as it lands)
 		const space = player.keys.has( 'Space' );
-		if ( space && ! orb.space && orb.contact ) orb.v.addScaledVector( orb.n, ORB.jump * Math.sqrt( pstats.jump ) );
+		orb.air = orb.contact ? 0 : orb.air + dt;
+		if ( space && ( ! orb.space || orb.contact ) && orb.air < ORB.coyote && orb.jumpT <= 0 ) {
+
+			oT.copy( orb.n ).multiplyScalar( 0.35 ).add( UP ).normalize();
+			const vn = orb.v.dot( oT );
+			orb.v.addScaledVector( oT, Math.max( 0, ORB.jump * Math.sqrt( pstats.jump ) - Math.max( vn, 0 ) ) - Math.min( vn, 0 ) );
+			orb.air = ORB.coyote; orb.jumpT = 0.25; orb.contact = false;
+
+		}
+		orb.jumpT -= dt;
 		orb.space = space;
 		const n = Math.max( 1, Math.ceil( dt * 120 ) ), h = dt / n;
 		let contact = false;
@@ -2508,13 +2517,14 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			if ( v.length() > ORB.top ) v.setLength( ORB.top );
 			// (its step, through what stands: off it if it hits)
 			oD.copy( v ).multiplyScalar( h );
-			const hit = mover && orb.stuck < 0.25 ? mover.roll( c.x, c.y, c.z, oD, R, i === 0 ) : null;
-			orb.stuck = hit && hit.t < 0.02 ? orb.stuck + h : Math.max( 0, orb.stuck - h * 0.5 ); // (held in place a while: through it, once)
+			const hit = mover ? mover.roll( c.x, c.y, c.z, oD, R, i === 0 ) : null;
 			if ( hit && hit.t < 1 ) {
 
 				c.addScaledVector( oD, Math.max( 0, hit.t - 0.02 ) );
 				const vn = v.x * hit.n.x + v.y * hit.n.y + v.z * hit.n.z;
 				if ( vn < 0 ) { v.x -= ( 1 + ORB.wall ) * vn * hit.n.x; v.y -= ( 1 + ORB.wall ) * vn * hit.n.y; v.z -= ( 1 + ORB.wall ) * vn * hit.n.z; }
+				if ( hit.t < 0.02 ) c.x += hit.n.x * 0.01, c.y += hit.n.y * 0.01, c.z += hit.n.z * 0.01; // (touching already: eased off it)
+				if ( - vn > 4 && i === 0 ) skillFx.blinkTrail( c.x - hit.n.x * R, c.y - hit.n.y * R - 0.8, c.z - hit.n.z * R, 0, 0 ); // (a hard knock: motes off it)
 
 			} else c.add( oD );
 			c.x = THREE.MathUtils.clamp( c.x, - lim, lim ); c.z = THREE.MathUtils.clamp( c.z, - lim, lim );
@@ -3171,7 +3181,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		[ 'left thumb', 'move (push further: run)' ], [ '⤒', 'jump' ], [ '✊', 'punch / attack' ], [ '⛨', 'block (hold)' ], [ '🗡️', 'next weapon' ], [ '↻', 'dodge roll' ], [ '⤓', 'crouch' ],
 		[ '👁', 'third / first person' ], [ 'right side', 'look around' ], [ '💬', 'chat' ], [ '🎤', 'push to talk (hold)' ], [ '👥', 'players' ], [ 'minimap', 'the full map' ], [ '☰', 'this menu' ]
 	] : [
-		[ 'W A S D', 'move' ], [ 'Shift', 'run' ], [ 'Space', 'jump' ], [ 'C', 'crouch (hold)' ], [ 'Z', 'dodge roll (magic: a blink)' ], [ 'left click', 'punch / attack (in the air with the greatsword: a jumping slash; magic: the spell picked; Telekinesis: grab / set down, F throws, the wheel nearer / further; Rolling Orb: in / out, Space bounces, Z dashes)' ], [ 'mouse wheel', 'pick a skill of the weapon held (magic: its spells; greatsword: its arts)' ],
+		[ 'W A S D', 'move' ], [ 'Shift', 'run' ], [ 'Space', 'jump' ], [ 'C', 'crouch (hold)' ], [ 'Z', 'dodge roll (magic: a blink)' ], [ 'left click', 'punch / attack (in the air with the greatsword: a jumping slash; magic: the spell picked; Telekinesis: grab / set down, F throws, the wheel nearer / further; Rolling Orb: in / out, Space jumps, Z dashes)' ], [ 'mouse wheel', 'pick a skill of the weapon held (magic: its spells; greatsword: its arts)' ],
 		[ 'right click', 'block (hold; magic: aim — bolts go to the crosshair)' ], [ 'E', 'weapon wheel (hold, point, let go; a tap: the next one)' ], [ '1 2 3 4', 'fists, sword & shield, greatsword, magic' ], [ 'Q', 'lock on (Q again: let go; a flick of the mouse: the next target)' ], [ 'V', 'third / first person' ], [ 'F', 'action: open or close a door, sit by the fire / stand up, sleep in a bed (at night; everyone in bed: morning); nothing here, with the greatsword: its skill' ], [ 'B', 'build: the build menu (then click: place, R: turn, wheel: piece, G: wood / stone, F: make the piece looked at of that, X held: take down, B: the menu, right click: stop)' ], [ 'I', 'inventory: items, equipment, skills, character (level, attributes)' ], [ 'K', 'skills book' ], [ 'M', 'the map' ], [ 'T', 'push to talk (hold)' ], [ 'Enter', 'chat' ], [ 'Tab', 'players' ], [ 'Esc', 'this menu' ]
 	];
 	for ( const [ k, what ] of keyRows ) {

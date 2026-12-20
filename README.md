@@ -65,8 +65,8 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
   - *Rolling Orb*, as a monkey ball: click and she's inside a ball of glass that rolls under its own weight —
     downhill as fast as the hill takes it (up to 50 m/s) — steered with the keys the way the camera looks. It bounces
     on hard landings and off trees, rocks, buildings and players, bowls crates, dummies and creatures over (hurting
-    creatures by how fast it hits them), and skims across water; no fall hurts her inside it. **Space** bounces,
-    **Z** dashes, a click lets her out. 15 mana, then 1 a second. Everyone sees the ball (it's in her pose).
+    creatures by how fast it hits them), and skims across water; no fall hurts her inside it. It's a bouncy ball:
+    it rebounds off what it hits rather than stopping. **Space** jumps it (~2 m), **Z** dashes, a click lets her out. 15 mana, then 1 a second. Everyone sees the ball (it's in her pose).
   - *Telekinesis*, as a physics gun: click to take hold of the crate, ball or barrel under the crosshair (within
     ~18 m); a beam runs from her raised hand to it, the camera goes over her shoulder, and it floats where you aim,
     following you. The wheel brings it nearer or pushes it further while it's held; click again to set it down, **F**
