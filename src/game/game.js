@@ -19,7 +19,8 @@
 //      view=1 (the sun-shaft mask)  cheats=1 (solo: cheats allowed)
 // Settings chosen in the game menu are kept in the browser under these same names (settings.js); the URL wins.
 // Keys: WASD move, Shift run, Space jump, C crouch, Z dodge roll, left click punch (or a weapon's attack), right click
-// (held) block, Q lock on, E (held) the weapon wheel, 1–3 a weapon
+// (held) block (magic: aim), Q lock on, E (held) the weapon wheel, 1–4 a weapon, mouse wheel a skill (F: a blade's;
+// magic: a click), I the inventory (items, equipment, skills, character), K the skills book
 // (lockon.js; the training dummy ahead of the spawn: dummy.js), V third /
 // first person, M minimap, Enter chat, Tab players, Esc the menu (Map: the full map). Cheats (allowed by the host): chat commands, !help — flying
 // (Space / C up / down, Shift fast), the time of day and its speed, the day (the moon's phase), fog, the weather.
@@ -41,7 +42,7 @@ import { createHeroLight, HERO_LAYER, HERO_SHADOW_LAYER } from '../engine/heroli
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
 import { createWorld, sunDirUniform, sunColorUniform, skyZenithUniform, skyHorizonUniform, SEA, cloudsOn, cloudCover, leafLight, cloudField, CLOUD_ALT, CLOUD_EDGE, windStrength, windPhase } from '../engine/world.js';
-import { createSim, startingBodies } from '../sim/sim.js';
+import { createSim, startingBodies, SLEEP } from '../sim/sim.js';
 import { connect } from '../net/coop.js';
 import { createVoice } from '../net/voice.js';
 import { Session } from '../net/session.js';
@@ -52,6 +53,7 @@ import { WEAPONS, REACH } from '../engine/weapons.js';
 import { createBodiesView } from './bodies.js';
 import { createDebris } from './barrels.js';
 import { createSlamFx } from './slamfx.js';
+import { createMagic, BOLT as magicBolt } from './magic.js';
 import { createFireflies, firefliesAt, createMeteors } from './nightfx.js';
 import { createRain } from './rain.js';
 import { createSkybar } from '../ui/skybar.js';
@@ -72,9 +74,12 @@ import { createGameMenu } from '../ui/game-menu.js';
 import { loadParams, saveSetting, clearSettings } from './settings.js';
 import { saved } from './name.js';
 import { paintMap, createMinimap, createFullMap } from './map.js';
-import { createLayout, PIECES, PIECE_TYPES, boxesOf, quatOf, ROOF_RISE, FLAT_T, costOf } from './building.js';
+import { createLayout, PIECES, PIECE_TYPES, boxesOf, quatOf, ROOF_RISE, FLAT_T, costOf, axesOf } from './building.js';
 import { createWorldState } from '../sim/worldstate.js';
 import { createInventory, ITEMS } from './inventory.js';
+import { createProgress, xpFor } from './progress.js';
+import { createSkills, SKILLS } from './skills.js';
+import { createSkillFx, FISSURE, CRESCENT } from './skillfx.js';
 import { shortId } from '../net/shortid.js';
 import { createHarvest } from './harvest.js';
 import { createBuildView } from './build-view.js';
@@ -317,7 +322,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const camera = new THREE.PerspectiveCamera( 68, cfg.width / cfg.height, 0.5, cfg.far );
 	// the other players, and the shared crates and balls (once the simulation is made, below)
 	// (their punches reach the training dummies on my screen too)
-	const avatars = createAvatars( { scene, renderer, sun, baseModel, toon, onPunch: ( x, z, yaw, A, h, id ) => theirBlow( x, z, yaw, A, h, id ), onSlam: ( x, z, yaw, P ) => theirSlam( x, z, yaw, P ) } );
+	const avatars = createAvatars( { scene, renderer, sun, baseModel, toon, onPunch: ( x, z, yaw, A, h, id ) => theirBlow( x, z, yaw, A, h, id ), onSlam: ( x, z, yaw, P, id ) => theirSlam( x, z, yaw, P, id ), reachOf: ( P ) => tkReachOf( P ) } );
 	let dummies = null; // (dummy.js: made with the world's bodies, below)
 	let slimes = null; // (slimes.js: the creatures as drawn)
 	let bodiesView = null;
@@ -689,7 +694,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const hostVoice = () => { try { return JSON.parse( saved( 'world' ) )?.voice ?? 'proximity'; } catch { return 'proximity'; } };
 	const openToFriends = async () => {
 
-		const s = await Session.host( { transport: new NetlibTransport(), name, look: loadLook(), seed, config: { physics: true, cheats: soloCheats, voice: hostVoice() } } );
+		const s = await Session.host( { transport: new NetlibTransport(), name, look: loadLook(), seed, config: { physics: true, cheats: soloCheats, pvp: false, voice: hostVoice() } } );
 		sim.stop(); // (the session decides who runs it: me, as soon as I'm ready — at once)
 		attach( s );
 		s.setReady();
@@ -707,7 +712,11 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const debris = createDebris( scene, world.heightAt );
 	sim.onBreak = ( e ) => debris.breakBarrel( e, e.dir );
 	// the inventory (what I carry: inventory.js), the trees and rocks as cut (harvest.js), building (build-view.js)
-	const inv = createInventory();
+	// (my level and attributes, my skills: progress.js, skills.js — the book's pages, inventory.js)
+	const progress = createProgress();
+	let pstats = progress.stats;
+	const skills = createSkills( { progress } );
+	const inv = createInventory( { progress, skills } );
 	// (something that stood in the way gone or back — a tree, a rock: the movers, the shared physics and the creatures'
 	// paths take it in)
 	const obstacleChanged = ( x, z, r = 1 ) => {
@@ -717,7 +726,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 	};
 	const harvest = createHarvest( { scene, world, ws, onObstacle: obstacleChanged } );
-	const bv = createBuildView( { scene, layout, ws, inv } );
+	const bv = createBuildView( { scene, layout, ws, inv, tex: world.tex } );
 	// a piece's solid boxes for my movement: walls and the like whole; a foundation only below its top (walked onto
 	// from low ground; its top and a floor's are surfaces: groundAt), stairs not at all (a ramp: groundAt)
 	const moverBoxes = ( p ) => {
@@ -768,6 +777,17 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		return true;
 
 	};
+	// a tree cut through or a rock broken at once (the Crescent Wave, the Fissure): down for everyone (worldstate.js
+	// 'harvest', fell), all its logs or stone left to me
+	const breakNode = ( n, dx, dz, y ) => {
+
+		act( { type: 'harvest', key: n.key, dmg: n.hp, fell: 1, dir: [ + dx.toFixed( 3 ), + dz.toFixed( 3 ) ] } );
+		const share = mine.get( n.key ) ?? { d: 0, g: 0 };
+		if ( n.yield > share.g ) inv.add( ITEM_OF[ n.kind ], n.yield - share.g );
+		mine.set( n.key, { d: n.hp, g: n.yield } );
+		harvest.chips( n.x, Math.max( y, n.y + 0.6 ), n.z, n.kind === 'rock' ? 'stone' : 'wood', 12, 0.13, 3.5 );
+
+	};
 	// what comes back to me from the world's runner: a piece it wouldn't build (paid for: given back), pieces I took down
 	let seenRefund = 0;
 	const takeRefunds = () => {
@@ -812,6 +832,9 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const slamFx = createSlamFx( scene, world.heightAt );
 	const fireflies = createFireflies( scene, world );
 	const slamBurst = ( x, z ) => slamFx.burst( x, z, [ camera.position.x, camera.position.y, camera.position.z ] );
+	// magic's spells (anyone's): the circles, bolts, bursts and novas (magic.js; what they do: the weapons, below)
+	const magic = createMagic( scene, { heightAt: world.heightAt } );
+	const skillFx = createSkillFx( scene, { heightAt: world.heightAt, chips: ( ...c ) => harvest.chips( ...c ), partGrass: world.partGrass } );
 	// a training dummy (a punching bag) by the crates ahead of the spawn: the same place for everyone
 	dummies = createDummies( scene, world.heightAt, [ { x: world.spawn.x + 2.6, z: world.spawn.z - 7.5 } ] );
 	slimes = createSlimes( scene, world.heightAt );
@@ -964,7 +987,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		// the moves (character.js poses them): crouch (C held, or the touch button), a dodge roll (Z: s left of it,
 		// its direction), punches (left click: s since it began, which fist), a block (right button held)
 		act: { crouch: false, crouchToggle: false, roll: 0, rollT: 0.62, rx: 0, rz: 0, punch: - 1, punchT: 0.36, side: 1, block: false, stun: 0,
-			weapon: 'fists', combo: 0, strike: - 1, hit: - 1, lastAttack: - 9, plunge: - 1, plRate: 0, plState: null, plT: null, slam: 0, climb: 0, climbPitch: 0, climbT: 0, down: 0, downT: 0, dieV: 0, sit: 0, sitT: 0 }, airT: 0, climb: null, peakY: null };
+			weapon: 'fists', combo: 0, strike: - 1, hit: - 1, lastAttack: - 9, plunge: - 1, plRate: 0, plState: null, plT: null, slam: 0, climb: 0, climbPitch: 0, climbT: 0, down: 0, downT: 0, dieV: 0, sit: 0, sitT: 0, sleep: 0, aim: false, at: null, skill: '', sat: null, blink: 0, tk: 0 }, airT: 0, climb: null, peakY: null };
 	// swimming: in water deeper than this (m), she floats there (her feet this far down), not wading
 	const SWIM_DEPTH = 1.3;
 	const STUN = 1.0; // (s: after a hard landing)
@@ -995,6 +1018,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	if ( playerSave ) {
 
 		inv.load( playerSave.inv );
+		progress.load( playerSave.progress );
+		skills.load( playerSave.skills );
 		const P = playerSave.pos;
 		if ( P && Number.isFinite( P.x ) && Number.isFinite( P.z ) && ! q.has( 'pos' ) && Math.abs( P.x ) < world.half - 10 && Math.abs( P.z ) < world.half - 10 ) {
 
@@ -1004,9 +1029,21 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		}
 
 	}
+	// (what the attributes make of her: her bars' maxima, her speed, her blows; the level under the bars)
+	const statsChanged = () => {
+
+		pstats = progress.stats;
+		vitals.setStats( pstats ); vitals.setLevel( progress.level, progress.xp / progress.need );
+		playerDirty = true;
+		if ( inv.open ) inv.refresh();
+
+	};
+	progress.onChange = statsChanged;
+	skills.onChange = () => { playerDirty = true; if ( inv.open ) inv.refresh(); };
+	statsChanged(); playerDirty = false;
 	const saveNow = async () => {
 
-		const now = Date.now(), jobs = [ saves.write( 'player-' + slot, { v: 1, savedAt: now, inv: inv.toJSON(), pos: { x: + player.x.toFixed( 2 ), y: + player.y.toFixed( 2 ), z: + player.z.toFixed( 2 ), yaw: + player.yaw.toFixed( 3 ) } } ) ];
+		const now = Date.now(), jobs = [ saves.write( 'player-' + slot, { v: 1, savedAt: now, inv: inv.toJSON(), progress: progress.toJSON(), skills: skills.toJSON(), pos: { x: + player.x.toFixed( 2 ), y: + player.y.toFixed( 2 ), z: + player.z.toFixed( 2 ), yaw: + player.yaw.toFixed( 3 ) } } ) ];
 		if ( owner() ) jobs.push( saves.write( 'world-' + slot, { v: 1, name: worldName || `World ${ seed }`, seed, savedAt: now, clock: { hour: sim.clock.hour, day: sim.clock.day }, ws: ws.save( sim.tick ) } ) );
 		playerDirty = false;
 		return ( await Promise.all( jobs ) ).every( Boolean );
@@ -1061,7 +1098,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	let EYE = hero ? hero.eyeHeight : 1.65;
 	// the camera: third person (behind her, orbiting with the mouse, pulled in where the ground is in the way) or
 	// first person (her eyes; she's then seen only by her shadow). V switches; URL cam=1 starts in first person
-	let thirdPerson = hero !== null && q.get( 'cam' ) !== '1', camDist = 3.6, frameDt = 1 / 60, camLift = 0, camClose = 0, camShoulder = 0, camIn = 0;
+	let thirdPerson = hero !== null && q.get( 'cam' ) !== '1', camDist = 3.6, frameDt = 1 / 60, camLift = 0, camClose = 0, camShoulder = 0, camIn = 0, camAim = 0;
 	const CAM_DIST = 3.8, CAM_TILT = 0.2;
 	const eyeAt = new THREE.Vector3(), eyeOff = new THREE.Vector3(), tmpV = new THREE.Vector3(); // (first person: frame())
 	let CAM_HEIGHT = hero ? hero.eyeHeight + 0.05 : 1.5; // (looking a little down on her, over the grass)
@@ -1160,14 +1197,14 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		if ( stunned ) a.crouch = false;
 		const fighting = a.block || a.punch >= 0;
 		// (running costs stamina: out of breath, a jog until it's back)
-		const wantRun = ( k.has( 'ShiftLeft' ) || k.has( 'ShiftRight' ) || ( st?.run ?? false ) ) && ! a.crouch;
+		const wantRun = ( k.has( 'ShiftLeft' ) || k.has( 'ShiftRight' ) || ( st?.run ?? false ) ) && ! a.crouch && ! a.aim; // (aiming: a walk)
 		const run = wantRun && ! vitals.exhausted, jog = wantRun && vitals.exhausted;
 		// (swinging a weapon: slower still — the swing carries her a step, not a run)
 		const swinging = ( a.punch >= 0 || a.plunge >= 0 ) && a.weapon !== 'fists';
 		// on foot: walking 2 m/s, running 9.9 — holding a weapon, a run of 6.5 (its packs' run: no sprint with a blade);
 		// blocking, a guarded walk (1.8) or run (4.5)
 		const armed = a.weapon !== 'fists';
-		const foot = a.block ? ( run ? 4.5 : 1.8 ) : ( run ? ( armed ? 6.5 : 9.9 ) : jog ? 4 : 2 ) * ( swinging ? 0.4 : fighting ? 0.7 : 1 );
+		const foot = ( a.block ? ( run ? 4.5 : 1.8 ) : ( run ? ( armed ? 6.5 : 9.9 ) : jog ? 4 : 2 ) * ( swinging ? 0.4 : fighting ? 0.7 : 1 ) ) * pstats.speed; // (agility: progress.js)
 		const speed = player.fly ? ( run ? 160 : 20 ) : player.swim ? ( run ? 4 : 2.4 ) : a.crouch ? 1.2 : foot;
 		if ( a.punch >= 0 ) {
 
@@ -1191,7 +1228,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		if ( a.roll > 0 ) {
 
 			// rolling: its own direction, a burst easing off; the keys wait
-			const v = 8 * ( 1 - 0.65 * ( 1 - a.roll / a.rollT ) );
+			const v = ( a.blink ? BLINK.v * ( 1 - 0.5 * ( 1 - a.roll / a.rollT ) ) : 8 * ( 1 - 0.65 * ( 1 - a.roll / a.rollT ) ) ) * pstats.roll;
 			mx = a.rx * v * dt; mz = a.rz * v * dt;
 			a.roll = Math.max( 0, a.roll - dt );
 
@@ -1239,7 +1276,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		} else {
 
-			if ( player.onGround && ! player.swim && a.roll <= 0 && ! stunned && ! downed && ! ( a.sit > 0 ) && a.plunge < 0 && k.has( 'Space' ) && vitals.use( COST.jump ) ) { player.vy = 5.8; player.onGround = false; }
+			if ( player.onGround && ! player.swim && a.roll <= 0 && ! stunned && ! downed && ! ( a.sit > 0 ) && a.plunge < 0 && k.has( 'Space' ) && vitals.use( COST.jump ) ) { player.vy = 5.8 * Math.sqrt( pstats.jump ); player.onGround = false; }
 			player.vy -= 16 * dt;
 			// the step: through what's around her (mover.js: slides along it, steps up onto it, stands on it)
 			let onThing = false;
@@ -1326,9 +1363,12 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		return g;
 
 	};
+	let blockHeld = false; // (the right button / guard held: moves.block)
 	const startClimb = ( sx = player.x, sz = player.z ) => {
 
 		const a = player.act, C = player.climb = { sx, sz, ux: 0, uz: 1, pitch: 0, t: 0, top: null, space: player.keys.has( 'Space' ), stowed: null };
+		// (no guard, aim or blow on the wall: dropped as she takes hold)
+		a.block = false; a.aim = false; a.at = null; a.punch = - 1; a.strike = - 1;
 		// (a weapon in hand: put away while she climbs, drawn again when she's done)
 		if ( a.weapon !== 'fists' ) { C.stowed = a.weapon; equip( 'fists' ); }
 		const ox = player.x, oy = player.y, oz = player.z;
@@ -1389,6 +1429,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		const a = player.act, C = player.climb;
 		player.climb = null; a.climb = 0; a.climbPitch = 0; a.climbT = 0;
 		if ( C?.stowed ) equip( C.stowed ); // (what she had in hand, back)
+		if ( blockHeld ) moves.block( true ); // (the right button still held: the guard (or the aim) up again)
 		if ( letGo ) player.grabWait = 0.5; // (no grabbing the same wall again at once: airGrab)
 		if ( letGo && C ) { player.x -= C.ux * 0.35; player.z -= C.uz * 0.35; player.vy = 1.5; player.onGround = false; } // (pushed off a little, falling)
 		else { player.y = groundAt( player.x, player.z, player.y ); player.vy = 0; player.onGround = true; }
@@ -1479,28 +1520,78 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	};
 
 	const wheel = createWheel( { onPick: ( w ) => equip( w ) } );
-	const BLOW = { fists: 0, sword: 3.2, greatsword: 4.6 }; // (m/s: how hard a blow knocks you: shove.js)
+	// the dodge roll's time (s); magic's blink instead (an Elden Ring "Bloodhound's Step" sort of dodge): T s, starting at
+	// v m/s and easing to half — ~5.5 m (agility: further), untouchable throughout as a roll is, and unseen
+	const ROLL_T = 0.62, BLINK = { t: 0.26, v: 28 };
+	// (each frame: her hidden while she blinks, its bursts and mist; the others' blinks the same, from their poses)
+	const blinkSeen = new Map();
+	const blinkStep = () => {
+
+		const one = ( key, obj, on, x, y, z, dx, dz ) => {
+
+			const was = blinkSeen.get( key ) ?? false;
+			if ( on !== was ) { skillFx.blink( x, y, z ); blinkSeen.set( key, on ); }
+			if ( on ) skillFx.blinkTrail( x, y, z, dx, dz );
+			if ( obj ) obj.visible = ! on;
+
+		};
+		const a = player.act;
+		if ( a.blink && ! ( a.roll > 0 ) ) a.blink = 0;
+		if ( hero ) one( 'me', hero.object, !! a.blink, player.x, player.y, player.z, a.rx, a.rz );
+		for ( const [ id, av ] of avatars.avatars ) {
+
+			const P = coop?.players.get( id )?.pose;
+			if ( ! av.hero || ! P ) continue;
+			one( id, av.hero.object, !! ( P.act?.blink && P.act.roll > 0 ), P.x, P.y, P.z, 0, 0 );
+
+		}
+
+	};
+	const BLOW = { fists: 1.6, sword: 3.2, greatsword: 4.6, magic: 0 }; // (m/s: how hard a blow knocks you: shove.js; magic's: SPELL)
 	const equip = ( w ) => {
 
 		const a = player.act;
 		if ( ! WEAPONS.includes( w ) || w === a.weapon ) return;
-		a.weapon = w; a.punch = - 1; a.strike = - 1; a.combo = 0; a.plunge = - 1; a.plState = null;
+		a.weapon = w; a.punch = - 1; a.strike = - 1; a.combo = 0; a.plunge = - 1; a.plState = null; a.aim = false; a.at = null; a.skill = ''; a.sat = null;
 		wheel.current = w;
-		document.querySelector( '#touch .weapon' )?.replaceChildren( w === 'fists' ? '🗡️' : '✊' );
+		document.querySelector( '#touch .weapon' )?.replaceChildren( { fists: '🗡️', sword: '⚔️', greatsword: '🔮', magic: '✊' }[ w ] ); // (the next one's)
+
+	};
+	let boltQueued = 0; // (a click for a bolt while the last was still leaving her hand: when — fired once it has, if soon)
+	const boltQueue = () => {
+
+		const a = player.act;
+		if ( ! boltQueued ) return;
+		if ( performance.now() / 1000 - boltQueued > 0.45 || a.weapon !== 'magic' ) { boltQueued = 0; return; }
+		if ( a.punch < 0 || a.punch >= a.strike + 0.05 ) attack();
 
 	};
 	const attack = () => {
 
 		const a = player.act;
+		if ( tk.id !== null ) { tkDrop(); return; } // (telekinesis: a click again sets it down)
 		if ( ! hero || player.fly || player.swim || player.climb || a.roll > 0 || a.stun > 0 || a.hit >= 0 && a.hit < 0.4 || a.plunge >= 0 ) return;
-		if ( a.down > 0 || a.sit > 0 || vitals.exhausted ) return;
+		const spell = a.weapon === 'magic'; // (magic: mana, not stamina — the spell picked on the wheel: skills.js)
+		if ( a.down > 0 || a.sit > 0 || ( vitals.exhausted && ! spell ) ) return;
 		if ( ! player.onGround && player.airT > 0.05 && startPlunge() ) { vitals.use( COST.plunge ); return; } // (in the air: the jumping slash)
+		if ( spell && skills.current( 'magic' ) === 'telekinesis' ) { if ( a.down <= 0 && a.sit <= 0 ) tkGrab(); return; }
+		if ( spell && ( skills.current( 'magic' ) ?? 'bolt' ) !== 'bolt' ) { startSkill( skills.current( 'magic' ) ); return; }
 		const now = performance.now() / 1000;
-		if ( a.punch >= 0 ) { if ( a.punch < a.punchT * 0.7 ) return; a.lastAttack = now; } // (late in a swing: the next one, at once)
-		if ( ! vitals.use( COST[ a.weapon ] ) ) return;
-		a.combo = now - a.lastAttack < 0.6 ? ( a.combo + 1 ) % 3 : 0;
+		boltQueued = 0;
+		if ( a.punch >= 0 ) {
+
+			// (late in a swing — a bolt: once it's gone — the next one, at once; a bolt asked for sooner: kept till then)
+			if ( a.punch < ( spell && ! a.skill ? a.strike + 0.05 : a.punchT * 0.7 ) ) { if ( spell && ! a.skill ) boltQueued = now; return; }
+			a.lastAttack = now;
+
+		}
+		// (a blade's combo: three blows, the last the harder; magic's bolts: one hand, then the other — the nova is a spell of its own)
+		const combo = a.skill ? 0 : now - a.lastAttack < 0.6 ? ( a.combo + 1 ) % ( spell ? 2 : 3 ) : 0;
+		if ( spell ? ! vitals.useMana( SKILLS.bolt.mana ) : ! vitals.use( COST[ a.weapon ] ) ) return;
+		a.combo = combo; a.skill = ''; a.sat = null;
 		const { T, strike } = hero.attackTiming( a.weapon, a.combo );
 		a.punch = 0; a.punchT = T; a.strike = strike;
+		if ( a.weapon === 'magic' ) windup( 'me', hero, a.combo, strike, () => player );
 
 	};
 	// the jumping slash (the greatsword's, attacking in the air): its clip (character.js plungeTiming) up to the
@@ -1512,7 +1603,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		const a = player.act, T = a.weapon === 'greatsword' ? hero.plungeTiming( 'greatsword' ) : null;
 		if ( ! T ) return false;
-		a.plT = T; a.plunge = T.start; a.plState = 'up'; a.punch = - 1; a.strike = - 1;
+		a.plT = T; a.plunge = T.start; a.plState = 'up'; a.punch = - 1; a.strike = - 1; a.skill = ''; a.sat = null;
 		player.vy = Math.max( player.vy, 3 ); // (a lift into it)
 		return true;
 
@@ -1559,6 +1650,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		const px = player.x + fx * PLUNGE.at, pz = player.z + fz * PLUNGE.at;
 		a.slam ++;
 		slamBurst( px, pz );
+		world.gust( px, pz, 1, 8.5 ); // (the grass blown flat around it)
+		if ( a.skill === 'fissure' ) skillCast( 'me', hero, 'fissure', player, null ); // (the Fissure: the slam splits the ground)
 		dummies?.punch( player.x, player.z, y, PLUNGE.at + PLUNGE.reach, 0, 3 );
 		// (the slimes in the blast: hurt and thrown, most at the middle)
 		for ( const v of npcView ) {
@@ -1567,7 +1660,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			const dx = v.x - px, dz = v.z - pz, d = Math.hypot( dx, dz );
 			if ( d > PLUNGE.blast + slimes.radius * v.size ) continue;
 			const f = 1 - Math.min( 1, d / PLUNGE.blast );
-			act( { type: 'hurt', id: v.id, dmg: Math.round( 18 + 32 * f ), dir: d > 0.05 ? [ dx / d, dz / d ] : [ fx, fz ], kb: 5 + 6 * f } );
+			act( { type: 'hurt', id: v.id, dmg: Math.round( ( 18 + 32 * f ) * pstats.melee ), dir: d > 0.05 ? [ dx / d, dz / d ] : [ fx, fz ], kb: 5 + 6 * f } );
 			slimes.flash( v.id );
 
 		}
@@ -1585,15 +1678,17 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		}
 
 	};
-	const theirSlam = ( x, z, yaw, P ) => {
+	const theirSlam = ( x, z, yaw, P, id = null ) => {
 
 		const px = x + Math.sin( yaw ) * PLUNGE.at, pz = z + Math.cos( yaw ) * PLUNGE.at;
 		slamBurst( px, pz );
+		world.gust( px, pz, 1, 8.5 );
+		if ( P.act?.skill === 'fissure' ) skillCast( id ?? 'them', null, 'fissure', P, null );
 		dummies?.punch( x, z, yaw, PLUNGE.at + PLUNGE.reach, 0, 3 );
 		const a = player.act;
 		let dx = player.x - px, dz = player.z - pz;
 		const d = Math.hypot( dx, dz );
-		if ( player.fly || a.roll > 0 || d > PLUNGE.blast || Math.abs( player.y - P.y ) > 1.6 ) return;
+		if ( ! pvpOn() || player.fly || a.roll > 0 || d > PLUNGE.blast || Math.abs( player.y - P.y ) > 1.6 ) return;
 		dx /= d || 1; dz /= d || 1;
 		const my = hero?.yaw ?? player.yaw + Math.PI;
 		const blocked = a.block && ( - dx * Math.sin( my ) - dz * Math.cos( my ) ) > 0.4;
@@ -1601,12 +1696,13 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		const inReach = d <= PLUNGE.reach + 0.3, sp = inReach ? 5.5 : 2 + 2.5 * ( 1 - ( d - PLUNGE.reach ) / ( PLUNGE.blast - PLUNGE.reach ) );
 		shoves.hit( dx, dz, sp * ( blocked ? 0.4 : 1 ) );
 		if ( ! blocked && inReach ) { a.hit = 0; a.punch = - 1; a.strike = - 1; }
+		hurtByPlayer( id, ( 18 + 32 * Math.max( 0, 1 - d / PLUNGE.blast ) ) * powerOf( id, 'pw' ), blocked );
 
 	};
 
 	// blows on the slimes (sim/npcs.js: the authority's word on their hit points; here at once, a flash): those in
 	// front of the swinger, within reach and a wide arc, about level — damage, and how hard it knocks them back (m/s)
-	const DMG = { fists: 7, sword: 15, greatsword: 26 }, KB = { fists: 3.5, sword: 4.5, greatsword: 7 };
+	const DMG = { fists: 7, sword: 15, greatsword: 26, magic: 0 }, KB = { fists: 3.5, sword: 4.5, greatsword: 7, magic: 0 }; // (magic's: SPELL)
 	const pendingHits = []; // (a fist's blow lands a moment after it's thrown)
 	const hitSlimes = ( x, y, z, yaw, reach, dmg, kb ) => {
 
@@ -1633,6 +1729,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 			if ( e.n <= hitSeen ) continue;
 			top = Math.max( top, e.n );
+			// (a creature defeated that I helped defeat: its experience — progress.js)
+			if ( e.kill ) { if ( hitSeen >= 0 && Array.isArray( e.by ) && e.by.includes( myId() ) ) gainXp( xpFor( e.hp ) ); continue; }
 			if ( hitSeen < 0 || e.to !== myId() ) continue; // (the first look: what was before I came, not mine)
 			const a = player.act;
 			if ( a.down > 0 || player.fly || a.roll > 0 ) continue;
@@ -1673,6 +1771,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const toggleSit = () => {
 
 		const a = player.act;
+		if ( a.sleep ) { getUp(); return; }
 		if ( a.sit === 2 ) { a.sit = 3; a.sitT = 0; return; }
 		if ( ! canSit() ) return;
 		let dx = player.x - camp.fire.x, dz = player.z - camp.fire.z;
@@ -1690,7 +1789,19 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		const k = player.keys, st = player.stick;
 		const moving = [ 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'Space' ].some( ( c ) => k.has( c ) ) || ( st && Math.hypot( st.x, st.y ) > 0.3 );
 		// (knocked about, out of hit points, flying: up at once)
-		if ( a.down > 0 || player.fly || shoves.speed > 1.5 ) { a.sit = 0; a.sitT = 0; return; }
+		if ( a.down > 0 || player.fly || shoves.speed > 1.5 ) { if ( a.sleep ) getUp( false ); a.sit = 0; a.sitT = 0; return; }
+		// (in bed: kept on it; moving or jumping gets her up, and so does the morning, once she's slept)
+		if ( a.sleep ) {
+
+			const B = player.bed;
+			if ( ! B || ! layout.pieces?.get( B.id ) ) { getUp( false ); return; } // (the bed taken down under her)
+			player.x = B.x; player.z = B.z; player.y = B.y; player.vy = 0; player.onGround = true;
+			if ( moving ) getUp();
+			else if ( B.slept && ! sleepHours() ) getUp();
+			else if ( sleepHours() ) B.slept = B.slept || everyoneAsleep();
+			return;
+
+		}
 		if ( a.sit === 1 ) {
 
 			const S = player.seat, f = THREE.MathUtils.smoothstep( a.sitT, 0, 0.5 );
@@ -1716,10 +1827,83 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		return best;
 
 	};
+	// beds (building.js 'bed'): F by one, at night, lies her down on it; everyone in a bed and it's night, and after a
+	// few seconds whoever runs the world makes it morning (sim.js SLEEP), the screen going dark meanwhile. Moving, F
+	// or the morning gets her up, beside it. Lying is a kind of sitting (act.sit 2: no moving, blows, guard or rolls;
+	// resting heals) with act.sleep set: character.js lays her down (its sleep clip, else the backward death's end)
+	// (m: how near to get in; where her root goes — this far toward the foot and to her left, at this height over the
+	// bed's foot: the lying pose (the backward death's end) puts her hips 0.83 m behind it, 0.17 m right and 0.1 m up,
+	// so they come to the mattress's middle, her head on the pillow)
+	const BED = { near: 2.3, foot: 0.73, side: 0.17, top: 0.5 };
+	const sleepHours = () => hour >= SLEEP.from || hour < SLEEP.until;
+	const bedNear = () => {
+
+		const a = player.act;
+		if ( player.climb || player.fly || player.swim || a.sit > 0 || a.down > 0 || ! hero ) return null;
+		let best = null, bd = BED.near;
+		for ( const p of layout.near( player.x, player.z, 2.5 ) ) {
+
+			if ( p.type !== 'bed' || Math.abs( p.y - player.y ) > 1.2 ) continue;
+			const d = Math.hypot( p.x - player.x, p.z - player.z );
+			if ( d < bd ) { bd = d; best = p; }
+
+		}
+		return best;
+
+	};
+	// (everyone in the world in a bed: me and the others as their poses say)
+	const inBeds = () => {
+
+		let n = 1, asleep = player.act.sleep ? 1 : 0;
+		for ( const [ , p ] of coop?.players ?? [] ) { if ( ! p.pose || p.left ) continue; n ++; if ( p.pose.act?.sleep ) asleep ++; }
+		return { n, asleep };
+
+	};
+	const everyoneAsleep = () => { const b = inBeds(); return b.asleep === b.n; };
+	const goToBed = ( bed ) => {
+
+		const a = player.act;
+		if ( ! sleepHours() ) { chat.system( 'You can only sleep at night' ); return; }
+		// (the bed's middle, a little toward its foot — she lies back toward the pillow, its local −z — facing the foot)
+		const fx = Math.sin( bed.rot ), fz = Math.cos( bed.rot ); // (its local +z: three's rotation.y, building.js; local +x: ( fz, −fx ))
+		player.bed = { id: bed.id, x: bed.x + fx * BED.foot + fz * BED.side, z: bed.z + fz * BED.foot - fx * BED.side, y: bed.y + BED.top, yaw: bed.rot, x0: player.x, z0: player.z, slept: false, stowed: null };
+		if ( a.weapon !== 'fists' ) { player.bed.stowed = a.weapon; equip( 'fists' ); }
+		player.seat = { x0: player.x, z0: player.z, x1: player.bed.x, z1: player.bed.z, yaw: bed.rot };
+		a.block = false; a.aim = false; a.at = null; a.crouchToggle = false;
+		a.sit = 2; a.sitT = 0; a.sleep = 1;
+		player.x = player.bed.x; player.z = player.bed.z;
+		if ( thirdPerson ) { player.yaw = bed.rot + 0.5; player.pitch = - 0.35; } // (the camera at the foot, a little to one side, looking down at her)
+
+	};
+	// (up, beside the bed where she came from)
+	function getUp( step = true ) {
+
+		const a = player.act, B = player.bed;
+		a.sleep = 0; a.sit = 0; a.sitT = 0;
+		if ( B && step ) { const dx = B.x0 - B.x, dz = B.z0 - B.z, l = Math.hypot( dx, dz ) || 1; player.x = B.x + dx / l * 0.95; player.z = B.z + dz / l * 0.95; }
+		if ( B?.stowed ) equip( B.stowed );
+		player.bed = null;
+
+	}
+	// (the screen dark while everyone sleeps — dimming over the wait, sim.js SLEEP — and light again in the morning)
+	const sleepDark = Object.assign( document.createElement( 'div' ), { id: 'sleep-dark' } );
+	sleepDark.style.cssText = 'position: fixed; inset: 0; background: #05060c; opacity: 0; pointer-events: none; z-index: 5;';
+	document.body.append( sleepDark );
+	let dark = 0;
+	const sleepFade = ( dt ) => {
+
+		const want = player.act.sleep && sleepHours() && everyoneAsleep() ? 1 : 0;
+		dark = want ? Math.min( 1, dark + dt / SLEEP.wait ) : Math.max( 0, dark - dt / 1.2 );
+		sleepDark.style.opacity = ( 0.95 * dark ).toFixed( 3 );
+
+	};
 	const action = () => {
 
 		const d = doorNear();
 		if ( d ) { act( { type: 'door', id: d.id, open: ! d.open } ); return; }
+		if ( player.act.sleep ) { getUp(); return; }
+		const b = bedNear();
+		if ( b && ! ( nearFire() && canSit() ) ) { goToBed( b ); return; }
 		toggleSit();
 
 	};
@@ -1732,7 +1916,9 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const updatePrompt = () => {
 
 		const a = player.act, door = bv.active ? null : doorNear();
-		const text = door ? ( door.open ? 'Close the door' : 'Open the door' ) : a.sit === 2 ? 'Stand up' : ! a.sit && canSit() ? 'Sit by the fire' : '';
+		let text = door ? ( door.open ? 'Close the door' : 'Open the door' ) : a.sleep ? 'Get up' : a.sit === 2 ? 'Stand up' : ! a.sit && canSit() ? 'Sit by the fire' : '';
+		if ( ! text && ! bv.active && bedNear() ) text = sleepHours() ? 'Sleep' : 'Sleep (at night)';
+		if ( a.sleep ) { const b = inBeds(); if ( b.n > 1 ) text += ` · ${ b.asleep } / ${ b.n } in bed`; }
 		if ( text === promptText ) return;
 		promptText = text;
 		prompt.hidden = ! text;
@@ -1751,8 +1937,17 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const myBlow = () => {
 
 		const a = player.act, w = a.weapon, y = hero?.yaw ?? player.yaw + Math.PI, fx = Math.sin( y ), fz = Math.cos( y );
+		if ( a.skill ) {
+
+			// (a skill: skillCast — one aimed at a locked-on target, where it is now)
+			if ( a.sat && lockOn.target ) { const t = lockTargets().find( ( x ) => x.key === lockOn.target ); if ( t ) a.sat = skillTarget( a.skill ); }
+			skillCast( 'me', hero, a.skill, player, a.sat );
+			return;
+
+		}
+		if ( w === 'magic' ) { cast( 'me', hero, a.combo, player ); return; } // (a spell: its own way)
 		dummies?.punch( player.x, player.z, y, REACH[ w ], 0, w === 'greatsword' ? 2 : 1.4 );
-		hitSlimes( player.x, player.y, player.z, y, REACH[ w ], Math.round( DMG[ w ] * ( a.combo === 2 ? 1.3 : 1 ) ), KB[ w ] ); // (a combo's last blow: harder)
+		hitSlimes( player.x, player.y, player.z, y, REACH[ w ], Math.round( DMG[ w ] * ( a.combo === 2 ? 1.3 : 1 ) * pstats.melee ), KB[ w ] ); // (a combo's last blow: harder; strength)
 		hitNode( player.x, player.y, player.z, y, w, a.combo ); // (a tree or a rock in reach: logs, stone)
 		for ( const b of [ ...sim.bodies.values() ] ) {
 
@@ -1769,16 +1964,16 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// barrel's middle part; a sword slices it in two, a greatsword smashes it. Done here at once, and asked of the
 	// authority (which tells everyone, sim.js)
 	const blade = { tip: new THREE.Vector3(), base: new THREE.Vector3(), prev: new THREE.Vector3(), ok: false };
-	const breakBarrel = ( b, s, w, fx, fz ) => {
+	const breakBarrel = ( b, s, w, fx, fz, plane = null ) => {
 
 		const q = new THREE.Quaternion( s[ 3 ], s[ 4 ], s[ 5 ], s[ 6 ] ), inv = q.clone().invert(), c = new THREE.Vector3( s[ 0 ], s[ 1 ], s[ 2 ] );
 		const along = blade.tip.clone().sub( blade.base ), swept = blade.tip.clone().sub( blade.prev );
-		let n = along.clone().cross( swept );
-		if ( ! blade.ok || n.lengthSq() < 1e-6 ) n.set( fz, 0.4, - fx ); // (no swing seen: a slanting cut across her)
+		let n = plane ? plane.clone() : along.clone().cross( swept ); // (plane: a cut along it — the Crescent Wave's)
+		if ( ! plane && ( ! blade.ok || n.lengthSq() < 1e-6 ) ) n.set( fz, 0.4, - fx ); // (no swing seen: a slanting cut across her)
 		n.normalize().applyQuaternion( inv );
 		// (the plane's point: where the blade's line passes nearest the barrel's middle, kept well inside it)
 		const o = c.clone();
-		if ( blade.ok && along.lengthSq() > 1e-6 ) { const d = along.clone().normalize(); o.copy( blade.base ).addScaledVector( d, c.clone().sub( blade.base ).dot( d ) ); }
+		if ( ! plane && blade.ok && along.lengthSq() > 1e-6 ) { const d = along.clone().normalize(); o.copy( blade.base ).addScaledVector( d, c.clone().sub( blade.base ).dot( d ) ); }
 		o.sub( c ).applyQuaternion( inv );
 		o.y = THREE.MathUtils.clamp( o.y, - 0.25, 0.25 ); const rr = Math.hypot( o.x, o.z ); if ( rr > 0.12 ) { o.x *= 0.12 / rr; o.z *= 0.12 / rr; }
 		const e = { type: 'break', id: b.id, cut: { n: n.toArray().map( ( v ) => + v.toFixed( 4 ) ), o: o.toArray().map( ( v ) => + v.toFixed( 4 ) ) }, seed: ( Math.random() * 2 ** 31 ) | 0,
@@ -1788,17 +1983,622 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 	};
 
+	// ---------------------------------------------------------------- magic
+	// Its attacks (left click; magic.json's slash1–2 clips): a bolt from the right hand each click, one clip then the
+	// other (the nova — the third clip — is a spell of its own: skills.js). Each machine draws everyone's — their circle when their cast starts (avatars.js onPunch), the
+	// release at the clip's moment from where they are then — and decides only its own part, as with blades: the
+	// caster what the spell does to slimes and crates, each player what reaches them (knocked back and flinching; with
+	// the barrier up — blocking — facing it, a nudge). The dummies sway on every screen, from what each sees
+	const SPELL = { bolt: { dmg: 12, kb: 4, shove: 3.6, r: 0.3 }, nova: { r: 4.8, dmg: 18, kb: 8, shove: 6.5 } };
+	const handPos = new THREE.Vector3(), aimDir = new THREE.Vector3(), aimAt = new THREE.Vector3();
+	// (where a caster's spell comes from: their right hand; and the way they aim, as a facing yaw (0: +z): mine, my
+	// view's (player.yaw is the camera's, which looks the other way); theirs, the facing their pose carries)
+	const handOf = ( h, out, dir, P ) => {
+
+		const f = h?.fists?.();
+		if ( f?.length ) out.copy( f[ 1 ] );
+		if ( dir && P ) { const y = P === player ? player.yaw + Math.PI : P.yaw ?? 0; dir.set( Math.sin( y ), 0, Math.cos( y ) ); }
+		return out;
+
+	};
+	const windup = ( key, h, combo, T, poseOf ) => magic.windup( key, 'bolt', T, ( out, dir ) => handOf( h, out, dir, poseOf() ) );
+	const cast = ( key, h, combo, P ) => {
+
+		const seek = aimOf( key, h, P );
+		const probe = ( p ) => boltProbe( p, key ), onHit = ( hit, b ) => boltHit( hit, b, key );
+		const near = nearHit( P, probe );
+		if ( near ) { magic.land( magic.bolt( { from: nearPt, dir: aimDir, probe, onHit } ), near ); return; }
+		magic.bolt( { from: handPos, dir: aimDir, probe, onHit, seek } );
+
+	};
+	// (up close the hand can be in or past what's pressed against her: the way out to it, from her chest — what's
+	// there, and where: nearPt — or null)
+	const nearHit = ( P, probe ) => {
+
+		const n = Math.ceil( Math.hypot( handPos.x - P.x, handPos.z - P.z ) / 0.15 );
+		for ( let i = 0; i < n; i ++ ) {
+
+			// (its own point: boltProbe writes spellPt as it goes)
+			const k = i / n; nearPt.set( P.x + ( handPos.x - P.x ) * k, handPos.y, P.z + ( handPos.z - P.z ) * k );
+			const hit = probe( nearPt );
+			if ( hit && hit.kind !== 'ground' ) return hit;
+
+		}
+		return null;
+
+	};
+	// (where a spell leaves from and the way it goes: handPos, aimDir; a homing target's, if locked on — the seek)
+	const aimOf = ( key, h, P ) => {
+
+		const mine = key === 'me';
+		handPos.set( P.x, P.y + 1.3, P.z );
+		handOf( h, handPos, aimDir, P );
+		// (from the hand toward a point 12 m out on the line she faces, chest high: it closes in on what's in front of
+		// her instead of passing a hand's width beside it)
+		aimDir.subVectors( aimAt.set( P.x + aimDir.x * 12, P.y + 1.2, P.z + aimDir.z * 12 ), handPos ).normalize();
+		// (mine, locked on: straight at the target, up or down to it too)
+		// (mine, locked on: straight at the target, up or down to it too, and bending after it if it moves)
+		let seek = null;
+		// (aiming: to where the crosshair is — mine as it is now, theirs as their pose says)
+		const theirs = P.act?.at, at = mine ? ( player.act.aim ? crossAt() : null ) : Array.isArray( theirs ) && theirs.length === 3 && theirs.every( Number.isFinite ) ? theirs : null;
+		if ( at ) aimDir.set( at[ 0 ] - handPos.x, at[ 1 ] - handPos.y, at[ 2 ] - handPos.z ).normalize();
+		else if ( mine && lockOn.target ) {
+
+			const tk = lockOn.target, t = lockTargets().find( ( x ) => x.key === tk );
+			if ( t ) { aimDir.subVectors( aimAt.copy( t.pos ), handPos ).normalize(); seek = () => lockTargets().find( ( x ) => x.key === tk )?.pos ?? null; }
+
+		}
+		return seek;
+
+	};
+	// what a bolt runs into at p (each step of its way): the ground, what's built, a slime, the dummy, a crate or ball,
+	// a player (not its caster)
+	const inBox = ( b, p ) => {
+
+		const dx = p.x - b.c[ 0 ], dy = p.y - b.c[ 1 ], dz = p.z - b.c[ 2 ], A = axesOf( b );
+		for ( let i = 0; i < 3; i ++ ) if ( Math.abs( dx * A[ i ][ 0 ] + dy * A[ i ][ 1 ] + dz * A[ i ][ 2 ] ) > b.h[ i ] ) return false;
+		return true;
+
+	};
+	const inBody = ( x, y, z, p, r = 0.4 ) => Math.hypot( p.x - x, p.z - z ) < r + SPELL.bolt.r && p.y > y - 0.1 && p.y < y + 1.8;
+	const spellPt = new THREE.Vector3(), nearPt = new THREE.Vector3(), rayPt = new THREE.Vector3(), rayDir = new THREE.Vector3();
+	// what the crosshair is on: along the camera's line from just past her, the first thing a bolt would stop at
+	// (else as far as a bolt goes); [ x, y, z, what ]
+	const crossAt = () => {
+
+		camera.getWorldDirection( rayDir );
+		const from = thirdPerson ? camDist + 0.4 : 0.3, to = from + magicBolt.range;
+		for ( let t = from; t < to; t += 0.5 ) {
+
+			rayPt.copy( camera.position ).addScaledVector( rayDir, t );
+			const hit = boltProbe( rayPt, 'me' );
+			if ( hit ) return [ rayPt.x, rayPt.y, rayPt.z, hit.kind ];
+
+		}
+		return [ rayPt.x, rayPt.y, rayPt.z, null ];
+
+	};
+	const reticle = Object.assign( document.createElement( 'div' ), { id: 'aim-reticle', hidden: true } );
+	document.body.append( reticle );
+	document.head.append( Object.assign( document.createElement( 'style' ), { textContent: `
+#aim-reticle { position: fixed; left: 50%; top: 50%; width: 32px; height: 32px; margin: -16px 0 0 -16px; z-index: 6; pointer-events: none;
+	border: 2px solid #fffdf4; border-radius: 50%; box-shadow: 0 0 0 1px rgba(0,0,0,.45), inset 0 0 0 1px rgba(0,0,0,.45); transition: transform .12s, border-color .12s; }
+#aim-reticle::after { content: ''; position: absolute; left: 50%; top: 50%; width: 4px; height: 4px; margin: -2px 0 0 -2px; border-radius: 50%; background: #fffdf4; box-shadow: 0 0 0 1px rgba(0,0,0,.5); }
+#aim-reticle.on { border-color: #ff7a8a; transform: scale(.8); }
+#aim-reticle[hidden] { display: none; }` } ) );
+	// (each frame: the crosshair shown while aiming, red on something to hit; where it's on, in my pose for the others)
+	const aimCheck = () => {
+
+		const a = player.act;
+		if ( a.aim && ( a.weapon !== 'magic' || a.down > 0 || a.sit > 0 || player.climb ) ) { a.aim = false; a.at = null; }
+		reticle.hidden = ! a.aim;
+		if ( ! a.aim ) return;
+		if ( lockOn.target ) lockOn.release(); // (aiming is its own aim)
+		const c = crossAt();
+		a.at = [ + c[ 0 ].toFixed( 2 ), + c[ 1 ].toFixed( 2 ), + c[ 2 ].toFixed( 2 ) ];
+		reticle.classList.toggle( 'on', c[ 3 ] === 'slime' || c[ 3 ] === 'player' || c[ 3 ] === 'dummy' );
+
+	};
+	const boltProbe = ( p, owner ) => {
+
+		if ( p.y < world.heightAt( p.x, p.z ) ) return { kind: 'ground' };
+		for ( const q of layout.near( p.x, p.z, 4.5 ) ) for ( const b of layout.boxes( q ) ) if ( inBox( b, p ) ) return { kind: 'built' };
+		for ( const v of npcView ) {
+
+			if ( v.st === ST.DEAD ) continue;
+			if ( slimes.aimPoint( v, spellPt ).distanceTo( p ) < slimes.radius * v.size + SPELL.bolt.r ) return { kind: 'slime', v };
+
+		}
+		for ( const d of dummies?.list ?? [] ) if ( inBody( d.x, d.y, d.z, p, 0.3 ) ) return { kind: 'dummy', d };
+		for ( const b of sim.bodies.values() ) {
+
+			const s = sim.where( b ), r = b.desc.shape === 'box' ? b.desc.size[ 0 ] * 0.6 : b.desc.size[ 0 ];
+			if ( Math.hypot( p.x - s[ 0 ], p.y - s[ 1 ], p.z - s[ 2 ] ) < r + 0.15 ) return { kind: 'body', b, s };
+
+		}
+		if ( ! pvpOn() ) return null; // (PvP off: through the players)
+		if ( owner !== 'me' && ! ( player.act.down > 0 ) && inBody( player.x, player.y, player.z, p ) ) return { kind: 'me' };
+		for ( const [ id, pl ] of coop?.players ?? [] ) {
+
+			if ( id === owner || id === coop.session.me || ! pl.pose ) continue;
+			if ( inBody( pl.pose.x, pl.pose.y, pl.pose.z, p ) ) return { kind: 'player', id };
+
+		}
+		return null;
+
+	};
+	// a spell reaching me (someone else's): knocked away from where it came, flinching; the barrier facing it, a nudge
+	const spellOnMe = ( fromX, fromZ, shove, who = null, dmg = 0, power = 'sp' ) => {
+
+		const a = player.act;
+		if ( ! pvpOn() || player.fly || a.roll > 0 || a.down > 0 ) return;
+		let dx = player.x - fromX, dz = player.z - fromZ;
+		const l = Math.hypot( dx, dz ) || 1; dx /= l; dz /= l;
+		const my = hero?.yaw ?? player.yaw + Math.PI;
+		const blocked = a.block && ( - dx * Math.sin( my ) - dz * Math.cos( my ) ) > 0.4;
+		shoves.hit( dx, dz, shove * ( blocked ? 0.3 : 1 ) );
+		if ( ! blocked ) { if ( player.climb ) endClimb( true ); a.hit = 0; a.punch = - 1; a.strike = - 1; }
+		hurtByPlayer( who, dmg * powerOf( who, power ), blocked );
+
+	};
+	const boltHit = ( hit, b, owner ) => {
+
+		const mine = owner === 'me', d = b.dir, yaw = Math.atan2( d.x, d.z );
+		if ( hit.kind === 'dummy' ) dummies?.punch( b.p.x - d.x * 0.8, b.p.z - d.z * 0.8, yaw, 1.4, 0, 1.6 );
+		else if ( hit.kind === 'me' ) spellOnMe( b.p.x - d.x, b.p.z - d.z, SPELL.bolt.shove, owner, SPELL.bolt.dmg );
+		if ( ! mine ) return;
+		if ( hit.kind === 'slime' ) {
+
+			const l = Math.hypot( d.x, d.z ) || 1;
+			act( { type: 'hurt', id: hit.v.id, dmg: Math.round( SPELL.bolt.dmg * pstats.spell ), dir: [ + ( d.x / l ).toFixed( 3 ), + ( d.z / l ).toFixed( 3 ) ], kb: SPELL.bolt.kb } );
+			slimes.flash( hit.v.id );
+
+		} else if ( hit.kind === 'body' ) {
+
+			const m = hit.b.desc.mass ?? 20, k = Math.min( 50, m * 6 );
+			act( { type: 'push', id: hit.b.id, impulse: [ d.x * k, Math.min( 20, m * 2 ), d.z * k ], point: [ hit.s[ 0 ] - d.x * 0.2, hit.s[ 1 ], hit.s[ 2 ] - d.z * 0.2 ] } );
+
+		}
+
+	};
+	// the nova: everything within its reach knocked outward (the caster's machine: slimes, crates; mine: me)
+	const novaAt = ( x, y, z, owner ) => {
+
+		const N = SPELL.nova, mine = owner === 'me';
+		magic.nova( x, y, z, [ camera.position.x, camera.position.y, camera.position.z ] );
+		for ( const d of dummies?.list ?? [] ) if ( Math.hypot( d.x - x, d.z - z ) < N.r ) dummies.punch( x, z, Math.atan2( d.x - x, d.z - z ), N.r + 0.5, 0, 2.2 );
+		if ( ! mine ) { if ( Math.hypot( player.x - x, player.z - z ) < N.r && Math.abs( player.y - y ) < 2.5 ) spellOnMe( x, z, N.shove, owner, N.dmg ); return; }
+		for ( const v of npcView ) {
+
+			if ( v.st === ST.DEAD || Math.abs( v.y - y ) > 2.5 ) continue;
+			const dx = v.x - x, dz = v.z - z, l = Math.hypot( dx, dz );
+			if ( l > N.r + slimes.radius * v.size ) continue;
+			act( { type: 'hurt', id: v.id, dmg: Math.round( N.dmg * pstats.spell ), dir: l > 0.05 ? [ + ( dx / l ).toFixed( 3 ), + ( dz / l ).toFixed( 3 ) ] : [ 0, 1 ], kb: N.kb } );
+			slimes.flash( v.id );
+
+		}
+		for ( const b of [ ...sim.bodies.values() ] ) {
+
+			const s = sim.where( b ), dx = s[ 0 ] - x, dz = s[ 2 ] - z, l = Math.hypot( dx, dz );
+			if ( l > N.r || Math.abs( s[ 1 ] - y ) > 2.5 ) continue;
+			const m = b.desc.mass ?? 20, k = Math.min( 70, m * 8 ) * ( 1 - 0.5 * l / N.r ) / ( l || 1 );
+			act( { type: 'push', id: b.id, impulse: [ dx * k, Math.min( 30, m * 4 ), dz * k ], point: [ s[ 0 ], s[ 1 ] - 0.1, s[ 2 ] ] } );
+
+		}
+
+	};
+
+	// ---------------------------------------------------------------- skills (skills.js; how they look: skillfx.js)
+	// Magic's spells (a click: the one picked on the wheel) and the greatsword's arts (F), paid in mana. Each plays one
+	// of the weapon's attack clips (SKILLS[ id ].clip); its wind-up shows at once, it's released at the clip's moment
+	// (myBlow → skillCast). The others see it as they see a swing: my pose carries the skill (act.skill) and, for one
+	// aimed at a place, where (act.sat) — avatars.js; theirBlow replays it. As with blows and bolts, each machine
+	// decides only its own part: the caster what it does to creatures and crates, each player what reaches them.
+	const SKILL = {
+		lances: { n: 5, spread: 0.14, dmg: 9, kb: 2.5, shove: 2.2, speed: 30, range: 18 },
+		thunder: { r: 2.8, dmg: 34, kb: 6, shove: 5.5, reach: 24, ahead: 9 },
+		fissure: { len: 10, dmg: 30, kb: 7, shove: 6 },
+		crescent: { dmg: 24, kb: 5, shove: 4.5 }
+	};
+	const validAt = ( at ) => ( Array.isArray( at ) && at.length === 3 && at.every( Number.isFinite ) ? at : null );
+	const facingOf = ( h, P ) => ( P === player ? hero?.yaw ?? player.yaw + Math.PI : P.yaw ?? h?.yaw ?? 0 );
+	// (where a spell aimed at a place lands: the crosshair's point while aiming, a locked-on target, else ahead of her
+	// on the ground — no further than SKILL.thunder.reach)
+	const skillTarget = ( id ) => {
+
+		if ( id !== 'thunder' ) return null;
+		const T = SKILL.thunder, a = player.act, r2 = ( v ) => + v.toFixed( 2 );
+		let p = null;
+		if ( a.aim ) { const c = crossAt(); p = [ c[ 0 ], c[ 1 ], c[ 2 ] ]; }
+		else if ( lockOn.target ) { const t = lockTargets().find( ( x ) => x.key === lockOn.target ); if ( t ) p = [ t.pos.x, t.pos.y, t.pos.z ]; }
+		if ( p ) {
+
+			const dx = p[ 0 ] - player.x, dz = p[ 2 ] - player.z, d = Math.hypot( dx, dz );
+			if ( d > T.reach ) { p[ 0 ] = player.x + dx / d * T.reach; p[ 2 ] = player.z + dz / d * T.reach; p[ 1 ] = world.heightAt( p[ 0 ], p[ 2 ] ); }
+			else p[ 1 ] = Math.max( world.heightAt( p[ 0 ], p[ 2 ] ), Math.min( p[ 1 ], world.heightAt( p[ 0 ], p[ 2 ] ) + 4 ) );
+
+		} else {
+
+			const y = player.yaw + Math.PI, x = player.x + Math.sin( y ) * T.ahead, z = player.z + Math.cos( y ) * T.ahead; // (where the camera looks: she turns to it as she casts)
+			p = [ x, world.heightAt( x, z ), z ];
+
+		}
+		return p.map( r2 );
+
+	};
+	// (mine: a skill begun — if she's free to, it's ready and there's the mana)
+	const startSkill = ( id ) => {
+
+		const a = player.act, S = SKILLS[ id ];
+		if ( ! S || S.weapon !== a.weapon || ! hero || S.clip == null ) return false;
+		if ( player.fly || player.swim || player.climb || a.roll > 0 || a.stun > 0 || a.plunge >= 0 || a.down > 0 || a.sit > 0 || ( a.hit >= 0 && a.hit < 0.4 ) ) return false;
+		if ( a.punch >= 0 && a.punch < a.punchT * ( id === 'fissure' ? 0.6 : 0.85 ) ) return false; // (mid-swing)
+		if ( id === 'fissure' && ! hero.plungeTiming( 'greatsword' ) ) return false;
+		if ( ! skills.ready( id ) || ! vitals.useMana( S.mana ) ) return false;
+		skills.used( id );
+		if ( id === 'fissure' ) {
+
+			// (the jumping slash's slam, from a hop: up, the blade raised, driven down as she lands — slam() splits the
+			// ground; the others see it as a jumping slash, and their copy of the slam does the same: theirSlam)
+			const T = hero.plungeTiming( 'greatsword' );
+			a.skill = id; a.sat = null; a.block = false; a.plT = T; a.plunge = T.start; a.plState = 'up'; a.punch = - 1; a.strike = - 1;
+			if ( player.onGround ) { player.vy = 5.2; player.onGround = false; } else player.vy = Math.max( player.vy, 3 );
+			return true;
+
+		}
+		a.combo = S.clip; a.skill = id; a.sat = skillTarget( id ); a.block = false; a.lastAttack = - 9;
+		const { T, strike } = hero.attackTiming( a.weapon, a.combo );
+		a.punch = 0; a.punchT = T; a.strike = strike;
+		skillWindup( 'me', hero, id, strike, () => player, a.sat );
+		return true;
+
+	};
+	const skillWindup = ( key, h, id, T, poseOf, at ) => {
+
+		if ( id === 'lances' ) magic.windup( key, 'bolt', T, ( out, dir ) => handOf( h, out, dir, poseOf() ) );
+		else if ( id === 'nova' ) { const P = poseOf(); if ( P ) magic.windup( key, 'nova', T, ( out ) => out.set( P.x, P.y, P.z ) ); }
+		else if ( id === 'thunder' && at ) magic.windup( key, 'nova', T, ( out ) => out.set( at[ 0 ], at[ 1 ], at[ 2 ] ), SKILL.thunder.r );
+
+	};
+	const camAt = () => [ camera.position.x, camera.position.y, camera.position.z ];
+	// (a skill's blow on a creature: mine only)
+	const hurtSlime = ( v, dmg, dx, dz, kb ) => {
+
+		const l = Math.hypot( dx, dz ) || 1;
+		act( { type: 'hurt', id: v.id, dmg: Math.round( dmg ), dir: [ + ( dx / l ).toFixed( 3 ), + ( dz / l ).toFixed( 3 ) ], kb } );
+		slimes.flash( v.id );
+
+	};
+	const pushBody = ( b, s, dx, dz, k, up ) => {
+
+		const l = Math.hypot( dx, dz ) || 1, m = b.desc.mass ?? 20, kk = Math.min( k * 10, m * k / 6 );
+		act( { type: 'push', id: b.id, impulse: [ dx / l * kk, Math.min( 30, m * up ), dz / l * kk ], point: [ s[ 0 ], s[ 1 ] - 0.1, s[ 2 ] ] } );
+
+	};
+	const builtAt = ( p ) => { for ( const q of layout.near( p.x, p.z, 4.5 ) ) for ( const b of layout.boxes( q ) ) if ( inBox( b, p ) ) return true; return false; };
+	const skillCast = ( key, h, id, P, at ) => {
+
+		const mine = key === 'me', y = facingOf( h, P ), fx = Math.sin( y ), fz = Math.cos( y );
+		if ( id === 'nova' ) { novaAt( P.x, P.y, P.z, key ); return; }
+
+		if ( id === 'lances' ) {
+
+			// five shards in a fan about the way she aims (each its own bolt: magic.js, kind 'ice')
+			const L = SKILL.lances, dir = new THREE.Vector3(), probe = ( p ) => boltProbe( p, key );
+			aimOf( key, h, P );
+			const base = aimDir.clone(), near = nearHit( P, probe ), from = ( near ? nearPt : handPos ).clone();
+			for ( let i = 0; i < L.n; i ++ ) {
+
+				dir.copy( base ).applyAxisAngle( THREE.Object3D.DEFAULT_UP, ( i - ( L.n - 1 ) / 2 ) * L.spread );
+				const b = magic.bolt( { from, dir, kind: 'ice', speed: L.speed, range: L.range, quiet: i > 0, probe, onHit: ( hit, b ) => {
+
+					const d = b.dir, yaw = Math.atan2( d.x, d.z );
+					if ( hit.kind === 'dummy' ) dummies?.punch( b.p.x - d.x * 0.8, b.p.z - d.z * 0.8, yaw, 1.4, 0, 1 );
+					else if ( hit.kind === 'me' ) spellOnMe( b.p.x - d.x, b.p.z - d.z, L.shove, key, L.dmg );
+					if ( ! mine ) return;
+					if ( hit.kind === 'slime' ) hurtSlime( hit.v, L.dmg * pstats.spell, d.x, d.z, L.kb );
+					else if ( hit.kind === 'body' ) pushBody( hit.b, hit.s, d.x, d.z, 3, 1.5 );
+
+				} } );
+				if ( near ) magic.land( b, near ); // (point-blank: every shard into what's pressed against her)
+
+			}
+			return;
+
+		}
+		if ( id === 'thunder' ) {
+
+			if ( ! at ) return;
+			const T = SKILL.thunder, [ x, ty, z ] = at;
+			skillFx.thunder( x, ty, z, camAt() );
+			for ( const d of dummies?.list ?? [] ) if ( Math.hypot( d.x - x, d.z - z ) < T.r ) dummies.punch( x, z, Math.atan2( d.x - x, d.z - z ), T.r + 0.5, 0, 2 );
+			if ( ! mine ) { if ( Math.hypot( player.x - x, player.z - z ) < T.r && Math.abs( player.y - ty ) < 3 ) spellOnMe( x, z, T.shove, key, T.dmg ); return; }
+			for ( const v of npcView ) {
+
+				if ( v.st === ST.DEAD || Math.abs( v.y - ty ) > 3 ) continue;
+				const dx = v.x - x, dz = v.z - z, l = Math.hypot( dx, dz );
+				if ( l < T.r + slimes.radius * v.size ) hurtSlime( v, T.dmg * pstats.spell * ( 1 - 0.35 * Math.min( 1, l / T.r ) ), l > 0.05 ? dx : fx, l > 0.05 ? dz : fz, T.kb );
+
+			}
+			for ( const b of [ ...sim.bodies.values() ] ) { const s = sim.where( b ), dx = s[ 0 ] - x, dz = s[ 2 ] - z; if ( Math.hypot( dx, dz ) < T.r && Math.abs( s[ 1 ] - ty ) < 3 ) pushBody( b, s, dx, dz, 5, 4 ); }
+			return;
+
+		}
+		if ( id === 'fissure' ) {
+
+			// the ground split ahead of her: what's within reach of its line, as its front gets there
+			const F = SKILL.fissure, ox = P.x + fx * 0.9, oz = P.z + fz * 0.9, nx = - fz, nz = fx;
+			skillFx.fissure( ox, oz, fx, fz, F.len, camAt() );
+			const along = ( px, pz ) => { const rx = px - ox, rz = pz - oz, s = rx * fx + rz * fz, side = rx * nx + rz * nz; return { s, side }; };
+			const inLine = ( px, pz, r = 0 ) => { const q = along( px, pz ); return q.s > - 0.5 - r && q.s < F.len + r && Math.abs( q.side ) < FISSURE.reach + r ? q : null; };
+			const when = ( q ) => Math.max( 0, q.s ) / FISSURE.speed;
+			for ( const d of dummies?.list ?? [] ) { const q = inLine( d.x, d.z, 0.3 ); if ( q ) dummies.punch( d.x - nx * Math.sign( q.side || 1 ), d.z - nz * Math.sign( q.side || 1 ), Math.atan2( nx * Math.sign( q.side || 1 ), nz * Math.sign( q.side || 1 ) ), 2, when( q ), 2 ); }
+			if ( ! mine ) {
+
+				const q = inLine( player.x, player.z, 0.3 );
+				if ( q && Math.abs( player.y - world.heightAt( player.x, player.z ) ) < 1.5 ) pendingHits.push( { t: when( q ), f: () => spellOnMe( player.x - nx * Math.sign( q.side || 1 ), player.z - nz * Math.sign( q.side || 1 ), F.shove, key, F.dmg, 'pw' ) } );
+				return;
+
+			}
+			// (a rock along it: broken at once — its stone mine)
+			for ( const n of harvest.near( ox + fx * F.len / 2, oz + fz * F.len / 2, F.len / 2 + FISSURE.reach + 1 ) ) {
+
+				const q = n.kind === 'rock' && ! ws.cut.has( n.key ) ? inLine( n.x, n.z, n.r ) : null;
+				if ( q ) pendingHits.push( { t: when( q ), f: () => { if ( ! ws.cut.has( n.key ) ) breakNode( n, fx, fz, n.y + n.s * 0.4 ); } } );
+
+			}
+			for ( const v of npcView ) {
+
+				if ( v.st === ST.DEAD ) continue;
+				const q = inLine( v.x, v.z, slimes.radius * v.size );
+				if ( ! q || Math.abs( v.y - world.heightAt( v.x, v.z ) ) > 1.8 ) continue;
+				const sd = Math.sign( q.side || 1 );
+				pendingHits.push( { t: when( q ), f: () => hurtSlime( v, F.dmg * pstats.melee, nx * sd + fx * 0.3, nz * sd + fz * 0.3, F.kb ) } );
+
+			}
+			// (what's loose along it: heaved up into the air, tumbling, a little out to its side — the heavier, the less)
+			for ( const b of [ ...sim.bodies.values() ] ) {
+
+				const s0 = sim.where( b ), q = inLine( s0[ 0 ], s0[ 2 ], 0.5 );
+				if ( ! q || s0[ 1 ] - world.heightAt( s0[ 0 ], s0[ 2 ] ) > 2.5 ) continue;
+				const sd = Math.sign( q.side || ( Math.random() - 0.5 ) );
+				pendingHits.push( { t: when( q ), f: () => {
+
+					if ( ! sim.bodies.has( b.id ) ) return;
+					const s = sim.where( b ), m = b.desc.mass ?? 20, heavy = 1 / ( 1 + m / 120 ), up = ( 8.5 + 3 * Math.random() ) * heavy * m, out = ( 2 + 1.5 * Math.random() ) * heavy * m;
+					act( { type: 'push', id: b.id, impulse: [ nx * sd * out, up, nz * sd * out ], point: [ s[ 0 ] - nx * sd * 0.2 + fx * 0.15, s[ 1 ] - 0.2, s[ 2 ] - nz * sd * 0.2 + fz * 0.15 ] } );
+
+				} } );
+
+			}
+			return;
+
+		}
+		if ( id === 'crescent' ) {
+
+			// a blade of light from the swing, flat, along the way she faces (to a locked-on target, if any): each
+			// creature, crate or player it passes through cut once; a wall stops it
+			const C = SKILL.crescent, from = new THREE.Vector3( P.x + fx * 0.8, P.y + 1, P.z + fz * 0.8 ), dir = new THREE.Vector3( fx, 0, fz );
+			if ( mine && lockOn.target ) { const t = lockTargets().find( ( x ) => x.key === lockOn.target ); if ( t ) { dir.set( t.pos.x - P.x, 0, t.pos.z - P.z ); if ( dir.lengthSq() < 1e-4 ) dir.set( fx, 0, fz ); dir.normalize(); } }
+			const hit = new Set(), half = CRESCENT.w / 2;
+			const through = ( p, d, x, z, r ) => { const rx = x - p.x, rz = z - p.z, al = rx * d.x + rz * d.z, lat = Math.abs( rx * d.z - rz * d.x ); return Math.abs( al ) < 0.7 + r && lat < half + r; };
+			skillFx.crescent( { from, dir, roll: 0.22, onMove: ( p, c ) => {
+
+				if ( builtAt( p ) ) return true;
+				for ( const d of dummies?.list ?? [] ) if ( ! hit.has( d ) && through( p, c.dir, d.x, d.z, 0.3 ) && Math.abs( d.y + 1 - p.y ) < 1.5 ) { hit.add( d ); dummies.punch( p.x - c.dir.x, p.z - c.dir.z, Math.atan2( c.dir.x, c.dir.z ), 1.6, 0, 1.6 ); }
+				if ( ! mine ) {
+
+					if ( ! hit.has( 'me' ) && through( p, c.dir, player.x, player.z, 0.3 ) && Math.abs( player.y + 1 - p.y ) < 1.5 ) { hit.add( 'me' ); spellOnMe( p.x - c.dir.x, p.z - c.dir.z, C.shove, key, C.dmg, 'pw' ); }
+					return false;
+
+				}
+				for ( const v of npcView ) {
+
+					if ( v.st === ST.DEAD || hit.has( v.id ) || Math.abs( v.y + 0.4 - p.y ) > 1.6 || ! through( p, c.dir, v.x, v.z, slimes.radius * v.size ) ) continue;
+					hit.add( v.id ); hurtSlime( v, C.dmg * pstats.melee, c.dir.x, c.dir.z, C.kb );
+
+				}
+				// (crates and balls knocked on; a barrel cut through along the crescent's plane, as a sword cuts it)
+				for ( const b of [ ...sim.bodies.values() ] ) {
+
+					if ( hit.has( b.id ) ) continue;
+					const s = sim.where( b );
+					if ( ! through( p, c.dir, s[ 0 ], s[ 2 ], 0.3 ) || Math.abs( s[ 1 ] - p.y ) > 1.5 ) continue;
+					hit.add( b.id );
+					if ( b.desc.kind === 'barrel' ) breakBarrel( b, s, 'sword', c.dir.x, c.dir.z, c.n );
+					else pushBody( b, s, c.dir.x, c.dir.z, 4, 2 );
+
+				}
+				// (a tree in its way: cut through at once, felled the way it flies — its logs mine)
+				for ( const n of harvest.near( p.x, p.z, half + 0.5 ) ) {
+
+					if ( n.kind !== 'tree' || hit.has( n.key ) || ws.cut.has( n.key ) || ! through( p, c.dir, n.x, n.z, n.r ) || p.y < n.y - 0.5 || p.y > n.y + 3 ) continue;
+					hit.add( n.key );
+					breakNode( n, c.dir.x, c.dir.z, p.y );
+
+				}
+				return false;
+
+			} } );
+
+		}
+
+	};
+	// F with a blade: its skill (none on the wheel: nothing — F's action, then); true if F was taken for it
+	// ---------------------------------------------------------------- telekinesis (a magic spell: skills.js)
+	// As a physics gun: a click takes hold of the crate, ball or barrel under the crosshair (within TK.reach), a beam
+	// from her hand to it; it's held where she aims, as far out as it was (from her — the wheel: nearer, further), and
+	// follows; a click sets it down, F throws it the way she looks (hard enough to hurt a creature it hits). Mana: a
+	// little to take hold, more each second held, more to throw. The world (whoever runs it: sim.js 'hold') does the
+	// moving, renewed TK.send times a second; everyone draws the beam from the holder's pose (tk: the body's id)
+	const TK = { reach: 18, min: 1.6, max: 14, step: 0.8, send: 1 / 15, speed: 24, thrownT: 1.6, hurtV: 6 };
+	const tk = { id: null, dist: 5, sendT: 0, to: new THREE.Vector3(), end: new THREE.Vector3(), thrown: [] };
+	const tkDir = new THREE.Vector3(), tkO = new THREE.Vector3(), tkHand = new THREE.Vector3(), tkPose = new Float64Array( 7 ), tkV = new THREE.Vector3();
+	const radiusOf = ( b ) => ( b.desc.shape === 'box' ? b.desc.size[ 0 ] * 0.6 : b.desc.size[ 0 ] );
+	// (how far out along the view the player is: what's held is that much further than its distance from her)
+	const tkB = new THREE.Vector3();
+	const tkBase = () => Math.max( 0, tkB.set( player.x - camera.position.x, player.y + 1.2 - camera.position.y, player.z - camera.position.z ).dot( tkDir ) );
+	const drawnAt = ( id, out ) => { if ( ! sim.pose( id, tkPose ) ) { const b = sim.bodies.get( id ); if ( ! b ) return null; const s = sim.where( b ); return out.set( s[ 0 ], s[ 1 ], s[ 2 ] ); } return out.set( tkPose[ 0 ], tkPose[ 1 ], tkPose[ 2 ] ); };
+	const heldByOthers = () => { const s = new Set(); for ( const pl of coop?.players.values() ?? [] ) if ( pl.pose?.act?.tk ) s.add( pl.pose.act.tk ); return s; };
+	const tkGrab = () => {
+
+		camera.getWorldDirection( tkDir ); tkO.copy( camera.position );
+		const taken = heldByOthers(), base = tkBase();
+		let best = null, bt = Infinity;
+		for ( const b of sim.bodies.values() ) {
+
+			if ( taken.has( b.id ) ) continue;
+			const s = sim.where( b );
+			tkV.set( s[ 0 ] - tkO.x, s[ 1 ] - tkO.y, s[ 2 ] - tkO.z );
+			const t = tkV.dot( tkDir );
+			if ( t < 0.5 || t > TK.reach + base ) continue;
+			const off = tkV.addScaledVector( tkDir, - t ).length();
+			if ( off < radiusOf( b ) + 0.4 + t * 0.035 && t < bt ) { bt = t; best = b; }
+
+		}
+		if ( ! best || ! vitals.useMana( SKILLS.telekinesis.mana ) ) return;
+		tk.id = best.id; tk.dist = THREE.MathUtils.clamp( bt - base, TK.min, TK.max ); tk.sendT = 0;
+		player.act.tk = best.id;
+		drawnAt( best.id, tk.end );
+
+	};
+	const tkDrop = ( fling = null ) => {
+
+		if ( tk.id === null ) return;
+		act( { type: 'hold', id: tk.id, to: null, ...( fling ? { fling } : {} ) } );
+		if ( fling ) tk.thrown.push( { id: tk.id, t: TK.thrownT, last: null, hit: new Set() } );
+		tk.id = null; player.act.tk = 0;
+
+	};
+	const tkThrow = () => {
+
+		if ( tk.id === null || ! vitals.useMana( SKILLS.telekinesis.throw ) ) return;
+		camera.getWorldDirection( tkDir );
+		tkDrop( [ tkDir.x * TK.speed, tkDir.y * TK.speed + 2, tkDir.z * TK.speed ].map( ( v ) => + v.toFixed( 2 ) ) );
+
+	};
+	const tkStep = ( dt ) => {
+
+		const a = player.act;
+		if ( tk.id !== null && ( ! sim.bodies.has( tk.id ) || a.weapon !== 'magic' || a.down > 0 || a.sit > 0 || player.swim || player.climb || ! vitals.useMana( SKILLS.telekinesis.drain * dt ) ) ) tkDrop();
+		if ( tk.id !== null ) {
+
+			camera.getWorldDirection( tkDir );
+			tk.to.copy( camera.position ).addScaledVector( tkDir, tkBase() + tk.dist );
+			tk.to.y = Math.max( tk.to.y, world.heightAt( tk.to.x, tk.to.z ) + 0.4 );
+			if ( ( tk.sendT -= dt ) <= 0 ) { tk.sendT = TK.send; act( { type: 'hold', id: tk.id, to: [ + tk.to.x.toFixed( 2 ), + tk.to.y.toFixed( 2 ), + tk.to.z.toFixed( 2 ) ] } ); }
+			drawnAt( tk.id, tk.end );
+			const f = hero?.fists?.();
+			if ( f?.length ) skillFx.beam( 'me', tkHand.copy( f[ 1 ] ), tkDir, tk.end );
+
+		}
+		// (the others' beams: from their hand, the way they face, into what they hold)
+		for ( const [ id, av ] of avatars.avatars ) {
+
+			const P = coop?.players.get( id )?.pose, f = av.hero?.fists?.();
+			if ( ! P?.act?.tk || ! f?.length || ! drawnAt( P.act.tk, tkO ) ) continue;
+			tkHand.copy( f[ 1 ] );
+			tkV.set( Math.sin( P.yaw ?? 0 ), 0, Math.cos( P.yaw ?? 0 ) ).lerp( tkDir.subVectors( tkO, tkHand ).normalize(), 0.5 );
+			skillFx.beam( id, tkHand, tkV, tkO );
+
+		}
+		// (what I threw: a creature it flies into hurt, by how fast — mine to decide, as my blows)
+		for ( let i = tk.thrown.length - 1; i >= 0; i -- ) {
+
+			const T = tk.thrown[ i ], b = sim.bodies.get( T.id );
+			if ( ( T.t -= dt ) <= 0 || ! b ) { tk.thrown.splice( i, 1 ); continue; }
+			const s = sim.where( b );
+			if ( T.last && dt > 0 ) {
+
+				const v = Math.hypot( s[ 0 ] - T.last[ 0 ], s[ 1 ] - T.last[ 1 ], s[ 2 ] - T.last[ 2 ] ) / dt;
+				if ( v > TK.hurtV ) for ( const n of npcView ) {
+
+					if ( n.st === ST.DEAD || T.hit.has( n.id ) ) continue;
+					if ( Math.hypot( n.x - s[ 0 ], n.z - s[ 2 ] ) < slimes.radius * n.size + radiusOf( b ) + 0.2 && Math.abs( ( n.y ?? s[ 1 ] ) - s[ 1 ] ) < 1.5 ) {
+
+						T.hit.add( n.id );
+						hurtSlime( n, ( 6 + v * 1.1 ) * pstats.spell, s[ 0 ] - T.last[ 0 ], s[ 2 ] - T.last[ 2 ], 6 );
+
+					}
+
+				}
+
+			}
+			T.last = [ s[ 0 ], s[ 1 ], s[ 2 ] ];
+
+		}
+
+	};
+	const tkReachOf = ( P ) => ( P?.act?.tk ? drawnAt( P.act.tk, new THREE.Vector3() ) : null );
+	const skillKey = () => {
+
+		const w = player.act.weapon;
+		if ( w === 'magic' ) { if ( tk.id === null ) return false; tkThrow(); return true; } // (telekinesis: F throws what's held)
+		const id = skills.current( w );
+		if ( ! id ) return false;
+		startSkill( id );
+		return true;
+
+	};
+
+	// ---- experience (progress.js): a "+n XP" by the bars; a level up's banner
+	const xpEl = Object.assign( document.createElement( 'div' ), { id: 'xp-pop' } ), lvEl = Object.assign( document.createElement( 'div' ), { id: 'levelup' } );
+	document.body.append( xpEl, lvEl );
+	document.head.append( Object.assign( document.createElement( 'style' ), { textContent: `
+#xp-pop { position: fixed; left: calc(16px + env(safe-area-inset-left)); top: calc(86px + env(safe-area-inset-top)); z-index: 5; pointer-events: none; font: 700 13px system-ui, sans-serif;
+	color: #d9c4ff; text-shadow: 0 1px 3px #000; opacity: 0; transition: opacity .4s; }
+#xp-pop.on { opacity: 1; transition: none; }
+#levelup { position: fixed; left: 50%; top: 22%; transform: translate(-50%, -50%) scale(.9); z-index: 6; pointer-events: none; text-align: center; color: #ffd25a;
+	font: 800 38px system-ui, sans-serif; text-shadow: 0 2px 10px rgba(0,0,0,.8), 0 0 24px rgba(255, 190, 60, .5); opacity: 0; transition: opacity .6s, transform .6s; }
+#levelup small { display: block; font: 600 15px system-ui, sans-serif; color: #fffdf4; margin-top: 4px; }
+#levelup.on { opacity: 1; transform: translate(-50%, -50%) scale(1); transition: opacity .2s, transform .3s cubic-bezier(.3, 1.6, .5, 1); }` } ) );
+	let xpSum = 0, xpTimer = 0, lvTimer = 0;
+	const gainXp = ( n ) => {
+
+		const up = progress.gain( n );
+		xpSum += n; xpEl.textContent = `+${ xpSum } XP`; xpEl.classList.add( 'on' );
+		clearTimeout( xpTimer ); xpTimer = setTimeout( () => { xpEl.classList.remove( 'on' ); xpSum = 0; }, 1800 );
+		if ( up ) {
+
+			lvEl.innerHTML = `Level ${ progress.level }!<small>+${ up * 3 } attribute points · ${ touch ? 'the bag' : 'I' } → Character</small>`;
+			const fresh = Object.values( SKILLS ).filter( ( S ) => S.level > progress.level - up && S.level <= progress.level );
+			if ( fresh.length ) lvEl.querySelector( 'small' ).append( ` · new skill: ${ fresh.map( ( S ) => S.icon + ' ' + S.name ).join( ', ' ) }` );
+			lvEl.classList.add( 'on' );
+			clearTimeout( lvTimer ); lvTimer = setTimeout( () => lvEl.classList.remove( 'on' ), 3200 );
+
+		}
+
+	};
+
 	// someone else's swing starting (avatars.js): the dummies take it on my screen too; a weapon's blow, when it lands,
 	// knocks me (blocking it, facing them: only a nudge)
 	const blows = [];
 	const theirBlow = ( x, z, yaw, A, h, id ) => {
 
 		const w = A.weapon ?? 'fists';
-		if ( w === 'fists' ) { dummies?.punch( x, z, yaw ); return; }
+		if ( w === 'fists' ) { dummies?.punch( x, z, yaw ); if ( pvpOn() ) blows.push( { t: 0.12, id, w, combo: 0 } ); return; }
 		const { strike } = h.attackTiming( w, A.combo ?? 0 );
 		const t = Math.max( 0, strike - Math.max( 0, A.punch ) );
+		if ( typeof A.skill === 'string' && SKILLS[ A.skill ]?.weapon === w ) {
+
+			// a skill of theirs: its wind-up now, what it does at the clip's moment (skillCast: what reaches me)
+			const pose = () => coop?.players.get( id )?.pose, at = validAt( A.sat );
+			skillWindup( id, h, A.skill, t, pose, at );
+			pendingHits.push( { t, f: () => { const P = pose(); if ( P ) skillCast( id, h, A.skill, P, validAt( P.act?.sat ) ?? at ); } } ); // (where it's aimed by then)
+			return;
+
+		}
+		if ( w === 'magic' ) {
+
+			// a spell of theirs: its circle now, its release at the clip's moment, from where they are then
+			const pose = () => coop?.players.get( id )?.pose;
+			windup( id, h, A.combo ?? 0, t, pose );
+			pendingHits.push( { t, f: () => { const P = pose(); if ( P ) cast( id, h, A.combo ?? 0, P ); } } );
+			return;
+
+		}
 		dummies?.punch( x, z, yaw, REACH[ w ], t, w === 'greatsword' ? 2 : 1.4 );
-		blows.push( { t, id, w } );
+		blows.push( { t, id, w, combo: A.combo ?? 0 } );
 
 	};
 	const blowsLand = ( dt ) => {
@@ -1809,13 +2609,14 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			if ( ( b.t -= dt ) > 0 ) continue;
 			blows.splice( i, 1 );
 			const P = coop?.players.get( b.id )?.pose, a = player.act;
-			if ( ! P || player.fly || a.roll > 0 || ! inReach( P.x, P.y, P.z, P.yaw, b.w, player.x, player.y, player.z ) ) continue;
+			if ( ! pvpOn() || ! P || player.fly || a.roll > 0 || ! inReach( P.x, P.y, P.z, P.yaw, b.w, player.x, player.y, player.z ) ) continue;
 			let dx = player.x - P.x, dz = player.z - P.z;
 			const l = Math.hypot( dx, dz ) || 1; dx /= l; dz /= l;
 			const my = hero?.yaw ?? player.yaw + Math.PI;
 			const blocked = a.block && ( - dx * Math.sin( my ) - dz * Math.cos( my ) ) > 0.4;
 			shoves.hit( dx, dz, BLOW[ b.w ] * ( blocked ? 0.35 : 1 ) );
-			if ( ! blocked ) { a.hit = 0; a.punch = - 1; a.strike = - 1; }
+			if ( ! blocked ) { a.hit = 0; a.punch = - 1; a.strike = - 1; if ( player.climb ) endClimb( true ); }
+			hurtByPlayer( b.id, DMG[ b.w ] * ( b.combo === 2 ? 1.3 : 1 ) * powerOf( b.id, 'pw' ), blocked );
 
 		}
 
@@ -1827,12 +2628,12 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 			const a = player.act;
 			if ( a.weapon !== 'fists' ) { attack(); return; }
-			if ( player.fly || player.swim || a.roll > 0 || a.stun > 0 || a.sit > 0 || ( a.punch >= 0 && a.punch < a.punchT * 0.6 ) || ! vitals.use( COST.punch ) ) return;
+			if ( player.fly || player.swim || player.climb || a.roll > 0 || a.stun > 0 || a.sit > 0 || ( a.punch >= 0 && a.punch < a.punchT * 0.6 ) || ! vitals.use( COST.punch ) ) return;
 			a.punch = 0; a.side = - a.side; a.punchT = 0.36;
 			// a crate or ball in front of her, within reach: knocked away (whoever runs the world does it)
 			const y = hero?.yaw ?? player.yaw + Math.PI, fx = Math.sin( y ), fz = Math.cos( y );
 			dummies?.punch( player.x, player.z, y );
-			{ const x = player.x, z = player.z, py = player.y; pendingHits.push( { t: 0.12, f: () => { hitSlimes( x, py, z, y, REACH.fists, DMG.fists, KB.fists ); hitNode( x, py, z, y, 'fists' ); } } ); } // (as the fist lands)
+			{ const x = player.x, z = player.z, py = player.y; pendingHits.push( { t: 0.12, f: () => { hitSlimes( x, py, z, y, REACH.fists, Math.round( DMG.fists * pstats.melee ), KB.fists ); hitNode( x, py, z, y, 'fists' ); } } ); } // (as the fist lands)
 			let best = null, bd = 1.5;
 			for ( const b of sim.bodies.values() ) {
 
@@ -1853,6 +2654,9 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 			const a = player.act;
 			if ( player.fly || player.swim || player.climb || ! player.onGround || a.roll > 0 || a.stun > 0 || a.plunge >= 0 || a.sit > 0 || ! vitals.use( COST.roll ) ) return;
+			// (magic: a blink — gone in a burst of light, a quick step as a mist of motes, back: BLINK)
+			a.blink = a.weapon === 'magic' ? 1 : 0;
+			a.rollT = a.blink ? BLINK.t : ROLL_T;
 			// toward where she's steered (keys or stick, relative to the camera), else the way she faces
 			const k = player.keys, st = player.stick;
 			let fx = ( k.has( 'KeyD' ) ? 1 : 0 ) - ( k.has( 'KeyA' ) ? 1 : 0 ), fz = ( k.has( 'KeyS' ) ? 1 : 0 ) - ( k.has( 'KeyW' ) ? 1 : 0 );
@@ -1864,7 +2668,17 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			a.rx = rx / l; a.rz = rz / l; a.roll = a.rollT; a.punch = - 1;
 
 		},
-		block: ( on ) => { player.act.block = on && ! ( player.act.stun > 0 ) && ! ( player.act.down > 0 ) && ! ( player.act.sit > 0 ); },
+		// (right button / the touch guard: magic aims — over her shoulder, a crosshair, bolts to where it points; the
+		// rest block)
+		// (held while she climbs: no guard on the wall; it goes up once she's off, if still held — climbStep's end)
+		block: ( on ) => {
+
+			const a = player.act, can = on && ! ( a.stun > 0 ) && ! ( a.down > 0 ) && ! ( a.sit > 0 ) && ! player.climb;
+			blockHeld = on;
+			if ( a.weapon === 'magic' ) { a.block = false; if ( can && ! a.aim ) lockOn.release(); a.aim = can; if ( ! can ) a.at = null; return; }
+			a.block = can; a.aim = false;
+
+		},
 		nextWeapon: () => equip( WEAPONS[ ( WEAPONS.indexOf( player.act.weapon ) + 1 ) % WEAPONS.length ] ),
 		crouch: () => { player.act.crouchToggle = ! player.act.crouchToggle; return player.act.crouchToggle; }
 	};
@@ -1908,12 +2722,34 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	onConfig = () => {
 
 		cheatsChanged();
+		if ( pvpShown !== null && !! session?.config.pvp !== pvpShown ) chat.system( session?.config.pvp ? 'PvP is on: players can hurt each other' : 'PvP is off' );
+		pvpShown = !! session?.config.pvp;
 		const v = session?.config.voice ?? 'none';
 		if ( voiceShown !== null && v !== voiceShown ) chat.system( v === 'none' ? 'Voice chat is off' : `Voice chat: ${ v }${ micInput === 'ptt' ? ' — hold T to talk' : '' }` );
 		voiceShown = v;
 		updateVoiceHud();
 
 	};
+	// ---------------------------------------------------------------- PvP (the host's to allow; off unless they do)
+	// Off: the others' blows, spells and skills pass me by — no harm, no knockback, bolts fly through players. On: each
+	// machine decides what reaches its own player, as with everything else — knocked back, flinching, and hurt
+	// (PVP of the blow's or spell's damage, by the attacker's strength or mana: their pose's pw, sp); a guard facing it
+	// takes it on stamina, as with slimes
+	const PVP = 0.75;
+	const pvpOn = () => !! session?.config.pvp;
+	const setPvp = ( on ) => { if ( session?.isOwner ) session.setConfig( { pvp: !! on } ); };
+	const powerOf = ( who, k ) => { const v = Number( coop?.players.get( who )?.pose?.act?.[ k ] ); return Number.isFinite( v ) ? Math.min( 2.6, Math.max( 1, v ) ) : 1; };
+	const hurtByPlayer = ( who, dmg, blocked = false ) => {
+
+		if ( ! pvpOn() || ! ( dmg > 0 ) || player.act.down > 0 ) return;
+		let n = dmg * PVP;
+		if ( blocked ) n *= vitals.spend( n * COST.blockPerDmg );
+		if ( n < 0.5 ) return;
+		vitals.damage( Math.round( n ) );
+		if ( vitals.down > 0 ) chat.system( `${ session?.member( who )?.name ?? 'Someone' } defeated you` );
+
+	};
+	let pvpShown = session?.config.pvp ?? null;
 	const setCheats = ( on ) => {
 
 		if ( ! canAllowCheats() ) return;
@@ -1940,6 +2776,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const COMMANDS = [
 		[ 'help', '', 'this list' ],
 		[ 'cheats', 'on | off', 'allow cheats (the host)' ],
+		[ 'pvp', 'on | off', 'players can hurt each other (the host)' ],
 		[ 'slimes', 'on | off | here', 'creatures on or off (everyone\'s); here: one in front of you' ],
 		[ 'heal', '', 'full hit points and stamina' ],
 		[ 'pos', '', 'where you are, the day and the time' ],
@@ -1952,9 +2789,11 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		[ 'fog', FOG_NAMES.join( ' | ' ) + ' | auto', 'auto: morning fog as it comes' ],
 		[ 'weather', WEATHERS.join( ' | ' ), 'the weather (auto: as it comes)' ],
 		[ 'give', 'wood | stone [amount] [player ID]', 'into your inventory, or that player\'s (IDs: the Players page); 1 if no amount' ],
+		[ 'xp', 'amount', 'experience (levels as it adds up)' ],
+		[ 'respec', '', 'every attribute point back, to spend again' ],
 		[ 'save', '', 'save now (the world: the host\'s; what you carry: yours)' ]
 	];
-	const CHEAT_FREE = new Set( [ 'help', 'cheats', 'pos', 'save' ] );
+	const CHEAT_FREE = new Set( [ 'help', 'cheats', 'pvp', 'pos', 'save' ] );
 	const command = ( text ) => {
 
 		const [ name = '', ...args ] = text.slice( 1 ).trim().toLowerCase().split( /\s+/ );
@@ -1971,6 +2810,11 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 				if ( ! canAllowCheats() ) { say( 'Only the host can allow cheats' ); break; }
 				if ( args[ 0 ] !== 'on' && args[ 0 ] !== 'off' ) { say( `Cheats are ${ cheatsOn() ? 'allowed' : 'off' }: !cheats on, !cheats off` ); break; }
 				if ( ( args[ 0 ] === 'on' ) === cheatsOn() ) say( `Cheats are already ${ cheatsOn() ? 'allowed' : 'off' }` ); else setCheats( args[ 0 ] === 'on' );
+				break;
+			case 'pvp':
+				if ( ! session ) { say( 'PvP is for games with friends (open this one to them: the menu, Players)' ); break; }
+				if ( args[ 0 ] !== 'on' && args[ 0 ] !== 'off' || ! session.isOwner ) { say( `PvP is ${ pvpOn() ? 'on' : 'off' }${ session.isOwner ? ': !pvp on, !pvp off' : ' (the host decides)' }` ); break; }
+				setPvp( args[ 0 ] === 'on' );
 				break;
 			case 'pos':
 				say( `${ player.x.toFixed( 1 ) } ${ player.z.toFixed( 1 ) } (height ${ player.y.toFixed( 1 ) } m) · day ${ day + 1 }, ${ fmtHour( hour ) } · ${ phaseName( moonAge() ) }` );
@@ -1993,6 +2837,19 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			case 'heal':
 				vitals.revive();
 				say( 'Healed' );
+				break;
+			case 'xp': {
+
+				const n = Math.round( Number( args[ 0 ] ) );
+				if ( ! ( n > 0 ) ) { say( `!xp amount (level ${ progress.level }, ${ progress.xp } / ${ progress.need } XP)` ); break; }
+				gainXp( Math.min( n, 1e7 ) );
+				say( `+${ n } XP: level ${ progress.level }, ${ progress.points } points to spend` );
+				break;
+
+			}
+			case 'respec':
+				progress.respec();
+				say( `${ progress.points } attribute points to spend (I → Character)` );
 				break;
 			case 'fly':
 				player.fly = ! player.fly; player.vy = 0;
@@ -2147,8 +3004,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		[ 'left thumb', 'move (push further: run)' ], [ '⤒', 'jump' ], [ '✊', 'punch / attack' ], [ '⛨', 'block (hold)' ], [ '🗡️', 'next weapon' ], [ '↻', 'dodge roll' ], [ '⤓', 'crouch' ],
 		[ '👁', 'third / first person' ], [ 'right side', 'look around' ], [ '💬', 'chat' ], [ '🎤', 'push to talk (hold)' ], [ '👥', 'players' ], [ 'minimap', 'the full map' ], [ '☰', 'this menu' ]
 	] : [
-		[ 'W A S D', 'move' ], [ 'Shift', 'run' ], [ 'Space', 'jump' ], [ 'C', 'crouch (hold)' ], [ 'Z', 'dodge roll' ], [ 'left click', 'punch / attack (in the air with the greatsword: a jumping slash)' ],
-		[ 'right click', 'block (hold)' ], [ 'E', 'weapon wheel (hold, point, let go; a tap: the next one)' ], [ '1 2 3', 'fists, sword & shield, greatsword' ], [ 'Q', 'lock on (Q again: let go; a flick of the mouse: the next target)' ], [ 'V', 'third / first person' ], [ 'F', 'action: open or close a door, sit by the fire / stand up' ], [ 'B', 'build: the build menu (then click: place, R: turn, wheel: piece, G: wood / stone, F: make the piece looked at of that, X held: take down, B: the menu, right click: stop)' ], [ 'I', 'inventory' ], [ 'M', 'the map' ], [ 'T', 'push to talk (hold)' ], [ 'Enter', 'chat' ], [ 'Tab', 'players' ], [ 'Esc', 'this menu' ]
+		[ 'W A S D', 'move' ], [ 'Shift', 'run' ], [ 'Space', 'jump' ], [ 'C', 'crouch (hold)' ], [ 'Z', 'dodge roll (magic: a blink)' ], [ 'left click', 'punch / attack (in the air with the greatsword: a jumping slash; magic: the spell picked; Telekinesis: grab / set down, F throws, the wheel nearer / further)' ], [ 'mouse wheel', 'pick a skill of the weapon held (magic: its spells; greatsword: its arts)' ],
+		[ 'right click', 'block (hold; magic: aim — bolts go to the crosshair)' ], [ 'E', 'weapon wheel (hold, point, let go; a tap: the next one)' ], [ '1 2 3 4', 'fists, sword & shield, greatsword, magic' ], [ 'Q', 'lock on (Q again: let go; a flick of the mouse: the next target)' ], [ 'V', 'third / first person' ], [ 'F', 'action: open or close a door, sit by the fire / stand up, sleep in a bed (at night; everyone in bed: morning); nothing here, with the greatsword: its skill' ], [ 'B', 'build: the build menu (then click: place, R: turn, wheel: piece, G: wood / stone, F: make the piece looked at of that, X held: take down, B: the menu, right click: stop)' ], [ 'I', 'inventory: items, equipment, skills, character (level, attributes)' ], [ 'K', 'skills book' ], [ 'M', 'the map' ], [ 'T', 'push to talk (hold)' ], [ 'Enter', 'chat' ], [ 'Tab', 'players' ], [ 'Esc', 'this menu' ]
 	];
 	for ( const [ k, what ] of keyRows ) {
 
@@ -2295,6 +3152,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			players: { title: 'Players', el: players, rows: [
 				{ label: 'Allow cheats', options: onOff, get: () => ( cheatsOn() ? 1 : 0 ), set: ( i ) => setCheats( i === 1 ), disabled: () => ! canAllowCheats(),
 					hint: 'chat commands for everyone here: flying, time of day, moon, weather (!help)' + ( canAllowCheats() ? '' : ' — the host decides' ) },
+				{ label: 'PvP', options: onOff, get: () => ( pvpOn() ? 1 : 0 ), set: ( i ) => setPvp( i === 1 ), disabled: () => ! session?.isOwner, show: () => !! session,
+					hint: 'players can hurt each other with blows, spells and skills' + ( session?.isOwner ? '' : ' — the host decides' ) },
 				{ label: 'Voice chat', options: [ 'none', 'proximity', 'global' ], get: () => [ 'none', 'proximity', 'global' ].indexOf( session?.config.voice ?? 'none' ), set: ( i ) => session?.setConfig( { voice: [ 'none', 'proximity', 'global' ][ i ] } ),
 					disabled: () => ! session?.isOwner, show: () => !! session, hint: 'proximity: voices come from the characters and fade with distance' }
 			] },
@@ -2307,7 +3166,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			`${ worldName || 'World' } · seed ${ seed }`,
 			`Day ${ day + 1} · ${ fmtHour( hour ) } · ${ phaseName( moonAge() ) }`,
 			session ? `Online · ${ session.members.length } of 4 players · code ${ session.code }` : 'Solo',
-			cheatsOn() ? 'Cheats allowed (!help in the chat)' : ''
+			cheatsOn() ? 'Cheats allowed (!help in the chat)' : '',
+			pvpOn() ? 'PvP on' : ''
 		].filter( Boolean ).join( '\n' )
 	} );
 	menu.setRestart( session ? { text: 'Applies the next time you start or join a game.' } : { text: 'Restart to apply (the same world; moved crates and balls reset).', action: restartGame } );
@@ -2440,12 +3300,12 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	if ( ! touch ) {
 
 		start.addEventListener( 'click', () => lock() );
-		canvas.addEventListener( 'click', () => { if ( ! menu.isOpen ) lock(); } );
+		canvas.addEventListener( 'click', () => { if ( inv.open ) { inv.toggle( false ); return; } if ( ! menu.isOpen ) lock(); } );
 		document.addEventListener( 'pointerlockchange', () => {
 
 			const locked = document.pointerLockElement === canvas;
-			start.classList.toggle( 'hidden', locked || menu.isOpen || chat.typing || q.get( 'overlay' ) === '0' );
-			if ( wasLocked && ! locked && ! chat.typing && ! creator?.open && ! menu.isOpen && ! bv.menuOpen && ! benching ) openMenu();
+			start.classList.toggle( 'hidden', locked || menu.isOpen || chat.typing || inv.open || q.get( 'overlay' ) === '0' );
+			if ( wasLocked && ! locked && ! chat.typing && ! creator?.open && ! menu.isOpen && ! bv.menuOpen && ! inv.open && ! benching ) openMenu();
 			wasLocked = locked;
 
 		} );
@@ -2490,6 +3350,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		if ( e.code === 'Escape' && bv.menuOpen ) { bv.closeMenu(); return; }
 		if ( bv.menuOpen && e.code === 'KeyB' ) { if ( ! e.repeat ) bv.closeMenu(); return; }
 		if ( bv.menuOpen && e.code !== 'KeyG' ) return;
+		// (the book open: Esc, I or K close it or turn its page; nothing else)
+		if ( inv.open ) { if ( ! e.repeat ) { if ( e.code === 'Escape' ) inv.toggle( false ); else if ( e.code === 'KeyI' ) book( 'items' ); else if ( e.code === 'KeyK' ) book( 'skills' ); } return; }
 		if ( e.code === 'Escape' ) {
 
 			// (the menu: a page back, then closed; Esc that just freed the mouse opened it — not closed at once)
@@ -2503,16 +3365,18 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		switch ( e.code ) {
 
 			case 'KeyB': if ( ! e.repeat ) buildKey(); break;
-			case 'KeyI': if ( ! e.repeat ) inv.toggle(); break;
+			case 'KeyI': if ( ! e.repeat ) book( 'items' ); break;
+			case 'KeyK': if ( ! e.repeat ) book( 'skills' ); break;
 			case 'KeyR': if ( bv.active ) bv.turn(); break;
-			case 'Digit4': case 'Digit5': case 'Digit6': case 'Digit7': case 'Digit8': case 'Digit9': case 'Digit0': if ( bv.active ) bv.select( PIECE_TYPES.findIndex( ( t ) => PIECES[ t ].key === e.code.slice( 5 ) ) ); break;
+			case 'Digit4': if ( bv.active ) bv.select( PIECE_TYPES.findIndex( ( t ) => PIECES[ t ].key === '4' ) ); else equip( WEAPONS[ 3 ] ); break;
+			case 'Digit5': case 'Digit6': case 'Digit7': case 'Digit8': case 'Digit9': case 'Digit0': if ( bv.active ) bv.select( PIECE_TYPES.findIndex( ( t ) => PIECES[ t ].key === e.code.slice( 5 ) ) ); break;
 			case 'KeyG': if ( bv.active && ! e.repeat ) bv.nextMat(); break;
 			case 'KeyZ': if ( ! e.repeat ) moves.roll(); break;
 			case 'KeyQ': if ( ! e.repeat ) toggleLock(); break;
 			case 'KeyE': if ( ! e.repeat && ! bv.active ) wheel.show(); break;
 			case 'Digit1': case 'Digit2': case 'Digit3': if ( bv.active ) bv.select( PIECE_TYPES.findIndex( ( t ) => PIECES[ t ].key === e.code.slice( 5 ) ) ); else equip( WEAPONS[ + e.code.slice( 5 ) - 1 ] ); break;
 			case 'KeyV': setView( ! thirdPerson ); break;
-			case 'KeyF': if ( ! e.repeat ) { if ( bv.active ) restylePiece(); else action(); } break;
+			case 'KeyF': if ( ! e.repeat ) { if ( bv.active ) restylePiece(); else if ( tk.id !== null ) skillKey(); else if ( promptText || ! skillKey() ) action(); } break; // (a blade's skill, unless there's something to do here)
 			case 'KeyT': if ( ! e.repeat ) talk( true ); break;
 
 		}
@@ -2537,7 +3401,17 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 	};
 	bv.onMenu( ( open ) => { if ( open ) { player.keys.clear(); if ( document.pointerLockElement ) document.exitPointerLock(); } else if ( ! menu.isOpen ) lock(); } );
-	window.addEventListener( 'wheel', ( e ) => { if ( bv.active && document.pointerLockElement === canvas ) bv.select( Math.sign( e.deltaY ), true ); }, { passive: true } );
+	window.addEventListener( 'wheel', ( e ) => {
+
+		if ( document.pointerLockElement !== canvas || ! e.deltaY ) return;
+		if ( bv.active ) bv.select( Math.sign( e.deltaY ), true );
+		else if ( tk.id !== null ) tk.dist = THREE.MathUtils.clamp( tk.dist - Math.sign( e.deltaY ) * TK.step, TK.min, TK.max ); // (telekinesis: what's held, nearer or further)
+		else if ( ! wheel.open ) skills.scroll( player.act.weapon, Math.sign( e.deltaY ) ); // (the skill picked: skills.js)
+
+	}, { passive: true } );
+	// the book (inventory.js): I its items, K its skills — the mouse freed for it while it's open
+	const book = ( tab ) => inv.toggle( ! ( inv.open && inv.tab === tab ), tab );
+	inv.onToggle = ( open ) => { if ( open ) { player.keys.clear(); moves.block( false ); if ( document.pointerLockElement ) document.exitPointerLock(); } else if ( ! menu.isOpen && ! touch ) lock(); };
 	const placePiece = () => {
 
 		const p = bv.place();
@@ -2575,9 +3449,11 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			// (indoors — a floor or roof over her head: in closer and lower, under the ceiling; eased in and out)
 			const ceil = layout.ceilingAt( player.x, player.z, player.y + 0.5 );
 			camIn += ( ( ceil - player.y < 7 ? 1 : 0 ) - camIn ) * ( 1 - Math.exp( - 4 * frameDt ) );
-			const want = CAM_DIST - 1.5 * camClose - 1.3 * camIn;
+			// (aiming magic: in closer, over her right shoulder)
+			camAim += ( ( player.act.aim ? 1 : 0 ) - camAim ) * ( 1 - Math.exp( - 8 * frameDt ) );
+			const want = CAM_DIST - 1.5 * camClose - 1.3 * camIn - 1.5 * camAim;
 			// (locked on: over her right shoulder, so she doesn't stand in front of the target)
-			camShoulder += ( ( lockOn.target ? 0.65 : 0 ) - camShoulder ) * ( 1 - Math.exp( - 5 * frameDt ) );
+			camShoulder += ( ( player.act.aim || player.act.tk ? 0.7 : lockOn.target ? 0.65 : 0 ) - camShoulder ) * ( 1 - Math.exp( - ( player.act.aim ? 8 : 5 ) * frameDt ) );
 			const tx = player.x + Math.cos( player.yaw ) * camShoulder, tz = player.z - Math.sin( player.yaw ) * camShoulder;
 			const ty = Math.min( player.y + CAM_HEIGHT - 0.45 * player.crouchK + camLift - 0.6 * camClose * ( hero?.eyeHeight ?? 1.5 ) / 1.5 - 0.25 * camIn, ceil - 0.35 );
 			let d = want;
@@ -2616,6 +3492,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		}
 		slamFx.shakeCamera( camera ); // (a slam nearby)
+		magic.shakeCamera( camera ); skillFx.shakeCamera( camera ); // (a nova, a skill nearby)
 		// the near plane: 0.5 m (the far distance's depth precision), nearer only while a body is that close — another
 		// player, or her (the camera pulled in on a slope); in first person, close enough for her own arms
 		let near = 0.5;
@@ -2739,9 +3616,9 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		// (shoved, and not steering: she keeps facing where she was and stumbles aside or back)
 		const shoved = shoves.speed > 0.5 && ! [ 'KeyW', 'KeyA', 'KeyS', 'KeyD' ].some( ( c ) => player.keys.has( c ) ) && ! ( player.stick && Math.hypot( player.stick.x, player.stick.y ) > 0.12 );
 		// (first person: always the way I look — her body under the camera, not turned toward where she steps)
-		const aim = player.act.block || player.act.punch >= 0 || player.act.plunge >= 0 || locked || ( shoved && !! hero ) || ( ! thirdPerson && !! hero ) || !! player.climb || player.act.sit > 0;
+		const aim = player.act.block || player.act.aim || !! player.act.tk || player.act.punch >= 0 || player.act.plunge >= 0 || locked || ( shoved && !! hero ) || ( ! thirdPerson && !! hero ) || !! player.climb || player.act.sit > 0;
 		const faceYaw = player.climb ? Math.atan2( player.climb.ux, player.climb.uz ) : player.act.sit > 0 ? player.seat.yaw : locked ? Math.atan2( lockT.pos.x - player.x, lockT.pos.z - player.z ) : shoved && hero && ! player.act.block && player.act.punch < 0 ? hero.yaw : player.yaw + Math.PI;
-		hero?.update( dt, player, { face: thirdPerson && ! aim ? null : faceYaw, aim } );
+		hero?.update( dt, player, { face: thirdPerson && ! aim ? null : faceYaw, aim, reach: tk.id !== null ? tk.end : null } );
 		// (the blade, as it moves: the plane of its swing cuts the barrels: myBlow)
 		if ( hero && player.act.weapon !== 'fists' ) { blade.prev.copy( blade.tip ); blade.ok = !! hero.bladeAt( blade.tip, blade.base ); }
 		dummies?.update( dt );
@@ -2752,6 +3629,9 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		// hit points and stamina; down long enough: back up at the spawn, whole
 		const wasDown = vitals.down > 0;
 		vitals.update( dt, { blocking: player.act.block, resting: player.act.sit === 2 } );
+		aimCheck();
+		skills.update( player.act.weapon, vitals.mp, ! bv.active && ! creator?.open && ! ( player.act.down > 0 ) );
+		sleepFade( dt );
 		updatePrompt();
 		if ( wasDown && vitals.down <= 0 ) {
 
@@ -2762,9 +3642,9 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		}
 		// the shared world: stepped here if I run it (else its snapshots came in); my pose out, the others' in
-		const me = poseOf( player, hero, aim );
+		const me = poseOf( player, hero, aim, pstats );
 		if ( waypoint ) me.wp = waypoint; // (the others draw it on their maps)
-		if ( coop ) coop.frame( dt, now, me ); else { sim.setPlayer( 'me', me.x, me.y, me.z ); sim.update( dt, now ); }
+		if ( coop ) coop.frame( dt, now, me ); else { sim.setPlayer( 'me', me.x, me.y, me.z, { sleep: !! player.act.sleep } ); sim.update( dt, now ); }
 		avatars.update( dt, coop?.players ?? new Map(), camera, innerWidth, innerHeight );
 		// everyone's fists move everyone else's hair, clothes and chest (character.js setHits): on my screen, as I see them
 		{
@@ -2787,6 +3667,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		saveTick( dt );
 		debris.update( dt );
 		slamFx.update( dt );
+		blinkStep(); tkStep( dt ); boltQueue();
+		magic.update( dt, camera ); skillFx.update( dt, camera );
 		fireflies.update( dt, firefliesAt( hour ) * ( 1 - THREE.MathUtils.smoothstep( shown.rain, 0.03, 0.2 ) ), camera ); // (none in the rain)
 		rain.update( dt, shown.rain, camera, [ 0, 0 ], 0.3 + 0.7 * uSkyDay.value * ( 1 - 0.4 * uDark.value ) + 2 * uFlash.value );
 		meteors.update( uNight.value > 0.7 );
@@ -2851,7 +3733,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	setTimeout( () => bv.makeThumbs( device ), 4000 ); // (the build menu's pictures: a few seconds in, one a frame)
 
 	frame();
-	window.__game = { ws, layout, bv, inv, harvest, saves, saveNow, pf, toggleBuild, act, hitNode, get vitals() { return vitals; }, get slimes() { return slimes; }, get npcView() { return npcView; }, lockOn, groundAt, moves, equip, wheel, get debris() { return debris; }, get slamFx() { return slamFx; }, fireflies, meteors, get mover() { return mover; }, get dummies() { return dummies; }, get voice() { return voice; }, talk, camera, minimap, fullMap, mapMs, mapMarkers, get waypoint() { return waypoint; }, get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
+	window.__game = { tk, tkGrab, get TK() { return TK; }, setPvp, get pvp() { return pvpOn(); }, ws, layout, bv, inv, progress, skills, skillFx, magic, startSkill, harvest, saves, saveNow, pf, toggleBuild, act, hitNode, get vitals() { return vitals; }, get slimes() { return slimes; }, get npcView() { return npcView; }, lockOn, groundAt, moves, equip, wheel, get debris() { return debris; }, get slamFx() { return slamFx; }, fireflies, meteors, get mover() { return mover; }, get dummies() { return dummies; }, get voice() { return voice; }, talk, camera, minimap, fullMap, mapMs, mapMarkers, get waypoint() { return waypoint; }, get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
 	window.__forest = { csm, get gpu() { return { render: gpuRender, compute: gpuCompute }; }, setCharacter, get hero() { return hero; }, renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { timeAct( { hour: h } ); sim.clock.hour = hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { timeAct( { dayStep: d - day } ); sim.clock.day = day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
 	window.renderer = renderer; // tools/page-eval.mjs waits for it
 	requestAnimationFrame( loop );

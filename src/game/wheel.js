@@ -1,11 +1,11 @@
 // The weapon wheel: E held opens it (the world goes on under it: it's shared), the mouse
 // points at a weapon (its movement, the pointer being captured: a pick by direction from the middle), letting go of
-// E takes it up. A tap of E with no pointing: the next weapon. (Keys 1–3 and the touch button: game.js)
+// E takes it up. A tap of E with no pointing: the next weapon. (Keys 1–4 and the touch button: game.js)
 
 import { WEAPONS } from '../engine/weapons.js';
 
-const ICONS = { fists: '✊', sword: '🗡️', greatsword: '⚔️' };
-const NAMES = { fists: 'Fists', sword: 'Sword & shield', greatsword: 'Greatsword' };
+const ICONS = { fists: '✊', sword: '🗡️', greatsword: '⚔️', magic: '🔮' };
+const NAMES = { fists: 'Fists', sword: 'Sword & shield', greatsword: 'Greatsword', magic: 'Magic' };
 const PICK = 40; // (px of mouse movement before a direction counts)
 
 export function createWheel( { onPick } ) {

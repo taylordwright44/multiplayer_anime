@@ -146,7 +146,7 @@ function drawSaves() {
 }
 saves.list().then( ( l ) => { worlds = l; drawSaves(); } ).catch( () => {} );
 const prefs = ( () => { try { return JSON.parse( saved( 'world' ) ) ?? {}; } catch { return {}; } } )();
-const keepPrefs = () => save( 'world', JSON.stringify( { voice: voiceMode, cheats: $( '#cheats' ).checked, auto: $( '#auto' ).checked, open: $( '#open' ).checked } ) );
+const keepPrefs = () => save( 'world', JSON.stringify( { voice: voiceMode, cheats: $( '#cheats' ).checked, pvp: $( '#pvp' ).checked, auto: $( '#auto' ).checked, open: $( '#open' ).checked } ) );
 // open to friends (hosted, with a code) or not: as last chosen
 const online = () => $( '#open' ).checked;
 const showOnline = () => { $( '#play-opts .online' ).hidden = ! online(); drawSaves(); };
@@ -155,9 +155,10 @@ const showVoice = () => { for ( const b of $( '#voice' ).children ) b.classList.
 for ( const b of $( '#voice' ).children ) b.addEventListener( 'click', () => { voiceMode = b.dataset.v; showVoice(); keepPrefs(); } );
 showVoice();
 $( '#cheats' ).checked = !! prefs.cheats;
+$( '#pvp' ).checked = !! prefs.pvp; // (off unless the host turns it on)
 $( '#auto' ).checked = prefs.auto ?? true; // (on unless turned off: whoever has the code was invited)
 $( '#open' ).checked = !! prefs.open;
-for ( const id of [ '#cheats', '#auto', '#open' ] ) $( id ).addEventListener( 'change', keepPrefs );
+for ( const id of [ '#cheats', '#pvp', '#auto', '#open' ] ) $( id ).addEventListener( 'change', keepPrefs );
 $( '#open' ).addEventListener( 'change', showOnline );
 showOnline();
 show( 'main' );
@@ -176,7 +177,7 @@ async function play( seed, slot, worldName ) {
 async function host( seed, slot, worldName ) {
 
 	status( null, 'connecting…' );
-	const session = await Session.host( { transport: transport(), name: myName(), look: loadLook(), seed, config: { physics: true, cheats: $( '#cheats' ).checked, voice: voiceMode }, autoAccept: $( '#auto' ).checked } );
+	const session = await Session.host( { transport: transport(), name: myName(), look: loadLook(), seed, config: { physics: true, cheats: $( '#cheats' ).checked, pvp: $( '#pvp' ).checked, voice: voiceMode }, autoAccept: $( '#auto' ).checked } );
 	const dev = await device();
 	title.hidden = true;
 	await startGame( { seed, session, name: myName(), slot, worldName, device: dev } );

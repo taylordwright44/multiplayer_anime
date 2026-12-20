@@ -101,6 +101,8 @@ test( 'hurt: knocked back, and dead at no hit points; dead ones go', () => {
 	assert.ok( s.x > 0, 'knocked away' );
 	npcs.hurt( { id, dmg: 999, dir: [ 1, 0 ] }, 'p' );
 	assert.equal( s.st, ST.DEAD );
+	const kill = npcs.events.find( ( e ) => e.kill );
+	assert.ok( kill && kill.by.length === 1 && kill.by[ 0 ] === 'p' && kill.hp === s.max, 'its defeat: who gets the experience' );
 	run( npcs, players, 1 );
 	assert.ok( ! npcs.list.has( id ), 'gone' );
 

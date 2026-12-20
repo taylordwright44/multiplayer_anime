@@ -94,3 +94,28 @@ test( 'grass slows a rolling ball to a stop (and holds it on a gentle slope); ba
 	assert.ok( punched.asleep && punched.moved > 2 && punched.moved < 12, `flat grass, punched: stopped after ${ punched.moved.toFixed( 1 ) } m` );
 
 } );
+
+test( 'telekinesis: a held crate goes where it is held, one holder at a time, and is thrown when let go', async () => {
+
+	const a = await createSim( { ground } );
+	startingBodies( a, ground, spawn );
+	a.start( null );
+	let now = 0;
+	const run = ( n ) => { for ( let i = 0; i < n; i ++ ) { now += 1000 / 60; a.update( 1 / 60, now ); } };
+	run( 120 );
+	const s = a.bodies.get( 6 ).s, to = [ s[ 0 ] + 2, s[ 1 ] + 2.5, s[ 2 ] - 1 ];
+	for ( let i = 0; i < 12; i ++ ) { a.act( 'A', { type: 'hold', id: 6, to } ); run( 6 ); }
+	const p = a.bodies.get( 6 ).s;
+	assert.ok( Math.hypot( p[ 0 ] - to[ 0 ], p[ 1 ] - to[ 1 ], p[ 2 ] - to[ 2 ] ) < 0.3, `held there (${ [ ...p.slice( 0, 3 ) ].map( ( v ) => v.toFixed( 2 ) ) } vs ${ to })` );
+	a.act( 'B', { type: 'hold', id: 6, to: [ 0, 9, 0 ] } );
+	assert.deepEqual( a.holds.get( 6 ).to, to, 'not taken by another player while held' );
+	a.act( 'A', { type: 'hold', id: 6, to: null, fling: [ 0, 0, - 100 ] } );
+	assert.equal( a.holds.has( 6 ), false );
+	const z0 = a.bodies.get( 6 ).s[ 2 ];
+	run( 10 );
+	assert.ok( a.bodies.get( 6 ).s[ 2 ] < z0 - 1.5, 'thrown the way it was flung (its speed capped)' );
+	a.act( 'B', { type: 'hold', id: 6, to: [ 0, 4, 0 ] } );
+	run( 31 + 1 );
+	assert.equal( a.holds.has( 6 ), false, 'a hold not renewed lapses' );
+
+} );

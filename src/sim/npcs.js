@@ -8,7 +8,8 @@
 //   npcs.hurt( act, from )          a blow (the authority): { id, dmg, dir: [ x, z ], kb }
 //   npcs.view( tick )               what to draw: [ { id, kind, size, x, y, z, yaw, hp, max, st, ph } ] (between
 //                                   samples on a replica; as stepped on the authority)
-//   npcs.events                     what happened to players: [ { n, to, dmg, x, z, kind } ] (hits: game.js applies
+//   npcs.events                     what happened: [ { n, to, dmg, x, z, kind } ] (hits on players) and [ { n, kill: 1,
+//                                   by: [ ids ], hp, x, z, kind } ] (a creature defeated: its experience); (hits: game.js applies
 //                                   the ones to me, once each, by n)
 //
 // A slime hops: a hop is a short arc (ph 0 → 1), then a rest on the ground. It sits about, now and then hopping
@@ -276,7 +277,15 @@ export function createNpcs( { heightAt: terrainAt, pathfinder: pf, kindAt = () =
 		const dir = Array.isArray( act.dir ) && act.dir.every( Number.isFinite ) ? act.dir : [ 0, 0 ];
 		const kb = Math.min( 12, Math.max( 0, act.kb ?? 4 ) );
 		s.raid = null;
-		if ( s.hp <= 0 ) { s.st = ST.DEAD; s.t = 0; s.ph = - 1; return; }
+		if ( typeof from === 'string' ) ( s.by ??= new Set() ).add( from );
+		if ( s.hp <= 0 ) {
+
+			s.st = ST.DEAD; s.t = 0; s.ph = - 1;
+			// (its defeat: everyone who hurt it shares the experience — game.js, progress.js)
+			npcs.events.push( { n: ++ seq, at: time, kill: 1, by: [ ...( s.by ?? [] ) ], hp: s.max, x: + s.x.toFixed( 2 ), z: + s.z.toFixed( 2 ), kind: s.kind } );
+			return;
+
+		}
 		s.st = ST.HURT; s.t = 0; s.target = from;
 		hop( s, dir[ 0 ], dir[ 1 ], kb, 0.35, 0.35 + kb * 0.04 );
 		s.yaw = Math.atan2( - dir[ 0 ], - dir[ 1 ] ); // (facing who hit it)

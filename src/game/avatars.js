@@ -12,11 +12,11 @@ import { createAppearance } from '../engine/appearance.js';
  * @param {THREE.WebGPURenderer} o.renderer
  * @param {THREE.DirectionalLight} o.sun
  * @param {Function} o.baseModel — ( base name ) → [ url, options ] (main: the creator's bases)
- * @param {Function} [o.onSlam] — ( x, z, yaw, pose ): one of them lands a jumping slash
+ * @param {Function} [o.onSlam] — ( x, z, yaw, pose, id ): one of them lands a jumping slash
  * @param {Function} [o.onPunch] — ( x, z, yaw, act, hero, id ): one of them throws a punch or swings (as their moves come in)
  * @param {boolean} [o.toon]
  */
-export function createAvatars( { scene, renderer, sun, baseModel, toon = true, onPunch = null, onSlam = null } ) {
+export function createAvatars( { scene, renderer, sun, baseModel, toon = true, onPunch = null, onSlam = null, reachOf = null } ) {
 
 	const avatars = new Map(); // id → { hero, base, look, loading, tag, proxy }
 	const tags = document.createElement( 'div' );
@@ -94,14 +94,14 @@ export function createAvatars( { scene, renderer, sun, baseModel, toon = true, o
 			if ( A.roll > 0 ) { L.roll = L.roll <= 0 || A.roll > L.roll + 0.15 ? A.roll : Math.max( Math.min( L.roll - dt, A.roll ), 1e-3 ); } else L.roll = 0;
 			// (their jumping slash: its clip time, run on at the rate they send; its slam, when their count of them moves)
 			if ( A.plunge >= 0 ) { L.plunge = L.plunge >= 0 && Math.abs( L.plunge - A.plunge ) < 0.3 ? Math.min( Math.max( L.plunge + dt * ( A.plRate ?? 0 ), A.plunge ), A.plunge + 0.3 ) : A.plunge; } else L.plunge = - 1;
-			if ( L.slam !== undefined && A.slam !== undefined && A.slam !== L.slam ) onSlam?.( P.x, P.z, a.hero.yaw, P );
+			if ( L.slam !== undefined && A.slam !== undefined && A.slam !== L.slam ) onSlam?.( P.x, P.z, a.hero.yaw, P, id );
 			L.slam = A.slam;
 			// (hit: their flinch, its clock run on here too)
 			if ( A.hit >= 0 ) L.hit = L.hit >= 0 && L.hit <= A.hit + 0.3 && L.hit >= A.hit - 0.3 ? L.hit + dt : A.hit; else L.hit = - 1;
 			// (their pull over the top when climbing: its clock run on here too, at the rate it plays: game.js CLIMB.topRate)
 			if ( A.climb === 2 ) L.climbT = L.climbT !== undefined && L.climbT >= 0 && Math.abs( L.climbT - A.climbT ) < 0.4 ? Math.max( L.climbT + dt * 2.4, A.climbT ) : A.climbT; else L.climbT = - 1;
 			X.act = { ...A, punch: L.punch, roll: L.roll, hit: L.hit, plunge: L.plunge, climbT: A.climb === 2 ? L.climbT : 0 };
-			a.hero.update( dt, X, { face: P.yaw, aim: !! P.aim } );
+			a.hero.update( dt, X, { face: P.yaw, aim: !! P.aim, reach: reachOf?.( P ) ?? null } ); // (reach: an arm out to what they hold)
 
 			v.set( P.x, P.y + a.hero.eyeHeight + 0.35, P.z ).project( camera );
 			const show = v.z < 1 && Math.abs( v.x ) < 1.1 && Math.abs( v.y ) < 1.1;
@@ -125,8 +125,8 @@ export function createAvatars( { scene, renderer, sun, baseModel, toon = true, o
 }
 
 // my pose for the others: where I am, the way my body faces, and the moves in progress (enough for their copy of
-// character.js to animate me as I am)
-export function poseOf( player, hero, aim ) {
+// character.js to animate me as I am); power: what my attributes make my blows and spells (progress.js stats: PvP)
+export function poseOf( player, hero, aim, power = null ) {
 
 	const a = player.act;
 	return {
@@ -135,7 +135,7 @@ export function poseOf( player, hero, aim ) {
 		g: player.onGround ? 1 : 0, fly: player.fly ? 1 : 0, swim: player.swim ? 1 : 0, ck: + player.crouchK.toFixed( 2 ), aim: aim ? 1 : 0,
 		act: { crouch: a.crouch, roll: + a.roll.toFixed( 3 ), rollT: a.rollT, punch: + a.punch.toFixed( 3 ), punchT: + a.punchT.toFixed( 3 ), side: a.side, block: a.block,
 			weapon: a.weapon, combo: a.combo, hit: + a.hit.toFixed( 3 ), plunge: + a.plunge.toFixed( 3 ), plRate: + a.plRate.toFixed( 2 ), slam: a.slam,
-			climb: a.climb, climbPitch: + a.climbPitch.toFixed( 3 ), climbT: + a.climbT.toFixed( 3 ), down: + ( a.down ?? 0 ).toFixed( 2 ), downT: + ( a.downT ?? 0 ).toFixed( 2 ), dieV: a.dieV ?? 0, sit: a.sit ?? 0, sitT: + ( a.sitT ?? 0 ).toFixed( 2 ) }
+			climb: a.climb, climbPitch: + a.climbPitch.toFixed( 3 ), climbT: + a.climbT.toFixed( 3 ), down: + ( a.down ?? 0 ).toFixed( 2 ), downT: + ( a.downT ?? 0 ).toFixed( 2 ), dieV: a.dieV ?? 0, sit: a.sit ?? 0, sitT: + ( a.sitT ?? 0 ).toFixed( 2 ), sleep: a.sleep ?? 0, at: a.at ?? null, skill: a.skill || '', sat: a.sat ?? null, blink: a.blink ?? 0, tk: a.tk ?? 0, pw: + ( power?.melee ?? 1 ).toFixed( 2 ), sp: + ( power?.spell ?? 1 ).toFixed( 2 ) }
 	};
 
 }

@@ -315,18 +315,25 @@ body.creating #corner { display: none; }
 #vitals .bar { position: relative; height: 9px; background: rgba(10, 10, 12, .7); border: 1px solid rgba(214, 190, 130, .85);
 	box-shadow: 0 1px 3px rgba(0,0,0,.6), inset 0 0 0 1px rgba(0,0,0,.6); overflow: hidden; }
 #vitals .bar i, #vitals .bar b { position: absolute; left: 0; top: 0; bottom: 0; }
-#vitals .hp { width: 280px; height: 11px; }
+#vitals .hp { width: calc(280px * var(--hpw, 1)); height: 11px; }
 #vitals .hp i { background: linear-gradient(#e0574a, #9c1c16); z-index: 1; }
 #vitals .hp b { background: #e8d9a8; }
 #vitals .hp span { display: none; }
 #vitals.low .hp { animation: lowhp 1s ease-in-out infinite; }
 @keyframes lowhp { 50% { border-color: #ff5a4a; } }
-#vitals .st { width: 230px; }
+#vitals .st { width: calc(230px * var(--stw, 1)); }
+#vitals .mp { width: calc(230px * var(--mpw, 1)); }
+#vitals .mp i { background: linear-gradient(#6fa8ff, #2a4fb8); }
+#vitals .mp.out { border-color: #6fa8ff; }
+#vitals .lvl { display: flex; align-items: center; gap: 7px; margin-top: 1px; }
+#vitals .lvl span { font: 700 11px system-ui, sans-serif; color: #ffd25a; text-shadow: 0 1px 2px #000; min-width: 30px; }
+#vitals .xp { width: 140px; height: 4px; border-color: rgba(214, 190, 130, .5); }
+#vitals .xp i { background: linear-gradient(90deg, #b48cff, #ffd25a); }
 #vitals .st i { background: linear-gradient(#8fd45a, #3f8a22); }
 #vitals .st.out i { background: linear-gradient(#d4a05a, #8a5a22); }
 body.creating #vitals { display: none; }
 body.touch #vitals { left: calc(58px + env(safe-area-inset-left)); top: calc(12px + env(safe-area-inset-top)); }
-body.touch #vitals .hp { width: min(200px, 34vw); } body.touch #vitals .st { width: min(165px, 28vw); }
+body.touch #vitals .hp { width: min(200px, 34vw); } body.touch #vitals .st, body.touch #vitals .mp { width: min(165px, 28vw); }
 #hurt { position: fixed; inset: 0; z-index: 2; pointer-events: none; opacity: 0; box-shadow: inset 0 0 160px 40px rgba(200, 20, 10, .75); }
 #downed { position: fixed; left: 50%; top: 38%; transform: translate(-50%, -50%); z-index: 6; pointer-events: none; text-align: center; color: #fffdf4;
 	font: 700 34px system-ui, sans-serif; text-shadow: 0 2px 8px rgba(0,0,0,.8); opacity: 0; transition: opacity .6s; }
@@ -411,6 +418,7 @@ body.touch #chat .chat-btn { display: block; position: fixed; top: calc(8px + en
 				<div class="segmented" id="voice">
 					<button data-v="none">None</button><button data-v="proximity" title="voices come from the characters, fading with distance">Proximity</button><button data-v="global" title="everyone hears everyone">Global</button>
 				</div>
+				<label class="check"><input type="checkbox" id="pvp"> PvP <span class="sub">players can hurt each other</span></label>
 				<label class="check"><input type="checkbox" id="auto"> Let friends in without asking</label>
 				<p class="hint">Up to 4 players. The world keeps running if you tab out: another player's game takes it over until you're back. Closed, you can still open it later from the Players menu.</p>
 			</div>

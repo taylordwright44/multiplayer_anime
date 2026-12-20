@@ -3,7 +3,8 @@
 #   tools/anims/build.sh [dir]      (dir: default ~/Downloads/mixamo)
 #   then tools/anims/seal.sh, which encrypts them for the repository and the deploy (see there)
 # The dir holds "Female Locomotion Pack.zip", "Male Locomotion Pack.zip" and the single clips, as Mixamo names them;
-# and the weapon packs, if there ("Pro Sword and Shield Pack.zip", "Great Sword Pack.zip"): sword.json, greatsword.json
+# and the weapon packs, if there ("Pro Sword and Shield Pack.zip", "Great Sword Pack.zip", "Pro Magic Pack.zip"): sword.json,
+# greatsword.json, magic.json
 # (one set each for every body: the clips swap in while she holds that weapon, character.js)
 set -euo pipefail
 SRC="${1:-$HOME/Downloads/mixamo}"
@@ -57,4 +58,15 @@ if [ -f "$SRC/Great Sword Pack.zip" ]; then
 		slash1="great sword slash.fbx" slash2="great sword attack.fbx" slash3="great sword slash (3).fbx" \
 		blockIdle="great sword blocking (2).fbx" impact="great sword impact.fbx" draw="draw a great sword 1.fbx" \
 		slashJump="great sword jump attack.fbx" die="two handed sword death.fbx" die2="two handed sword death (2).fbx" 2>&1 | grep -v Warning
+fi
+# magic: its stance's moves, two one-handed casts and the two-handed area attack (the combo: two bolts, then the nova,
+# game.js), its block (the barrier), a hit, its deaths
+if [ -f "$SRC/Pro Magic Pack.zip" ]; then
+	unzip -oq "$SRC/Pro Magic Pack.zip" -d "$TMP/mg"
+	node tools/anims/convert.mjs magic "$TMP/mg" idle="standing idle.fbx" walk="Standing Walk Forward.fbx" run="Standing Run Forward.fbx" \
+		back="Standing Walk Back.fbx" backRun="Standing Run Back.fbx" \
+		strafeL="Standing Walk Left.fbx" strafeR="Standing Walk Right.fbx" strafeRunL="Standing Run Left.fbx" strafeRunR="Standing Run Right.fbx" \
+		slash1="Standing 1H Magic Attack 01.fbx" slash2="Standing 1H Magic Attack 02.fbx" slash3="Standing 2H Magic Area Attack 01.fbx" \
+		block="Standing Block Start.fbx" blockIdle="Standing Block Idle.fbx" impact="Standing React Small From Front.fbx" \
+		die="Standing React Death Backward.fbx" die2="Standing React Death Forward.fbx" 2>&1 | grep -v Warning
 fi

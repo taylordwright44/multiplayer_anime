@@ -288,10 +288,25 @@ export function createPhysics( ground ) {
 
 	};
 
+	// (telekinesis: sim.js holds) a body steered toward a point — its velocity eased toward one that closes the gap
+	// (at most vmax m/s), its spin damped — and a body thrown (its velocity set)
+	const steer = ( id, to, vmax = 14 ) => {
+
+		const b = bodies.get( id );
+		if ( ! b ) return;
+		const p = b.translation(), v = b.linvel(), w = b.angvel();
+		let tx = ( to[ 0 ] - p.x ) * 9, ty = ( to[ 1 ] - p.y ) * 9, tz = ( to[ 2 ] - p.z ) * 9;
+		const l = Math.hypot( tx, ty, tz );
+		if ( l > vmax ) { tx *= vmax / l; ty *= vmax / l; tz *= vmax / l; }
+		b.setLinvel( { x: v.x + ( tx - v.x ) * 0.35, y: v.y + ( ty - v.y ) * 0.35 + 9.81 / 60, z: v.z + ( tz - v.z ) * 0.35 }, true );
+		b.setAngvel( { x: w.x * 0.9, y: w.y * 0.9, z: w.z * 0.9 }, true );
+
+	};
+	const throwBody = ( id, v ) => bodies.get( id )?.setLinvel( { x: v[ 0 ], y: v[ 1 ], z: v[ 2 ] }, true );
 	const impulse = ( id, imp, point ) => bodies.get( id )?.applyImpulseAtPoint( imp, point ?? bodies.get( id ).translation(), true );
 
 	return {
-		world, bodies, addBody, removeBody, setState, getState, setPlayer, step, impulse, touching, prepare, refresh, addStatic, removeStatic,
+		world, bodies, addBody, removeBody, setState, getState, setPlayer, step, impulse, steer, throwBody, touching, prepare, refresh, addStatic, removeStatic,
 		isSleeping: ( id ) => bodies.get( id )?.isSleeping() ?? true,
 		get tiles() { return tiles.size; }
 	};

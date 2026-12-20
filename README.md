@@ -19,7 +19,7 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
   where there is also a voice volume. Each player can mute anyone in the Players page, and a 🎤 by a name shows who's
   talking. The audio goes straight between the players over the same WebRTC connections as the game (`src/net/voice.js`).
   Netlib has no voice API, so this adds the microphone to Netlib's own connections: after a Netlib update, check that file first.
-- **Game menu (Esc, or ☰ on a phone):** resume, character, players (the session, invites, kick, allow cheats),
+- **Game menu (Esc, or ☰ on a phone):** resume, character, players (the session, invites, kick, allow cheats, PvP),
   settings (graphics and game; kept in the browser), controls, quit. Losing the mouse (Esc, tabbing away) opens it.
 - **Map:** a minimap (top right; M opens the full map) that turns with the camera, with a compass ring, your coordinates and
   heading, the other players and their waypoints. The menu's Map page shows the whole world: drag, zoom, and click to
@@ -48,10 +48,43 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
   climbing cost stamina (out of it: a jog, no attacks or rolls, and you let go of a climb until it's back). Falls past
   6 m hurt. At no hit points you die (the death clip of the weapon in hand) and respawn at the camp; slimes never spawn within 45 m of it or go within 22 m. Cheats: `!slimes on|off|here`,
   `!heal`; URL `mobs=0` starts with none.
+- **Magic** (the weapon wheel's fourth, key **4**; `src/game/magic.js`, clips from Mixamo's *Pro Magic Pack*): an orb
+  in the right hand. Left click casts a bolt from the hand each click, as fast as you click (a rune circle as she winds up, a
+  trail, a burst where it lands; locked on, they bend after the target). Right click (held) aims instead of blocking: the
+  camera comes in over her right shoulder, she walks, and a crosshair (red on something to hit) shows where bolts
+  go; the others' copies fly to the same point (it's in the pose). Bolts stop at the ground and at what's built, and hurt slimes, sway the punching bag and push crates and
+  other players; each machine draws everyone's casts and decides what reaches its own player, like the blades. All
+  pooled and solid (cut-out shapes in colours over 1), so nothing is made or compiled mid-fight.
+- **Skills and mana** (`src/game/skills.js`, how they look: `src/game/skillfx.js`): spells and skills cost **mana**
+  (the blue bar; blades, running and rolling still cost stamina). The **mouse wheel** scrolls through the skills of
+  the weapon held, shown bottom right with their cost and cooldown. Magic casts the one picked with a click; the
+  greatsword uses its skill with **F** (F still opens doors, sits and sleeps when there's something to do).
+  - Magic: *Arcane Bolt* (the bolts above), *Arcane Nova* (a ground circle, a light pillar, a shockwave that throws
+    back what's within ~5 m), *Telekinesis* (below; all three at level 1), *Ice Lances* (five shards in a fan;
+    level 2) and *Thunderstrike* (lightning where you aim, on your locked-on target, or 9 m ahead; level 3).
+  - *Telekinesis*, as a physics gun: click to take hold of the crate, ball or barrel under the crosshair (within
+    ~18 m); a beam runs from her raised hand to it, the camera goes over her shoulder, and it floats where you aim,
+    following you. The wheel brings it nearer or pushes it further while it's held; click again to set it down, **F**
+    to throw it (hard enough to hurt a creature it flies into). Mana: 6 to take hold, 4 a second, 10 a throw. The
+    world's host moves it (`sim.js` 'hold'), so everyone sees it go, and their beam too; one holder at a time.
+  - Greatsword: *Fissure* (level 1: the jumping slash's slam from a hop; the ground splits ahead, slabs heave up
+    along a molten crack, the grass parts, anything loose on it is thrown into the air and rocks on it break) and
+    *Crescent Wave* (level 2: a flying blade of light that cuts through everything in a line: barrels sliced as a
+    sword slices them, trees felled at once).
+  - The jumping slash's slam (and so the Fissure) blows the grass flat in a ring around it.
+  - With magic, the dodge (Z) is a blink instead of a roll: she vanishes in a burst of light, streaks ~5.5 m as a mist
+    of motes (untouchable, as in a roll; agility takes her further) and bursts back into view.
+  - The others see every skill and are knocked by it; as with blows, the caster decides what it does to creatures.
+- **Levels and attributes** (`src/game/progress.js`): defeating monsters gives experience, shared by everyone who hurt
+  them. Each level gives 3 points for Vitality (health), Strength (blade, fist and greatsword-skill damage), Stamina,
+  Mana (pool, regen, spell damage) and Agility (move speed, jump height, dodge roll distance). Saved with what you carry.
+- **The inventory** (**I**; **K** opens it on the skills) has four pages: Items; Equipment (slots for armour and
+  clothes, still empty); Skills (every skill by weapon, its cost, cooldown and level, and whether it's on the wheel);
+  Character (level, experience, attributes to spend points on, and what they come to).
 - **Climbing:** push into a steep slope (from ~46°, before it gets too steep to walk at ~50°) and she takes hold:
   toward the slope climbs up, away climbs down, sideways goes across. Where it levels off she pulls herself over the
   top, and Space lets go. A weapon in hand is put away while she climbs and drawn again after; drawing one mid-climb
-  lets go. Buildings climb the same way: walls, a doorway's posts, foundations' sides and roofs. She can stand on a
+  lets go. No blows, guard or aim on the wall (a guard still held goes up once she's off). Buildings climb the same way: walls, a doorway's posts, foundations' sides and roofs. She can stand on a
   wall's top or a roof, and build while climbing. Slopes are otherwise slower going from ~25° and can't be walked up
   past ~50°.
 - **The time and weather for game code:** `env` (`src/game/environment.js`; `window.env` in the console) answers
@@ -60,6 +93,10 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
   events, the same on every machine: `env.on( 'fullmoon' | 'sunset' | 'sunrise' | 'night' | 'rainstart' | 'stormstart'
   | 'fogstart' | 'lightning' | 'hour' | 'newday' | 'weather' …, fn )`. Shared things (a werewolf pack) are spawned where
   `env.runsWorld` is true, on the one machine that runs the world. The file's header lists it all.
+- **PvP:** off unless the host turns it on: on the title screen (with "Open to friends"), in the Players page or with
+  `!pvp on`. Off, the others' blows, spells and skills pass you by (bolts fly through players). On, they knock you
+  back and hurt you (three quarters of what they'd do to a slime, raised by the attacker's strength or mana); a
+  guard facing the blow takes it on stamina. Each player's own game decides what reaches them, as with everything else.
 - **Cheats (as Minecraft's "allow cheats"):** off unless the host allows them, on the title screen, in the Players
   page or with `!cheats on`. Then anyone in the world can type chat commands (`!help`): `!fly`, `!tp x z`,
   `!time 6:30` / `noon` / `night`, `!timespeed stop|normal|fast`, `!day +1`, `!moon full`, `!fog mist` (`!fog auto`: the mornings' own),
@@ -93,6 +130,11 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
     or flat roof (turned square to it there), facing you; **R** turns it an eighth more. It's made of what it's made
     of: no wood or stone choice. It can't go into a wall or other furniture, is solid to walk into, and comes down
     (refunded) with the floor under it.
+  - **Beds:** at night (19:00–5:30), **F** by one lies her down on it (moving or F gets her up). Everyone in the world
+    in a bed for 3 s — the screen darkening, the prompt counting who's in — and whoever runs the world makes it
+    6:30 the next morning (`sim.js` `SLEEP`); everyone gets up. Lying in bed heals like sitting by the fire. The
+    lying pose is the backward death clip's last frame until a sleeping clip is added (`character.js` uses a set's
+    `sleep` clip if it has one).
   - A foundation needs clear ground (no tree, rock or other foundation in its way), no more than a 4 m drop under it,
     and must be away from the camp.
   - Walls, doorways and windows go on a foundation's edges or on other walls.
@@ -120,6 +162,7 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
   - Saves happen a few seconds after a change, every 30 s, when the tab is hidden and with `!save`. The title screen
     lists the saved worlds. `?load=0` starts without the save. `!give wood 999`, `!give stone 50` (a cheat) fill your
     inventory, and with a player ID from the Players page (`!give wood 999 X5S6`) theirs. With no amount, you get 1.
+  - `!xp 500` gives experience (levels as it adds up); `!respec` gives every attribute point back.
 
 ## Starting a new game from this
 
@@ -185,7 +228,10 @@ src/game/seed.js       world seeds: random, typed numbers or words
 src/game/building.js   building pieces and their rules: snapping, support, collapse, surfaces, creature nav
 src/game/build-view.js the pieces drawn, the ghost, build mode
 src/game/harvest.js    trees and rocks cut: hidden, felled, chips; the target of a blow
-src/game/inventory.js  what the player carries, the pickup popups, the bag (I)
+src/game/inventory.js  what the player carries, the pickup popups, the book (I, K): items, equipment, skills, character
+src/game/progress.js   levels, experience, attributes and what they make of her
+src/game/skills.js     the skills by weapon, which are on the wheel, cooldowns, the skill box
+src/game/skillfx.js    Thunderstrike, Fissure and Crescent Wave drawn
 src/game/save.js       saves in OPFS (localStorage as the fallback)
 src/sim/worldstate.js  the shared buildings and cut trees/rocks: acts, regrowth, snapshots, saves
 src/net/transport.js   Netlib (and a same-browser loopback for tests)
@@ -211,3 +257,6 @@ Models from the "SG Environment Asset Pack" came with no licence: check its term
 public. The bases (`girl.vrm`, `boy.vrm`) are exported from VRoid Studio's default models: check
 VRoid's terms for them before publishing. `player.vrm` (the girl's hair donor) is pixiv's VRM sample, under the VRM
 Public License 1.0.
+The magic's look borrows ideas (a spell's wind-up → release → impact → after, launch rune circles, sparks) from
+[Ultra Elements](https://github.com/IanCadle/ultra-elements) (MIT); none of its code, which is WebGL2 GLSL. Fissure is
+after its earth spell of that name, Ice Lances and Thunderstrike after ideas in its spellbook.

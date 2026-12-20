@@ -55,6 +55,10 @@ test( 'trees cut by blows, grown back later, not into a building', () => {
 	assert.ok( ws.events.some( ( e ) => e.k === 'fell' && e.key === 'b1' ) );
 	assert.equal( ws.act( 'A', { type: 'harvest', key: 'b1', dmg: 60 }, 12 ), false, 'already down' );
 	assert.equal( ws.act( 'A', { type: 'harvest', key: 'nope', dmg: 60 }, 12 ), false );
+	// (a felling blow — the Crescent Wave, the Fissure: a tree down at once, a rock broken)
+	const ws2 = make();
+	assert.equal( ws2.act( 'A', { type: 'harvest', key: 'b1', dmg: 1, fell: 1, dir: [ 1, 0 ] }, 5 ), true, 'felled at once' );
+	assert.equal( ws2.act( 'A', { type: 'harvest', key: 'r1', dmg: 1, fell: 1 }, 5 ), true, 'a rock broken at once' );
 	// a tree right by where we build: cut, then a foundation over its spot
 	ws.act( 'A', { type: 'harvest', key: 'b2', dmg: 60 }, 12 );
 	ws.act( 'A', { type: 'build', p: { type: 'foundation', x: 0, y: 10.3, z: 0, rot: 0 } }, 13 );

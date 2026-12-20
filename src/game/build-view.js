@@ -17,7 +17,7 @@
 //   bv.dismantle( dt, held ) → id | null                   (X held) a piece to take down, once held long enough
 
 import * as THREE from 'three/webgpu';
-import { positionGeometry, fract, floor, sin, mix, smoothstep, color, float, max, abs } from 'three/tsl';
+import { positionGeometry, normalGeometry, texture, select, fract, floor, sin, mix, smoothstep, color, float, max, abs } from 'three/tsl';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { toon } from '../engine/world.js';
 import { PIECES, PIECE_TYPES, G, WALL_H, ROOF_RISE, MATS, MAT_TYPES, matOf, costOf, WIN_HW, WIN_Y0, WIN_Y1, FLAT_T, DOOR_HW, DOOR_H, TABS, toWorld, isFurniture } from './building.js';
@@ -95,6 +95,17 @@ const flags = () => {
 	const shade = fract( sin( floor( p.x.mul( 0.8 ).add( off ) ).mul( 5.31 ).add( row.mul( 9.7 ) ) ).mul( 43758.5453 ) ).mul( 0.16 ).add( 0.86 );
 	const mortar = smoothstep( 0, 0.04, u ).mul( smoothstep( 1, 0.96, u ) ).mul( smoothstep( 0, 0.05, v ) ).mul( smoothstep( 1, 0.95, v ) );
 	return mix( color( 0x5a564e ), color( 0xa29b8c ).mul( shade ), mortar );
+
+};
+
+// a detail texture (public/textures/build-*.ktx2: tools/assets/stylize-build.py — seams dark, each board or stone one
+// flat tone; mean ½) on a piece, by the way each face looks: walls across (x or z, and up), floors and roofs from
+// above (x, z); `size` m a repeat, in the piece's own frame (the same on every copy); as a multiplier around 1 on c
+const boxMap = ( t, size, c ) => {
+
+	const n = abs( normalGeometry ), p = positionGeometry.div( size );
+	const uv = select( n.y.greaterThan( max( n.x, n.z ) ), p.xz, select( n.x.greaterThan( n.z ), p.zy, p.xy ) );
+	return color( c ).mul( texture( t, uv ).r.mul( 2 ) );
 
 };
 
@@ -201,7 +212,7 @@ function makeKinds() {
 
 }
 
-export function createBuildView( { scene, layout, ws, inv } ) {
+export function createBuildView( { scene, layout, ws, inv, tex = null } ) {
 
 	const style = document.createElement( 'style' );
 	style.textContent = css;
@@ -213,20 +224,22 @@ export function createBuildView( { scene, layout, ws, inv } ) {
 	const makeLooks = ( rim = true ) => {
 
 		const t = ( o ) => { const m = toon( o ); if ( ! rim ) m.emissiveNode = null; return m; };
-		const base = t( { colorNode: stones(), rimStrength: 0.15 } );
+		// (the textures (tex: world.js loadTextures), or without them, the patterns drawn here)
+		const T = tex?.buildBoards ? tex : null;
+		const base = t( { colorNode: T ? boxMap( T.buildStone, 2.2, 0x9a9486 ) : stones(), rimStrength: 0.15 } );
 		const cloth = t( { col: 0xeee4d0, rimStrength: 0.15 } ), blanket = t( { col: 0x4a6fa5, rimStrength: 0.15 } ), books = t( { col: 0x9b4a3a, rimStrength: 0.15 } );
 		return {
 			wood: {
-				floor: t( { colorNode: planks( p.x, 2.5, 0xb98a56 ), rimStrength: 0.15 } ),
-				logs: t( { colorNode: planks( p.y, 3.2, 0xa4743f, 0x3c2616 ), rimStrength: 0.2 } ),
-				roof: t( { colorNode: planks( p.x, 3.5, 0x8a4a34, 0x3a1e16 ), rimStrength: 0.2 } ),
+				floor: t( { colorNode: T ? boxMap( T.buildPlanks, 4, 0xb98a56 ) : planks( p.x, 2.5, 0xb98a56 ), rimStrength: 0.15 } ),
+				logs: t( { colorNode: T ? boxMap( T.buildBoards, 4.5, 0xa4743f ) : planks( p.y, 3.2, 0xa4743f, 0x3c2616 ), rimStrength: 0.2 } ),
+				roof: t( { colorNode: T ? boxMap( T.buildShingles, 2, 0x8a4a34 ) : planks( p.x, 3.5, 0x8a4a34, 0x3a1e16 ), rimStrength: 0.2 } ),
 				trim: t( { col: 0x5e3d24, rimStrength: 0.2 } ),
 				base, cloth, blanket, books
 			},
 			stone: {
-				floor: t( { colorNode: flags(), rimStrength: 0.15 } ),
+				floor: t( { colorNode: T ? boxMap( T.buildFlags, 3.6, 0xa29b8c ) : flags(), rimStrength: 0.15 } ),
 				logs: base,
-				roof: t( { colorNode: planks( p.x, 4.5, 0x56606a, 0x262a30 ), rimStrength: 0.2 } ), // (slate)
+				roof: t( { colorNode: T ? boxMap( T.buildSlate, 2.8, 0x56606a ) : planks( p.x, 4.5, 0x56606a, 0x262a30 ), rimStrength: 0.2 } ), // (slate)
 				trim: t( { col: 0x4c4a46, rimStrength: 0.2 } ),
 				base, cloth, blanket, books
 			}

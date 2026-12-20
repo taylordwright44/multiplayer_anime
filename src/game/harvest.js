@@ -7,6 +7,7 @@
 //   hv.sync()                            each frame: cut and grown back as the shared state says; its events played
 //   hv.target( x, y, z, yaw, reach )     the tree or rock in front of her, in reach (a blow's): a node, or null
 //   hv.chips( x, y, z, kind, n )         a few chips ('wood' | 'stone'), here only
+//   hv.near( x, z, r )                   the trees and rocks within r m (their trunk's or rock's edge)
 //   hv.update( dt )
 //   hv.onGrow( key )                     (set by the game) a node back: what I'd cut off it is forgotten
 
@@ -144,6 +145,17 @@ export function createHarvest( { scene, world, ws, onObstacle = () => {} } ) {
 	hv.skipEvents = () => { for ( const e of ws.events ) seenEvent = Math.max( seenEvent, e.n ); };
 
 	// ---- a blow's target: the nearest tree trunk or rock in front, within reach (trees: their trunk's circle)
+	hv.near = ( x, z, r ) => {
+
+		const out = [];
+		for ( let i = Math.floor( ( x - r - 3 ) / CELL ); i <= Math.floor( ( x + r + 3 ) / CELL ); i ++ ) for ( let j = Math.floor( ( z - r - 3 ) / CELL ); j <= Math.floor( ( z + r + 3 ) / CELL ); j ++ ) {
+
+			for ( const n of grid.get( ck( i, j ) ) ?? [] ) if ( Math.hypot( n.x - x, n.z - z ) < r + n.r ) out.push( n );
+
+		}
+		return out;
+
+	};
 	hv.target = ( x, y, z, yaw, reach ) => {
 
 		const fx = Math.sin( yaw ), fz = Math.cos( yaw );

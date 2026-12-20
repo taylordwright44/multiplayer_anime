@@ -1,13 +1,14 @@
 // The weapons she can hold (the weapon wheel: game.js), as toon low-poly models made here: a sword and a round
-// shield (held together), and a greatsword (two hands). character.js puts them in her hands.
+// shield (held together), a greatsword (two hands), and magic (an orb in her palm: game/magic.js). character.js puts them in her hands.
 //
 // Each model's own frame: the grip's middle (where the hand closes) at the origin, the blade along +Y, its edges
 // along ±X (flat faces ±Z); the shield faces +Z (its strap side −Z, on the forearm).
 
 import * as THREE from 'three/webgpu';
 import { toon } from './world.js';
+import { magicOrb } from '../game/magic.js';
 
-export const WEAPONS = [ 'fists', 'sword', 'greatsword' ];
+export const WEAPONS = [ 'fists', 'sword', 'greatsword', 'magic' ];
 
 // (per character: each one's materials are lit its own way, character.js `prep`; named so its first-person view
 // doesn't take them for her head or hair). Made once per character and kept: a new material is a new shader to
@@ -65,9 +66,10 @@ export function makeWeapon( name, materials ) {
 	M = materials;
 	if ( name === 'sword' ) return { right: sword( { length: 0.72, width: 0.05, gripLength: 0.13, guardWidth: 0.17 } ), left: shield() };
 	if ( name === 'greatsword' ) return { right: sword( { length: 1.12, width: 0.075, gripLength: 0.3, guardWidth: 0.3, hold: 0.08 } ), left: null };
+	if ( name === 'magic' ) return { right: magicOrb(), left: null };
 	return { right: null, left: null };
 
 }
 
 /** a weapon's reach (m, from her middle) and where its blow lands: for hitting things (game.js) */
-export const REACH = { fists: 1.3, sword: 1.9, greatsword: 2.4 };
+export const REACH = { fists: 1.3, sword: 1.9, greatsword: 2.4, magic: 1.3 };

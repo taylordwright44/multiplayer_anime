@@ -772,7 +772,16 @@ const SLAM = { bend: 0.6, yaw: - 0.3, arm: 0.45, drop: 0.12 };
 
 		// sitting (act.sit: 1 sitting down — the stand-up clip backwards, 2 sitting — its idle, 3 standing up — the
 		// clip forwards; act.sitT s into each), over the whole body; each change fades over
-		if ( a.sit > 0 && C.standUp && C.sitIdle ) {
+		// lying in bed (act.sleep, game.js: a kind of sitting): the set's sleep clip, else its backward death held at its
+		// end — on her back — faded into and out of
+		if ( a.sleep && ( C.sleep || C.die ) ) {
+
+			if ( ! s.sleepWas ) { crossfade(); s.sleepWas = true; s.sleepT = 0; }
+			s.sleepT += dt;
+			blend( tmp, C.sleep ? sample( pose, C.sleep, s.sleepT ) : sample( pose, C.die, C.die.duration - 1e-3, false ), 1 );
+
+		} else if ( s.sleepWas ) { crossfade(); s.sleepWas = false; s.sitWas = 0; }
+		if ( ! a.sleep && a.sit > 0 && C.standUp && C.sitIdle ) { // (lying: not sitting too)
 
 			if ( a.sit !== s.sitWas ) { crossfade(); s.sitWas = a.sit; s.sitIdleT = 0; }
 			const U = C.standUp, t0 = SIT.from, t1 = Math.min( SIT.to, U.duration - 1e-3 ), t = a.sitT ?? 0;
@@ -808,7 +817,7 @@ const SLAM = { bend: 0.6, yaw: - 0.3, arm: 0.45, drop: 0.12 };
 	 * to face when standing still (first person: where the camera looks), else she turns toward where she moves;
 	 * `aim`: face it even moving (fighting).
 	 */
-	const update = ( dt, p, { face = null, aim = false } = {} ) => {
+	const update = ( dt, p, { face = null, aim = false, reach = null } = {} ) => {
 
 		dt = Math.max( dt, 1e-4 );
 		const first = s.lastX === null || Math.hypot( p.x - s.lastX, p.z - s.lastZ ) > 5 || Math.abs( p.y - ( s.lastY ?? p.y ) ) > 5;
@@ -829,6 +838,7 @@ const SLAM = { bend: 0.6, yaw: - 0.3, arm: 0.45, drop: 0.12 };
 		if ( armed !== s.armed ) { s.armed = armed; s.drawT = 0; s.fightKey = ''; if ( set ) crossfade(); }
 		useClips( W ?? baseC );
 		hold( a.weapon && a.weapon !== 'fists' ? a.weapon : 'fists' );
+		for ( const g of held.parts ) g.children[ 0 ]?.userData.tick?.( dt, a ); // (what moves of itself: magic's orb)
 		const rolling = a.roll > 0;
 		if ( aim && face !== null && ! rolling ) s.yaw = angleDamp( s.yaw, face, 16, dt );
 		else if ( dist > 1e-4 && speed > 0.3 ) s.yaw = angleDamp( s.yaw, Math.atan2( dx, dz ), rolling ? 30 : 12, dt );
@@ -1042,6 +1052,10 @@ const SLAM = { bend: 0.6, yaw: - 0.3, arm: 0.45, drop: 0.12 };
 		if ( first && sbm ) { vrm.humanoid.update(); vrm.scene.updateMatrixWorld( true ); sbm.reset(); } // (placed or teleported: the physics starts at rest)
 		if ( light ) toLight.value.subVectors( light.position, light.target.position ).normalize();
 		vrm.update( dt );
+		if ( held.name === 'greatsword' ) leftGrip(); // (after the pose is on the bones)
+		reachW += ( ( reach ? 1 : 0 ) - reachW ) * ( 1 - Math.exp( - 10 * dt ) );
+		if ( reach ) reachAt.copy( reach );
+		if ( reachW > 0.01 ) rightReach( reachAt, reachW );
 
 	};
 
@@ -1125,7 +1139,7 @@ const SLAM = { bend: 0.6, yaw: - 0.3, arm: 0.45, drop: 0.12 };
 				g.scale.setScalar( 1e-4 ); // (warming: see above)
 				model.position.y -= model.userData.hold ?? 0;
 				g.add( model );
-				g.traverse( ( o ) => { o.layers.mask = bone.layers.mask; if ( o.isMesh ) { o.castShadow = o.receiveShadow = true; o.frustumCulled = false; } } );
+				g.traverse( ( o ) => { o.layers.mask = bone.layers.mask; if ( o.isMesh ) { o.castShadow = o.receiveShadow = ! o.userData.glow; o.frustumCulled = false; } } ); // (light casts no shadow)
 				bone.add( g );
 				parts.push( g );
 
@@ -1144,6 +1158,84 @@ const SLAM = { bend: 0.6, yaw: - 0.3, arm: 0.45, drop: 0.12 };
 		for ( const g of held.parts ) g.scale.setScalar( 1e-4 );
 		held.name = name; held.parts = kit.get( name ) ?? [];
 		for ( const g of held.parts ) g.scale.copy( g.userData.scale );
+
+	};
+	// two hands on the greatsword: the blade where her right hand holds it (as the clips aim it), and her left hand
+	// brought onto its grip just below the right — the clips hold it in both, but their left hand closes round a grip
+	// that isn't quite where ours is. A two-bone reach (upper arm, forearm: the elbow kept on the side it bends to),
+	// the hand turned as the clip turns it; only while the clip has her hands together (apart: one let go)
+	const upL = rawB( 'leftUpperArm' ), midL = rawB( 'leftMiddleProximal' );
+	const GRIP_GAP = 0.13; // m: from the right fist down the grip to the left
+	const ikO = new THREE.Vector3(), ikAx = new THREE.Vector3(), ikS = new THREE.Vector3(), ikE = new THREE.Vector3(), ikW = new THREE.Vector3(), ikT = new THREE.Vector3(), ikG = new THREE.Vector3(), ikN = new THREE.Vector3(), ikD = new THREE.Vector3(), ikE2 = new THREE.Vector3();
+	const ikQ = new THREE.Quaternion(), ikPQ = new THREE.Quaternion(), ikWQ = new THREE.Quaternion(), ikHand = new THREE.Quaternion(), ikA = new THREE.Vector3(), ikB = new THREE.Vector3();
+	// (a bone turned, in world terms, by q)
+	const turnBone = ( b, q ) => { b.getWorldQuaternion( ikWQ ); b.parent.getWorldQuaternion( ikPQ ); b.quaternion.copy( ikPQ.invert().multiply( q.multiply( ikWQ ) ) ); b.updateWorldMatrix( false, true ); };
+	const leftGrip = () => {
+
+		const g = held.parts[ 0 ];
+		if ( ! g || ! upL || ! armL || ! handL ) return;
+		upL.parent.updateWorldMatrix( true, false ); upL.updateWorldMatrix( false, true );
+		handR.updateWorldMatrix( true, true );
+		// (the grip: through the right fist, along the blade's way)
+		g.getWorldPosition( ikO ); g.getWorldQuaternion( ikQ ); ikAx.set( 0, 1, 0 ).applyQuaternion( ikQ );
+		upL.getWorldPosition( ikS ); armL.getWorldPosition( ikE ); handL.getWorldPosition( ikW );
+		ikG.copy( ikW ); if ( midL ) ikG.lerp( midL.getWorldPosition( ikT ), 0.55 ); // (her left fist's middle, where it closes)
+		const apart = ikG.distanceTo( ikO );
+		const w = 1 - THREE.MathUtils.smoothstep( apart, 0.3, 0.45 );
+		if ( w <= 0 ) return;
+		// (where the wrist goes: the fist's middle onto the grip, the hand as it is)
+		ikT.copy( ikO ).addScaledVector( ikAx, - GRIP_GAP ).sub( ikG ).add( ikW );
+		ikT.lerp( ikW, 1 - w );
+		handL.getWorldQuaternion( ikHand );
+		const a = ikS.distanceTo( ikE ), bl = ikE.distanceTo( ikW );
+		ikD.subVectors( ikT, ikS ); let d = ikD.length();
+		if ( d < 1e-4 ) return;
+		ikD.divideScalar( d ); d = THREE.MathUtils.clamp( d, Math.abs( a - bl ) + 1e-3, a + bl - 1e-3 );
+		// (the elbow: on the side it's bent toward now)
+		ikN.subVectors( ikE, ikS ); ikN.addScaledVector( ikD, - ikN.dot( ikD ) );
+		if ( ikN.lengthSq() < 1e-8 ) return;
+		ikN.normalize();
+		const cosA = THREE.MathUtils.clamp( ( a * a + d * d - bl * bl ) / ( 2 * a * d ), - 1, 1 );
+		ikE2.copy( ikS ).addScaledVector( ikD, a * cosA ).addScaledVector( ikN, a * Math.sqrt( 1 - cosA * cosA ) );
+		turnBone( upL, ikQ.setFromUnitVectors( ikA.subVectors( ikE, ikS ).normalize(), ikB.subVectors( ikE2, ikS ).normalize() ) );
+		armL.getWorldPosition( ikE ); handL.getWorldPosition( ikW );
+		turnBone( armL, ikQ.setFromUnitVectors( ikA.subVectors( ikW, ikE ).normalize(), ikB.subVectors( ikT, ikE ).normalize() ) );
+		// (the hand: turned as the clip had it)
+		handL.parent.getWorldQuaternion( ikPQ ); handL.quaternion.copy( ikPQ.invert().multiply( ikHand ) ); handL.updateWorldMatrix( false, true );
+
+	};
+	// her right arm held out toward a point (game.js: telekinesis — what she holds), w of the way from the clip's pose:
+	// the same two-bone reach, the arm near straight, the hand's fingers toward it
+	const upR = rawB( 'rightUpperArm' ), armR = rawB( 'rightLowerArm' );
+	let reachW = 0;
+	const reachAt = new THREE.Vector3();
+	const rightReach = ( to, w ) => {
+
+		if ( ! upR || ! armR || ! handR ) return;
+		upR.parent.updateWorldMatrix( true, false ); upR.updateWorldMatrix( false, true );
+		upR.getWorldPosition( ikS ); armR.getWorldPosition( ikE ); handR.getWorldPosition( ikW );
+		const a = ikS.distanceTo( ikE ), bl = ikE.distanceTo( ikW );
+		ikD.subVectors( to, ikS ).normalize();
+		ikT.copy( ikS ).addScaledVector( ikD, ( a + bl ) * 0.93 ).lerp( ikW, 1 - w );
+		ikD.subVectors( ikT, ikS ); let d = ikD.length();
+		if ( d < 1e-4 ) return;
+		ikD.divideScalar( d ); d = THREE.MathUtils.clamp( d, Math.abs( a - bl ) + 1e-3, a + bl - 1e-3 );
+		// (the elbow: on the side it bends to now, else out and down)
+		ikN.subVectors( ikE, ikS ); ikN.addScaledVector( ikD, - ikN.dot( ikD ) );
+		if ( ikN.lengthSq() < 1e-8 ) ikN.set( 0, - 1, 0 ).addScaledVector( ikD, ikD.y );
+		ikN.normalize();
+		const cosA = THREE.MathUtils.clamp( ( a * a + d * d - bl * bl ) / ( 2 * a * d ), - 1, 1 );
+		ikE2.copy( ikS ).addScaledVector( ikD, a * cosA ).addScaledVector( ikN, a * Math.sqrt( 1 - cosA * cosA ) );
+		turnBone( upR, ikQ.setFromUnitVectors( ikA.subVectors( ikE, ikS ).normalize(), ikB.subVectors( ikE2, ikS ).normalize() ) );
+		armR.getWorldPosition( ikE ); handR.getWorldPosition( ikW );
+		turnBone( armR, ikQ.setFromUnitVectors( ikA.subVectors( ikW, ikE ).normalize(), ikB.subVectors( ikT, ikE ).normalize() ) );
+		if ( midR ) {
+
+			handR.getWorldPosition( ikW ); midR.getWorldPosition( ikG );
+			ikB.subVectors( to, ikW ).normalize(); ikA.subVectors( ikG, ikW ).normalize();
+			turnBone( handR, ikQ.setFromUnitVectors( ikA, ikA.clone().lerp( ikB, w ).normalize() ) );
+
+		}
 
 	};
 	/** the blade's tip and its grip (world), while a sword's held: where its blows land (game.js) */

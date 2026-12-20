@@ -10,7 +10,7 @@
 
 import * as THREE from 'three/webgpu';
 import { MeshToonNodeMaterial } from 'three/webgpu';
-import { fract, clamp, mod, normalGeometry, cameraViewMatrix, normalize, mx_noise_vec3, mx_worley_noise_float, reflect, min, varying, mrt, dFdx, dFdy, log2, vec4, Fn, texture, screenUV, length, distance, mx_noise_float, cameraPosition, diffuseColor, uv, positionWorld, uniform, positionLocal, positionGeometry, normalView, normalWorld, positionViewDirection, vec2, vec3, float, sin, cos, smoothstep, mix, max, dot, pow, color, select, abs, inverseSqrt } from 'three/tsl';
+import { fract, clamp, mod, normalGeometry, cameraViewMatrix, normalize, mx_noise_vec3, mx_worley_noise_float, reflect, min, varying, mrt, dFdx, dFdy, log2, vec4, Fn, texture, screenUV, length, distance, mx_noise_float, cameraPosition, diffuseColor, uv, positionWorld, uniform, positionLocal, positionGeometry, normalView, normalWorld, positionViewDirection, vec2, vec3, float, sin, cos, smoothstep, mix, max, dot, pow, color, select, abs, inverseSqrt, exp } from 'three/tsl';
 import { createNoise3, fbm, mulberry32 } from './lib/noise.js';
 import { broadleafTree, coniferTree } from './trees.js';
 import { loadPack, needleMask, pineTree } from './pack.js';
@@ -405,7 +405,8 @@ export async function loadTextures( renderer ) {
 
 	};
 
-	const names = [ 'bark', 'rock', 'sand', 'foliage', 'cactus', 'sg-leaf', 'sg-birchleaf', 'sg-bushleaf', 'sg-flowers', 'sg-bark', 'sg-birch', 'sg-lantern', 'sg-bridge' ];
+	const names = [ 'bark', 'rock', 'sand', 'foliage', 'cactus', 'sg-leaf', 'sg-birchleaf', 'sg-bushleaf', 'sg-flowers', 'sg-bark', 'sg-birch', 'sg-lantern', 'sg-bridge',
+		'build-boards', 'build-planks', 'build-shingles', 'build-stone', 'build-flags', 'build-slate' ]; // (build-*: the building pieces', build-view.js)
 	const list = await Promise.all( names.map( get ) );
 	loader.dispose();
 	const t = Object.fromEntries( names.map( ( n, i ) => [ n.replace( /-(\w)/, ( _, c ) => c.toUpperCase() ), list[ i ] ] ) ); // sg-leaf → sgLeaf
@@ -1046,6 +1047,23 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	// clearings (clearGrass: the camp's fire, tent, wall): up to four circles (x, z, radius; 0: none) the blades
 	// shrink away in, from 60 % of the radius out
 	const grassClears = [ 0, 1, 2, 3 ].map( () => uniform( new THREE.Vector3() ) );
+	// (and for a while, along a line — partGrass: a skill's crack in the ground, skillfx.js): two segments (x0 z0 x1 z1)
+	// and their half-widths (0: none)
+	const grassLines = [ 0, 1 ].map( () => ( { ab: uniform( new THREE.Vector4() ), r: uniform( 0 ) } ) );
+	// (gusts — gust: a slam's shockwave, skillfx / game.js): up to three rings racing out over the grass, blowing the
+	// blades flat away from their middle and letting them spring back; x z, age (s), strength (0: none), and reach (m)
+	const gusts = [ 0, 1, 2 ].map( () => ( { c: uniform( new THREE.Vector4( 0, 0, 99, 0 ) ), r: uniform( 6 ), t0: - 1e9 } ) );
+	let gustNext = 0;
+	const gustPush = ( p ) => gusts.reduce( ( acc, G ) => {
+
+		const v = p.sub( G.c.xy ), r = max( length( v ), 0.05 ), age = G.c.z;
+		const front = min( age.mul( 16 ), G.r );
+		const amp = G.c.w.mul( smoothstep( front.add( 0.6 ), front.sub( 1.4 ), r ) ).mul( float( 1 ).sub( smoothstep( G.r.mul( 0.75 ), G.r, r ) ) )
+			.mul( exp( age.mul( - 2.4 ) ) ).mul( cos( age.mul( 11 ).sub( r.mul( 0.7 ) ) ).mul( 0.22 ).add( 0.78 ) ).mul( smoothstep( 0.05, 0.6, r ) );
+		return acc.add( v.div( r ).mul( amp ) );
+
+	}, vec2( 0 ) );
+	const segDist = ( p, L ) => { const a = L.ab.xy, ba = L.ab.zw.sub( a ), pa = p.sub( a ); return length( pa.sub( ba.mul( clamp( dot( pa, ba ).div( max( dot( ba, ba ), 1e-4 ) ), 0, 1 ) ) ) ); };
 	// covered ground (coverGrass: what's built — foundations): a mask, 0.5 m a texel, over a 256 m window kept around
 	// the eye (redrawn as it moves 32 m, or the cover changes); a blade rooted under it shrinks away
 	const COVER_N = 512, COVER_M = 0.5, COVER_STEP = 32;
@@ -1089,7 +1107,8 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	const coverUV = ( p ) => p.sub( uCoverAt ).div( COVER_N * COVER_M );
 	const coveredAt = ( p ) => texture( coverTex, coverUV( p ) ).level( 0 ).r;
 	const cleared = grassClears.reduce( ( a, c ) => a.mul( smoothstep( c.z.mul( 0.6 ), c.z.add( 0.001 ), distance( rootW, c.xy ) ) ), float( 1 ) )
-		.mul( float( 1 ).sub( smoothstep( 0.3, 0.7, coveredAt( rootW ) ) ) );
+		.mul( float( 1 ).sub( smoothstep( 0.3, 0.7, coveredAt( rootW ) ) ) )
+		.mul( grassLines.reduce( ( a, L ) => a.mul( smoothstep( L.r.mul( 0.5 ), L.r.add( 0.001 ), segDist( rootW, L ) ) ), float( 1 ) ) );
 	const grassSets = SETS.map( ( set ) => {
 
 		const geo = bladePatch( mulberry32( 5 ), PATCH, BLADES, set.from, set.to );
@@ -1105,7 +1124,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		m.normalNode = cameraViewMatrix.mul( vec4( 0, 1, 0, 0 ) ).xyz; // (up, in view space: see bladePatch)
 		// k: the blade's size, 0 (gone: a point) … 1 — the set's fade at the ring's edge times the thinning
 		const k = growOf( set ).mul( smoothstep( rank.mul( 0.8 ), rank.add( 0.001 ), keep ) ).mul( cleared );
-		const d = grassWind ? SWAY.mul( grassSway( wp.xz ) ).mul( bend ) : vec2( 0 );
+		const d = ( grassWind ? SWAY.mul( grassSway( wp.xz ) ) : vec2( 0 ) ).add( gustPush( rootW ).mul( 1.25 ) ).mul( bend );
 		const xz = rootW.add( positionGeometry.xz.sub( rootG ).mul( k.mul( widen ) ) ).add( d.mul( k ) );
 		// (a blade pushed far over bows: its tip drops, so a gale doesn't stretch it)
 		m.positionNode = vec3( xz.x, wp.y.sub( positionGeometry.y.mul( float( 1 ).sub( k ) ) ).sub( dot( d, d ).mul( 0.4 ).mul( k ) ), xz.y );
@@ -1205,6 +1224,10 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 
 	const counts = new Map();
 	const update = ( pos ) => {
+
+		// (the gusts' ages; spent ones off)
+		const now = performance.now();
+		for ( const G of gusts ) { const age = ( now - G.t0 ) / 1000; G.c.value.z = Math.min( age, 99 ); if ( age > 2.5 ) G.c.value.w = 0; }
 
 		uEye.value.copy( pos );
 		moveCover( pos );
@@ -1328,7 +1351,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	};
 
 	return {
-		nodes, setNodeGone, rockMesh,
+		nodes, setNodeGone, rockMesh, tex, // (tex: the textures, loadTextures's, or null)
 		scene, sun, time, treeMeshes, forest, colliders,
 		// (for the menu's benchmark)
 		wind: { strength: windStrength, phase: windPhase },
@@ -1338,6 +1361,8 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		get tufts() { return tuftsShown; },
 		/** a clearing in the grass (i: 0–3), r m round (x, z); r 0: none */
 		clearGrass: ( i, x, z, r ) => grassClears[ i ]?.value.set( x, z, r ),
+		gust: ( x, z, strength = 1, reach = 6.5 ) => { const G = gusts[ gustNext ]; gustNext = ( gustNext + 1 ) % gusts.length; G.t0 = performance.now(); G.c.value.set( x, z, 0, strength ); G.r.value = reach; },
+		partGrass: ( i, x0, z0, x1, z1, r ) => { const L = grassLines[ i ]; if ( L ) { L.ab.value.set( x0, z0, x1, z1 ); L.r.value = r; } },
 		/** ground covered (what's built): no grass or flowers there. rects: [ { x, z, rot, hx, hz } ] (rot: as three's rotation.y) */
 		coverGrass: ( rects ) => { cover = rects; if ( coverAt ) moveCover( { x: coverAt[ 0 ], z: coverAt[ 1 ] }, true ); },
 		maps: { fine, coarse }, // (the grids: the map, map.js)

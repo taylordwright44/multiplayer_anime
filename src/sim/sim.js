@@ -7,7 +7,7 @@
 //   sim.update( dt, now )                  each frame: steps it if I run it (fixed 60 Hz)
 //   sim.full() / sim.delta()               snapshots: everything / what moved since the last delta
 //   sim.apply( snap, now )                 a snapshot from the authority
-//   sim.act( from, act, { ownerId, cheats } ) a player's request (authority): push, spawn, time
+//   sim.act( from, act, { ownerId, cheats } ) a player's request (authority): push, spawn, time, hold (telekinesis)
 //   sim.predict( act, now )                (not the authority) my push, done here at once too: see "prediction"
 //   sim.pose( id, out )                    a body's position + rotation to draw (7 numbers)
 //   sim.where( b )                         a body's state as I see it (predicted, or the authority's)
@@ -38,6 +38,10 @@ const PULL_S = 0.3, PULL_TOUCH_S = 1.0; // a predicted body pulled toward the au
 
 const round = ( v, k = 1000 ) => Math.round( v * k ) / k;
 
+// sleeping (beds: game.js): from this hour to that one it's night enough; everyone in bed this long (s) and it's
+// this hour the next morning
+export const SLEEP = { from: 19, until: 5.5, wake: 6.5, wait: 3 };
+
 export async function createSim( { physics: usePhysics = true, ground, clock = { hour: 15.5, day: 0, rate: 1 / 60, scrub: 0 } } = {} ) {
 
 	let physics = null;
@@ -58,6 +62,11 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 	// in every snapshot for a few seconds, so everyone breaks it the same way once (sim.onBreak: game.js); and what
 	// comes back where after a while ({ tick, d, s }: the authority's, in full snapshots so a new authority keeps them)
 	let breaks = [], respawns = [];
+	// telekinesis (game.js): body id → { by, to: [ x, y, z ], tick } — steered there each step while its holder keeps
+	// saying so (a hold not renewed for HOLD_TICKS lapses: they've gone, or the world changed hands — their next renewal
+	// takes it up again at the new authority); one holder at a time
+	const holds = new Map(), HOLD_TICKS = 30;
+	sim.holds = holds;
 	const broken = new Set(); // (everyone) the ids broken, as seen here: not made again by a late snapshot
 	const BREAK_KEEP = 3 * HZ, RESPAWN = 60 * HZ;
 	const seeBreak = ( e ) => {
@@ -127,7 +136,7 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 	};
 
 	// (extra: what creatures need to know of them — down, fly: npcs.js)
-	sim.setPlayer = ( id, x, y, z, extra = null ) => { players.set( id, { x, y, z, down: !! extra?.down, fly: !! extra?.fly } ); };
+	sim.setPlayer = ( id, x, y, z, extra = null ) => { players.set( id, { x, y, z, down: !! extra?.down, fly: !! extra?.fly, sleep: !! extra?.sleep } ); };
 	sim.dropPlayer = ( id ) => players.delete( id );
 
 	sim.update = ( dt, now ) => {
@@ -149,9 +158,11 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 			acc -= 1 / HZ;
 			sim.clock.hour += ( sim.clock.rate + ( sim.clock.scrub ?? 0 ) ) / HZ;
 			wrapClock();
+			sleepStep();
 			if ( physics ) {
 
 				for ( const [ id, p ] of players ) physics.setPlayer( id, p.x, p.y, p.z, now );
+				for ( const [ id, h ] of holds ) if ( ! bodies.has( id ) || sim.tick - h.tick > HOLD_TICKS ) holds.delete( id ); else physics.steer( id, h.to );
 				physics.step( now );
 				for ( const b of bodies.values() ) { physics.getState( b.id, b.s ); b.awake = ! physics.isSleeping( b.id ); }
 
@@ -169,6 +180,21 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 		return steps;
 
 	};
+
+	// everyone in a bed at night (players' extra.sleep: game.js) for SLEEP.wait s: the morning, at once
+	let sleepT = 0;
+	function sleepStep() {
+
+		const c = sim.clock, night = c.hour >= SLEEP.from || c.hour < SLEEP.until;
+		let all = players.size > 0 && night;
+		if ( all ) for ( const p of players.values() ) if ( ! p.sleep ) { all = false; break; }
+		sleepT = all ? sleepT + 1 / HZ : 0;
+		if ( sleepT < SLEEP.wait ) return;
+		sleepT = 0;
+		if ( c.hour >= SLEEP.from ) c.day ++; // (slept through midnight)
+		c.hour = SLEEP.wake;
+
+	}
 
 	function wrapClock() {
 
@@ -477,6 +503,32 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 				if ( ! physics || ! bodies.has( act.id ) ) return;
 				push( act );
 				if ( act.seq > ( acks.get( from ) ?? 0 ) ) acks.set( from, act.seq );
+				break;
+
+			}
+
+			case 'hold': { // telekinesis: { id, to: [ x, y, z ] } held there, or { id, to: null, fling?: [ vx, vy, vz ] } let go (thrown)
+
+				const b = bodies.get( act.id );
+				if ( ! physics || ! b ) return;
+				const h = holds.get( act.id );
+				if ( h && h.by !== from && sim.tick - h.tick <= HOLD_TICKS ) return; // (someone else's)
+				if ( act.to == null ) {
+
+					holds.delete( act.id );
+					const v = act.fling;
+					if ( Array.isArray( v ) && v.length === 3 && v.every( Number.isFinite ) ) {
+
+						// (thrown: at most 26 m/s, slower the heavier)
+						const cap = Math.min( 26, 1400 / ( b.desc.mass ?? 20 ) ), l = Math.hypot( ...v ), k = l > cap ? cap / l : 1;
+						physics.throwBody( act.id, v.map( ( c ) => c * k ) );
+
+					}
+					break;
+
+				}
+				if ( ! Array.isArray( act.to ) || act.to.length !== 3 || ! act.to.every( Number.isFinite ) ) return;
+				holds.set( act.id, { by: from, to: act.to, tick: sim.tick } );
 				break;
 
 			}

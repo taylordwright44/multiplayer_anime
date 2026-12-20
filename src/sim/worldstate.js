@@ -123,11 +123,12 @@ export function createWorldState( { layout, node } ) {
 
 			}
 
-			case 'harvest': { // a blow on a tree or a rock: { key, dmg, dir: [ x, z ] } — down at no hit points left
+			case 'harvest': { // a blow on a tree or a rock: { key, dmg, dir: [ x, z ] } — down at no hit points left; fell: 1 (a
+				// tree cut through or a rock broken at once: the Crescent Wave, the Fissure — game.js) — all it has left
 
 				const n = typeof act.key === 'string' ? node( act.key ) : null;
 				if ( ! n || ws.cut.has( act.key ) || ! Number.isFinite( act.dmg ) ) return false;
-				const left = ( hp.get( act.key ) ?? n.hp ) - Math.min( 60, Math.max( 0, act.dmg ) );
+				const left = act.fell === 1 ? 0 : ( hp.get( act.key ) ?? n.hp ) - Math.min( 60, Math.max( 0, act.dmg ) );
 				if ( left > 0 ) { hp.set( act.key, left ); return false; }
 				hp.delete( act.key );
 				ws.cut.set( act.key, tick + REGROW[ n.kind ] );
