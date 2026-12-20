@@ -15,10 +15,12 @@
 //                                      comes back, and her mist along the way (each frame while she's gone)
 //   fx.beam( key, hand, dir, to )       telekinesis (game.js): this frame, key's beam from their hand, leaving it
 //                                      along dir (their aim) and bending into what they hold (to); not called: none
+//   fx.orb( key, x, y, z, q, r )       the rolling orb (game.js): this frame, key's glass ball (middle, turn, radius); not
+//                                      called: none
 //   fx.update( dt, camera ), fx.shakeCamera( camera )
 
 import * as THREE from 'three/webgpu';
-import { uv, vec3, float, abs, sin, fract, step, smoothstep, mix, select, uniform, max, min } from 'three/tsl';
+import { uv, vec3, float, abs, sin, fract, step, smoothstep, mix, select, uniform, max, min, normalView, positionViewDirection } from 'three/tsl';
 import { WHITE, LILAC, VIOLET, CYAN, uTime, noLines, sparkPool, ringMaterial } from './magic.js';
 import { toon } from '../engine/world.js';
 
@@ -222,9 +224,27 @@ export function createSkillFx( scene, { heightAt, chips = null, partGrass = null
 	} ) );
 	const bz = new THREE.Vector3();
 
+	// ---------------------------------------------------------------- the rolling orb
+	// a ball of glass round her: cut out (nothing here is see-through), so its lines — meridians and rings, turning as
+	// it rolls — and its rim, where it's edge-on, glowing; the rest of it isn't there. Both faces: the far side's lines
+	// seen through it too
+	const orbMat = new THREE.MeshBasicNodeMaterial( { side: THREE.DoubleSide, alphaTest: 0.5 } );
+	{
+
+		const u = uv(), lon = abs( fract( u.x.mul( 12 ) ).sub( 0.5 ) ).mul( 2 ), lat = abs( fract( u.y.mul( 7 ) ).sub( 0.5 ) ).mul( 2 );
+		const grid = max( step( 0.93, lon ), step( 0.9, lat ) );
+		const rim = smoothstep( 0.72, 0.8, float( 1 ).sub( abs( normalView.dot( positionViewDirection ) ) ) );
+		orbMat.colorNode = mix( mix( CYAN, LILAC, u.y ), WHITE, rim.mul( 0.6 ) );
+		orbMat.opacityNode = max( grid, rim );
+		orbMat.mrtNode = noLines();
+
+	}
+	const orbGeo = new THREE.SphereGeometry( 1, 36, 18 );
+	const orbs = Array.from( { length: 4 }, () => ( { key: null, seen: false, m: add( new THREE.Mesh( orbGeo, orbMat ) ) } ) );
+
 	// (warming)
 	let warm = WARM;
-	const everything = [ ...beams.flatMap( ( b ) => [ b.strip, b.hand, b.end ] ), ...flashes.map( ( f ) => f.m ), ...strikes.flatMap( ( S ) => [ S.main, S.b1, S.b2, S.dome, S.ring ] ), ...fissures.map( ( f ) => f.mesh ), ...moons.map( ( c ) => c.m ) ];
+	const everything = [ ...orbs.map( ( o ) => o.m ), ...beams.flatMap( ( b ) => [ b.strip, b.hand, b.end ] ), ...flashes.map( ( f ) => f.m ), ...strikes.flatMap( ( S ) => [ S.main, S.b1, S.b2, S.dome, S.ring ] ), ...fissures.map( ( f ) => f.mesh ), ...moons.map( ( c ) => c.m ) ];
 	for ( const o of everything ) o.scale.setScalar( 1e-4 );
 
 	const api = {
@@ -300,6 +320,14 @@ export function createSkillFx( scene, { heightAt, chips = null, partGrass = null
 			for ( let i = 0; i < 14; i ++ ) moonP.emit( x + ( Math.random() - 0.5 ) * 0.5, y + Math.random() * 1.7, z + ( Math.random() - 0.5 ) * 0.5, ( Math.random() - 0.5 ) * 1.5, Math.random() * 1.5, ( Math.random() - 0.5 ) * 1.5, 0.1, 0.6 );
 
 		},
+		orb( key, x, y, z, q, r ) {
+
+			const o = orbs.find( ( b ) => b.key === key ) ?? orbs.find( ( b ) => b.key === null );
+			if ( ! o ) return;
+			o.key = key; o.seen = true;
+			o.m.position.set( x, y, z ); o.m.quaternion.copy( q ); o.m.scale.setScalar( r );
+
+		},
 		beam( key, hand, dir, to ) {
 
 			const b = beams.find( ( q ) => q.key === key ) ?? beams.find( ( q ) => q.key === null );
@@ -319,6 +347,7 @@ export function createSkillFx( scene, { heightAt, chips = null, partGrass = null
 			if ( warm > 0 && -- warm === 0 ) for ( const o of everything ) { o.scale.setScalar( 1 ); o.visible = false; }
 			if ( warm > 0 ) return;
 			const camPos = camera.position;
+			for ( const o of orbs ) { o.m.visible = o.seen; if ( ! o.seen ) o.key = null; o.seen = false; }
 			for ( const b of beams ) {
 
 				const on = b.seen && warm === 0;

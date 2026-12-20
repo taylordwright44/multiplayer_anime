@@ -117,6 +117,16 @@ export async function createMover( { heightAt, obstacles, radius = 0.35, height 
 	};
 	let slide = { x: 0, z: 0 }; // (off a head: carried into the next step)
 	let ball = null; // (the camera's: sweep)
+	// (each frame's move: what's no longer there dropped, the cells around her kept)
+	const tidy = ( x, z ) => {
+
+		frame ++;
+		for ( const [ k, t ] of things ) if ( t.seen < frame - 1 ) { world.removeCollider( t.collider, false ); things.delete( k ); others.delete( k ); } // (gone)
+		keepCells( x, z );
+
+	};
+	const orbBalls = new Map(); // r → R.Ball
+	const playerHandles = () => { const s = new Set(); for ( const o of others.values() ) s.add( o.t.collider.handle ); return s; };
 
 	return {
 
@@ -128,9 +138,7 @@ export async function createMover( { heightAt, obstacles, radius = 0.35, height 
 		 */
 		move( x, y, z, d, dt = 1 / 60 ) {
 
-			frame ++;
-			for ( const [ k, t ] of things ) if ( t.seen < frame - 1 ) { world.removeCollider( t.collider, false ); things.delete( k ); others.delete( k ); } // (gone)
-			keepCells( x, z );
+			tidy( x, z );
 			// inside another player already: not an obstacle (she'd be stuck), and the two of us ease apart
 			const inside = new Set(), want = { x: d.x + slide.x * dt, y: d.y, z: d.z + slide.z * dt };
 			slide = { x: 0, z: 0 };
@@ -173,6 +181,30 @@ export async function createMover( { heightAt, obstacles, radius = 0.35, height 
 			ball ??= new R.Ball( r );
 			const hit = world.castShape( { x, y, z }, { x: 0, y: 0, z: 0, w: 1 }, { x: dx, y: dy, z: dz }, ball, 0, 1, true, undefined, undefined, me );
 			return hit ? Math.max( 0, Math.min( 1, hit.time_of_impact ) ) : 1;
+
+		},
+
+		/**
+		 * the rolling orb's step (game.js: a ball of radius r, its middle at x, y, z, moved by d): through what stands —
+		 * trees, rocks, what's built, the other players (not the crates and dummies: it knocks those about, game.js)
+		 * — how far it gets (0 … 1) and the way it was turned back (n: out of what it hit), or null if nothing's in the way.
+		 * In place of move() for the frame
+		 */
+		roll( x, y, z, d, r, fresh = true ) {
+
+			if ( fresh ) tidy( x, z ); // (once a frame: the first of its steps)
+			body.setTranslation( { x, y: y - r + height / 2, z }, true );
+			world.step();
+			let shape = orbBalls.get( r );
+			if ( ! shape ) orbBalls.set( r, shape = new R.Ball( r ) );
+			const players = playerHandles(), thingHandles = new Set( [ ...things.values() ].map( ( t ) => t.collider.handle ) );
+			// (already in something — a rock's corner, a tree it grazed — and moving out: not in its way)
+			const hit = world.castShape( { x, y, z }, { x: 0, y: 0, z: 0, w: 1 }, d, shape, 0, 1, false, undefined, undefined, me, undefined,
+				( c ) => ! thingHandles.has( c.handle ) || players.has( c.handle ) );
+			if ( ! hit ) return null;
+			const n = hit.normal1, l = Math.hypot( n.x, n.y, n.z );
+			if ( ! ( l > 0.5 ) ) return null; // (no way out of it to be had: let it through)
+			return { t: Math.max( 0, Math.min( 1, hit.time_of_impact ) ), n: { x: - n.x / l, y: - n.y / l, z: - n.z / l } };
 
 		},
 

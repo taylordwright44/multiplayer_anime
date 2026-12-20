@@ -60,8 +60,13 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
   the weapon held, shown bottom right with their cost and cooldown. Magic casts the one picked with a click; the
   greatsword uses its skill with **F** (F still opens doors, sits and sleeps when there's something to do).
   - Magic: *Arcane Bolt* (the bolts above), *Arcane Nova* (a ground circle, a light pillar, a shockwave that throws
-    back what's within ~5 m), *Telekinesis* (below; all three at level 1), *Ice Lances* (five shards in a fan;
+    back what's within ~5 m), *Telekinesis* and *Rolling Orb* (below; all four at level 1), *Ice Lances* (five shards in a fan;
     level 2) and *Thunderstrike* (lightning where you aim, on your locked-on target, or 9 m ahead; level 3).
+  - *Rolling Orb*, as a monkey ball: click and she's inside a ball of glass that rolls under its own weight —
+    downhill as fast as the hill takes it (up to 50 m/s) — steered with the keys the way the camera looks. It bounces
+    on hard landings and off trees, rocks, buildings and players, bowls crates, dummies and creatures over (hurting
+    creatures by how fast it hits them), and skims across water; no fall hurts her inside it. **Space** bounces,
+    **Z** dashes, a click lets her out. 15 mana, then 1 a second. Everyone sees the ball (it's in her pose).
   - *Telekinesis*, as a physics gun: click to take hold of the crate, ball or barrel under the crosshair (within
     ~18 m); a beam runs from her raised hand to it, the camera goes over her shoulder, and it floats where you aim,
     following you. The wheel brings it nearer or pushes it further while it's held; click again to set it down, **F**
