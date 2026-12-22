@@ -21,17 +21,8 @@ const CELL = 8;
 
 export function createHarvest( { scene, world, ws, onObstacle = () => {} } ) {
 
-	// ---- the nodes by cell (for a blow's target)
-	const grid = new Map();
-	const ck = ( i, j ) => ( i + 4096 ) * 8192 + j + 4096;
-	for ( const n of world.nodes.values() ) {
-
-		const k = ck( Math.floor( n.x / CELL ), Math.floor( n.z / CELL ) );
-		let l = grid.get( k );
-		if ( ! l ) grid.set( k, l = [] );
-		l.push( n );
-
-	}
+	// ---- what can be cut near a place (for a blow's target): the world's, by chunk (scatter.js: made when asked for)
+	const nodesAround = ( x, z, R ) => world.nodesIn( x - R, z - R, x + R, z + R );
 
 	const hv = { onGrow: null };
 	const shown = new Set(); // the keys I show cut
@@ -73,10 +64,9 @@ export function createHarvest( { scene, world, ws, onObstacle = () => {} } ) {
 	// or leaving the scene makes the meshlet pipeline rebuild its culling buffers — a frame of a quarter second
 	const FALL_SLOTS = 3;
 	const fallKinds = new Map(); // kind → { meshes, free: [ slot ] }
-	for ( const n of world.nodes.values() ) {
+	for ( const kind of world.treeKinds ) {
 
-		const kind = n.t.fk;
-		if ( n.kind !== 'tree' || ! kind || fallKinds.has( kind ) ) continue;
+		if ( fallKinds.has( kind ) ) continue;
 		const meshes = kind.parts.filter( ( part ) => ! part.shadowOnly ).map( ( part ) => {
 
 			// (leaf cards with card levels: their own geometry, every card drawn — the pipeline's own levels here)
@@ -150,11 +140,7 @@ export function createHarvest( { scene, world, ws, onObstacle = () => {} } ) {
 	hv.near = ( x, z, r ) => {
 
 		const out = [];
-		for ( let i = Math.floor( ( x - r - 3 ) / CELL ); i <= Math.floor( ( x + r + 3 ) / CELL ); i ++ ) for ( let j = Math.floor( ( z - r - 3 ) / CELL ); j <= Math.floor( ( z + r + 3 ) / CELL ); j ++ ) {
-
-			for ( const n of grid.get( ck( i, j ) ) ?? [] ) if ( Math.hypot( n.x - x, n.z - z ) < r + n.r ) out.push( n );
-
-		}
+		for ( const n of nodesAround( x, z, r + CELL + 3 ) ) if ( Math.hypot( n.x - x, n.z - z ) < r + n.r ) out.push( n );
 		return out;
 
 	};
@@ -162,19 +148,16 @@ export function createHarvest( { scene, world, ws, onObstacle = () => {} } ) {
 
 		const fx = Math.sin( yaw ), fz = Math.cos( yaw );
 		let best = null, bd = Infinity;
-		for ( let i = Math.floor( ( x - reach - 3 ) / CELL ); i <= Math.floor( ( x + reach + 3 ) / CELL ); i ++ ) for ( let j = Math.floor( ( z - reach - 3 ) / CELL ); j <= Math.floor( ( z + reach + 3 ) / CELL ); j ++ ) {
+		for ( const n of nodesAround( x, z, reach + CELL + 3 ) ) {
 
-			for ( const n of grid.get( ck( i, j ) ) ?? [] ) {
-
-				if ( n.t.gone ) continue;
-				const dx = n.x - x, dz = n.z - z, d = Math.hypot( dx, dz ), edge = d - n.r * ( n.kind === 'rock' ? 1.1 : 1 );
-				if ( edge > reach || ( dx * fx + dz * fz ) < d * Math.cos( 1.1 ) - n.r ) continue; // (in reach, and ahead)
-				if ( n.kind === 'rock' ? y > n.y + n.s * 1.2 || y < n.y - 2 : Math.abs( y - n.y ) > 2.5 ) continue;
-				if ( edge < bd ) { bd = edge; best = n; }
-
-			}
+			if ( n.t.gone ) continue;
+			const dx = n.x - x, dz = n.z - z, d = Math.hypot( dx, dz ), edge = d - n.r * ( n.kind === 'rock' ? 1.1 : 1 );
+			if ( edge > reach || ( dx * fx + dz * fz ) < d * Math.cos( 1.1 ) - n.r ) continue; // (in reach, and ahead)
+			if ( n.kind === 'rock' ? y > n.y + n.s * 1.2 || y < n.y - 2 : Math.abs( y - n.y ) > 2.5 ) continue;
+			if ( edge < bd ) { bd = edge; best = n; }
 
 		}
+
 		return best;
 
 	};

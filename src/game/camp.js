@@ -1,13 +1,13 @@
 // The camp at the world's spawn: a tent, a campfire and a small climbing wall — beside the crates and balls (physics)
 // and the punching bag (combat), so a new player sees what the game does before leaving it.
 //
-//   const camp = createCamp( world )   (before anything reads world.heightAt or world.colliders: game.js)
+//   const camp = createCamp( world )   (before anything reads world.heightAt or world.obstacles: game.js)
 //   camp.update( dt, night )           the fire (flames, embers, smoke, its light)
 //
 // The climbing wall is ground, not a thing: world.heightAt is wrapped so the wall's shape (a frustum, its faces at 65°)
 // is part of the terrain everywhere it's asked — walking (too steep: blocked), climbing (it takes hold, game.js),
 // the physics' ground tiles (crates bounce off it), the creatures' paths. The mesh is drawn to the same shape. The
-// tent and the fire's stones are round colliders (world.colliders: trunks and rocks).
+// tent and the fire's stones are round colliders (world.obstacles: trunks and rocks).
 //
 // The fire, cel-style: flame cards facing the camera, teardrops in flat bands of colour — a pale core out to a red edge —
 // unlit and without outlines, licking (noise scrolling up through their outline and bands), with embers rising, a
@@ -197,7 +197,7 @@ export function createCamp( world ) {
 		scene.add( g );
 		// (solid: three round colliders along it)
 		const c = Math.cos( g.rotation.y ), s = Math.sin( g.rotation.y );
-		for ( const lz of [ - 0.9, 0, 0.9 ] ) world.colliders.push( [ tx + s * lz, tz + c * lz, 1.0 ] );
+		for ( const lz of [ - 0.9, 0, 0.9 ] ) world.obstacles.add( [ tx + s * lz, tz + c * lz, 1.0 ] );
 
 	}
 
@@ -206,7 +206,7 @@ export function createCamp( world ) {
 	const fire = new THREE.Group();
 	fire.position.set( fx, fy, fz );
 	scene.add( fire );
-	world.colliders.push( [ fx, fz, 0.75 ] );
+	world.obstacles.add( [ fx, fz, 0.75 ] );
 	{
 
 		// the ring of stones

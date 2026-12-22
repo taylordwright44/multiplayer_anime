@@ -1,6 +1,6 @@
 // My character's movement through the world: Rapier's character controller (KinematicCharacterController), in a
 // small world of my own — not the shared one (sim.js), which only one player steps. It holds what she can bump into
-// near her: the trees, bushes and lanterns (world.colliders: circles, so tall cylinders), the rocks (their own shapes), the crates and balls
+// near her: the trees, bushes and lanterns (world.obstacles: circles, so tall cylinders), the rocks (their own shapes), the crates and balls
 // where I see them, the training dummies, and the other players. She slides along them, steps up onto anything low
 // (≤ 30 cm), and stands on crates.
 //
@@ -16,6 +16,7 @@
 // shoves it on whoever's machine runs the world.
 
 import { initPhysics, rapier } from '../sim/physics.js';
+import { obstacleIndex } from '../engine/scatter.js';
 
 const CELL = 16; // m: obstacle cells kept around her (3 × 3)
 const STEP = 0.3, SNAP = 0.2; // m: steps she walks up; how far down she keeps to what she's standing on
@@ -38,16 +39,9 @@ export async function createMover( { heightAt, obstacles, radius = 0.35, height 
 	kcc.setMaxSlopeClimbAngle( 55 * Math.PI / 180 );
 	kcc.setMinSlopeSlideAngle( 52 * Math.PI / 180 );
 
-	// obstacles by cell, made as she comes near, dropped when she's gone
-	const grid = new Map();
+	// obstacles by cell, made as she comes near, dropped when she's gone (the world's index, scatter.js, or a plain list)
+	const index = obstacleIndex( obstacles );
 	const cellKey = ( i, j ) => ( i + 4096 ) * 8192 + j + 4096;
-	for ( const o of obstacles ) {
-
-		const k = cellKey( Math.floor( o[ 0 ] / CELL ), Math.floor( o[ 1 ] / CELL ) );
-		if ( ! grid.has( k ) ) grid.set( k, [] );
-		grid.get( k ).push( o );
-
-	}
 	const cells = new Map(); // key → colliders
 	const keepCells = ( x, z ) => {
 
@@ -57,7 +51,7 @@ export async function createMover( { heightAt, obstacles, radius = 0.35, height 
 			const k = cellKey( ci + i, cj + j );
 			want.add( k );
 			if ( cells.has( k ) ) continue;
-			cells.set( k, ( grid.get( k ) ?? [] ).filter( ( o ) => ! o.off ).map( ( [ ox, oz, r, shape ] ) =>
+			cells.set( k, index.inRect( ( ci + i ) * CELL, ( cj + j ) * CELL, ( ci + i + 1 ) * CELL, ( cj + j + 1 ) * CELL ).filter( ( o ) => ! o.off ).map( ( [ ox, oz, r, shape ] ) =>
 				// (a rock: its own shape, world.js; else a trunk, a lantern: a tall cylinder)
 				world.createCollider( shape?.hull ? ( R.ColliderDesc.convexHull( shape.hull() ) ?? R.ColliderDesc.ball( r ) ).setTranslation( ...shape.at )
 					: R.ColliderDesc.cylinder( 3, r ).setTranslation( ox, heightAt( ox, oz ) + 2.5, oz ) ) ) );

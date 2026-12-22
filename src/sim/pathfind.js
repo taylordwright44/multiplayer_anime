@@ -12,7 +12,7 @@
 //                                       place to it that was found
 //
 // Speed: what's walkable is worked out per 16 × 16 m chunk the first time a search touches it (heights, slope, the
-// trunks and rocks from a bucket grid) and kept (a few hundred chunks; the oldest dropped). The search runs over flat
+// trunks and rocks near it, from the obstacle index) and kept (a few hundred chunks; the oldest dropped). The search runs over flat
 // typed arrays in a window around the start (no objects per node), a binary heap, octile distance, no corner cutting,
 // a cap on expansions; the corners are then pulled tight (a straight walk wherever one is clear). Callers try clear()
 // first: in the open, most chases need no search at all.
@@ -23,32 +23,20 @@
 // onto, a high one (on a slope) only where the ground meets it. So the creatures come in through doorways and round
 // walls; a base walled all round can't be reached at all (npcs.js: they then attack the walls).
 
+import { obstacleIndex } from '../engine/scatter.js';
+
 const CHUNK = 16, WIN = 96; // (m: a chunk; the search window's side, around the start)
 const SQ2 = Math.SQRT2;
 const STEP = 0.8; // m: the most a creature steps up or down onto or off a building's foundation
 
 export function createPathfinder( { heightAt, colliders = [], sea = 0, maxSlope = 0.75, clearance = 0.45, maxChunks = 600, nav = null, cross = null } ) {
 
-	// the trunks and rocks, bucketed (8 m)
-	const B = 8, buckets = new Map();
-	for ( const c of colliders ) {
+	// the trunks and rocks: the world's index (scatter.js) or, a plain list, one of its own. A chunk's walkable cells
+	// are worked out against those reaching it (asked for once a chunk)
+	const things = obstacleIndex( colliders );
+	const blockedByThing = ( l, x, z ) => {
 
-		const r = c[ 2 ] + clearance;
-		for ( let bx = Math.floor( ( c[ 0 ] - r ) / B ); bx <= Math.floor( ( c[ 0 ] + r ) / B ); bx ++ )
-			for ( let bz = Math.floor( ( c[ 1 ] - r ) / B ); bz <= Math.floor( ( c[ 1 ] + r ) / B ); bz ++ ) {
-
-				const k = bx * 73856093 ^ bz * 19349663;
-				let l = buckets.get( k );
-				if ( ! l ) buckets.set( k, l = [] );
-				l.push( c );
-
-			}
-
-	}
-	const blockedByThing = ( x, z ) => {
-
-		const l = buckets.get( Math.floor( x / B ) * 73856093 ^ Math.floor( z / B ) * 19349663 );
-		if ( l ) for ( const c of l ) { if ( c.off ) continue; const r = c[ 2 ] + clearance; if ( ( c[ 0 ] - x ) ** 2 + ( c[ 1 ] - z ) ** 2 < r * r ) return true; }
+		for ( const c of l ) { const r = c[ 2 ] + clearance; if ( ( c[ 0 ] - x ) ** 2 + ( c[ 1 ] - z ) ** 2 < r * r ) return true; }
 		return false;
 
 	};
@@ -64,6 +52,7 @@ export function createPathfinder( { heightAt, colliders = [], sea = 0, maxSlope 
 		c = new Uint8Array( CHUNK * CHUNK );
 		c.h = null; c.w = null; // (c.w: cells by a wall — a step to or from them checked against it)
 		const x0 = cx * CHUNK, z0 = cz * CHUNK;
+		const near = things.near( x0 + CHUNK / 2, z0 + CHUNK / 2, CHUNK * Math.SQRT1_2 + clearance + 1 );
 		// heights on the cell corners (17 × 17), once
 		const H = new Float32Array( ( CHUNK + 1 ) ** 2 );
 		for ( let j = 0; j <= CHUNK; j ++ ) for ( let i = 0; i <= CHUNK; i ++ ) H[ j * ( CHUNK + 1 ) + i ] = heightAt( x0 + i, z0 + j );
@@ -72,7 +61,7 @@ export function createPathfinder( { heightAt, colliders = [], sea = 0, maxSlope 
 			const k = j * ( CHUNK + 1 ) + i, h00 = H[ k ], h10 = H[ k + 1 ], h01 = H[ k + CHUNK + 1 ], h11 = H[ k + CHUNK + 2 ];
 			const gx = ( h10 + h11 - h00 - h01 ) / 2, gz = ( h01 + h11 - h00 - h10 ) / 2;
 			const dry = Math.min( h00, h10, h01, h11 ) > sea + 0.15;
-			c[ j * CHUNK + i ] = dry && Math.hypot( gx, gz ) < maxSlope && ! blockedByThing( x0 + i + 0.5, z0 + j + 0.5 ) ? 1 : 0;
+			c[ j * CHUNK + i ] = dry && Math.hypot( gx, gz ) < maxSlope && ! blockedByThing( near, x0 + i + 0.5, z0 + j + 0.5 ) ? 1 : 0;
 			const b = nav?.( x0 + i + 0.5, z0 + j + 0.5, ( h00 + h10 + h01 + h11 ) / 4 );
 			if ( b?.wall ) ( c.w ??= new Uint8Array( CHUNK * CHUNK ) )[ j * CHUNK + i ] = 1;
 			if ( b && ! b.ground ) {

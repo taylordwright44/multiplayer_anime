@@ -6,7 +6,7 @@
 // Loading: the heightfield, ground colours and biome weights are computed in workers (one per core), then the
 // terrain tiles and their meshlets (gen-worker.js, meshlet-adopt.js).
 //
-// returns { scene, sun, time (wind), heightAt( x, z ), deckAt( x, z ) (a bridge's deck, else −∞), colliders, spawn, half, size, update( position ), counts, … }
+// returns { scene, sun, time (wind), heightAt( x, z ), deckAt( x, z ) (a bridge's deck, else −∞), obstacles, nodes, spawn, half, size, update( position ), counts, … }
 
 import * as THREE from 'three/webgpu';
 import { MeshToonNodeMaterial } from 'three/webgpu';
@@ -20,6 +20,7 @@ import { WORLD, HALF, OUTER, OHALF, OCELL, ON, TILE, SEA, SNOW } from './terrain
 import { adoptClusters, setClusters } from './meshlet-adopt.js';
 import { createTerrainStream } from './terrain-stream.js';
 import { createForest } from './forest.js';
+import { createScatter, createPacked, cellRandom } from './scatter.js';
 import { rankCards, cardFade } from './card-lod.js';
 import { createMeshlets, ready as meshletsReady } from 'three/addons/utils/MeshletGeometryUtils.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
@@ -674,45 +675,11 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	scene.add( sun, sun.target );
 	scene.add( new THREE.HemisphereLight( 0xa8cff5, 0x58704a, 1.35 ) );
 
-	// ---- trees, cacti, rocks: jittered grids over the inner world, thinned by the biome weights
+	// ---- trees, cacti, rocks: jittered grids over the inner world, thinned by the biome weights (scanned below, after
+	// the bridges: nothing grows on them). The colliders of what's placed once (lanterns; the camp's, game.js) kept
+	// here until the scatter's index takes them
 	const noise = createNoise3( seed + 17 );
-	const colliders = [];
-	const broad = [], conifer = [], cacti = [], bushes = [];
-	const TS = 7;
-	for ( let gz = - HALF + 4; gz < HALF - 4; gz += TS ) for ( let gx = - HALF + 4; gx < HALF - 4; gx += TS ) {
-
-		const x = gx + ( rand() - 0.5 ) * TS * 0.9, z = gz + ( rand() - 0.5 ) * TS * 0.9, r = rand(), r2 = rand();
-		const tree = bioAt( x, z, 1 ), dry = bioAt( x, z, 0 );
-		if ( Math.hypot( x, z - 6 ) < 26 || ! kept( x, z, 4 ) ) continue;
-		if ( r < tree * 0.92 ) {
-
-			const y = heightAt( x, z );
-			const coniferP = THREE.MathUtils.smoothstep( y, 70, 200 ) * 0.9 + ( noise( x / 260, 1.1, z / 260 ) > 0.15 ? 0.45 : 0.05 );
-			const s = 0.75 + rand() * 0.6;
-			const t = { x, y, z, s, rot: rand() * Math.PI * 2, hue: rand() };
-			( r2 < coniferP ? conifer : broad ).push( t );
-			colliders.push( t.col = [ x, z, 0.45 * s ] ); // (t.col: switched off while the tree is cut down — nodes below)
-
-		} else if ( pack && dry < 0.4 && r < tree * 1.12 + 0.03 * bioAt( x, z, 2 ) ) {
-
-			// bushes (the pack's): along the forests' edges and under them, a few out in the meadows
-			const y = heightAt( x, z );
-			if ( y < SEA + 1.5 ) continue;
-			const kind = r2 < 0.55 ? 0 : 1, s = 0.75 + rand() * 0.55;
-			bushes.push( { x, y, z, s, rot: rand() * Math.PI * 2, hue: rand(), kind } );
-			if ( kind === 0 ) colliders.push( [ x, z, 0.9 * s ] );
-
-		} else if ( dry > 0.5 && r > 1 - dry * 0.035 ) {
-
-			const y = heightAt( x, z );
-			if ( y < SEA + 2 ) continue;
-			const s = 0.7 + rand() * 0.7;
-			cacti.push( { x, y, z, s, rot: rand() * Math.PI * 2, hue: rand() } );
-			colliders.push( [ x, z, 0.4 * s ] );
-
-		}
-
-	}
+	const statics = [];
 
 	// ---- the pack's props: stone lanterns now and then in the meadows near the forests (sometimes a pair), and
 	// bridges over the narrowest water — a lake's neck (water on both sides of the crossing), up to 90 m, between banks of about one height: a row of the
@@ -750,11 +717,11 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 			if ( y < SEA + 2 || flat( x, z, 1 ) > 0.5 || ! kept( x, z, 3 ) || Math.hypot( x, z - 6 ) < 20 ) continue;
 			const rot = lr() * Math.PI * 2;
 			lanterns.push( { x, y, z, s: 0.9 + lr() * 0.25, rot } );
-			colliders.push( [ x, z, 0.5 ] );
+			statics.push( [ x, z, 0.5 ] );
 			if ( lr() < 0.4 ) {
 
 				const x2 = x + Math.cos( rot ) * 3.2, z2 = z + Math.sin( rot ) * 3.2;
-				if ( flat( x2, z2, 1 ) < 0.5 ) { lanterns.push( { x: x2, y: heightAt( x2, z2 ), z: z2, s: 0.9 + lr() * 0.25, rot: rot + 0.3 } ); colliders.push( [ x2, z2, 0.5 ] ); }
+				if ( flat( x2, z2, 1 ) < 0.5 ) { lanterns.push( { x: x2, y: heightAt( x2, z2 ), z: z2, s: 0.9 + lr() * 0.25, rot: rot + 0.3 } ); statics.push( [ x2, z2, 0.5 ] ); }
 
 			}
 
@@ -820,14 +787,54 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 
 	}
 
-	// nothing grows or stands on a bridge or its ramps (the trees and bushes were placed first)
-	if ( decks.length ) {
+	// what grows: each 7 m grid cell's own random numbers (cellRandom: the seed, the cell — so a chunk is the same
+	// whichever machine makes it, in whatever order), packed (scatter.js). type: 0 broadleaf, 1 conifer, 2 bush,
+	// 3 cactus; v: the variant (a bush's kind); fk: its kind in forest.js (255: none)
+	const nb = pack ? pack.trees.length : 4, nbush = pack ? pack.bushes.length : 0;
+	const fkOf = ( type, v ) => type === 0 ? v % nb : type === 1 ? nb + nbush + v % 2 : type === 2 && v < nbush ? nb + v : 255;
+	const PL = createPacked( { type: Uint8Array, v: Uint8Array, fk: Uint8Array, x: Float32Array, y: Float32Array, z: Float32Array, s: Float32Array, rot: Float32Array, hue: Float32Array } );
+	const cr = cellRandom( seed );
+	const onDeck = ( x, z ) => decks.length && deckAt( x, z, 1.5 ) !== - Infinity;
+	const TS = 7, NTS = Math.ceil( ( 2 * HALF - 8 ) / TS );
+	for ( let j = 0; j < NTS; j ++ ) for ( let i = 0; i < NTS; i ++ ) {
 
-		const prune = ( a, x, z ) => { let j = 0; for ( const t of a ) if ( deckAt( x( t ), z( t ), 1.5 ) === - Infinity ) a[ j ++ ] = t; a.length = j; };
-		for ( const a of [ broad, conifer, bushes, cacti, lanterns ] ) prune( a, ( t ) => t.x, ( t ) => t.z );
-		prune( colliders, ( c ) => c[ 0 ], ( c ) => c[ 1 ] );
+		const gx = - HALF + 4 + i * TS, gz = - HALF + 4 + j * TS, rnd = cr.at( 17, i, j );
+		const x = gx + ( rnd() - 0.5 ) * TS * 0.9, z = gz + ( rnd() - 0.5 ) * TS * 0.9, r = rnd(), r2 = rnd();
+		const tree = bioAt( x, z, 1 ), dry = bioAt( x, z, 0 );
+		if ( Math.hypot( x, z - 6 ) < 26 || ! kept( x, z, 4 ) || onDeck( x, z ) ) continue;
+		const s1 = rnd(), rot = rnd() * Math.PI * 2, hue = rnd(), v = Math.floor( rnd() * 256 );
+		if ( r < tree * 0.92 ) {
+
+			const y = heightAt( x, z );
+			const coniferP = THREE.MathUtils.smoothstep( y, 70, 200 ) * 0.9 + ( noise( x / 260, 1.1, z / 260 ) > 0.15 ? 0.45 : 0.05 );
+			const type = r2 < coniferP ? 1 : 0;
+			PL.push( type, v, fkOf( type, v ), x, y, z, 0.75 + s1 * 0.6, rot, hue );
+
+		} else if ( pack && dry < 0.4 && r < tree * 1.12 + 0.03 * bioAt( x, z, 2 ) ) {
+
+			// bushes (the pack's): along the forests' edges and under them, a few out in the meadows
+			const y = heightAt( x, z );
+			if ( y < SEA + 1.5 ) continue;
+			const kind = r2 < 0.55 ? 0 : 1;
+			PL.push( 2, kind, fkOf( 2, kind ), x, y, z, 0.75 + s1 * 0.55, rot, hue );
+
+		} else if ( dry > 0.5 && r > 1 - dry * 0.035 ) {
+
+			const y = heightAt( x, z );
+			if ( y < SEA + 2 ) continue;
+			PL.push( 3, v, 255, x, y, z, 0.7 + s1 * 0.7, rot, hue );
+
+		}
 
 	}
+	const CH = 48; // m: the chunks (forest.js's ring: the same)
+	const C0 = Math.floor( - HALF / CH ), CN = Math.floor( HALF / CH ) - C0 + 1;
+	const chunkOf = ( x, z ) => Math.min( CN - 1, Math.max( 0, Math.floor( z / CH ) - C0 ) ) * CN + Math.min( CN - 1, Math.max( 0, Math.floor( x / CH ) - C0 ) );
+	PL.sortBy( CN * CN, chunkOf );
+	const typeCount = [ 0, 0, 0, 0 ];
+	for ( let r = 0; r < PL.n; r ++ ) typeCount[ PL.type[ r ] ] ++;
+	// (the map's specks: each tree's x, z, s — one object, reused)
+	const treesOf = ( type ) => ( { * [ Symbol.iterator ]() { const t = { x: 0, z: 0, s: 1 }; for ( let r = 0; r < PL.n; r ++ ) if ( PL.type[ r ] === type ) { t.x = PL.x[ r ]; t.z = PL.z[ r ]; t.s = PL.s[ r ]; yield t; } } } );
 
 	// trees: 4 broadleaf and 2 conifer shapes (trees.js), each a wood and a crown mesh, instanced
 	const broadKinds = pack ? [] : [ 0, 1, 2, 3 ].map( ( k ) => broadleafTree( mulberry32( 100 + k * 7 ) ) );
@@ -889,6 +896,8 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	};
 
 	const forestKinds = []; // (the trees and bushes, for forest.js)
+	// (the cacti: drawn everywhere, one instanced mesh a kind — these lists only while it's made)
+	const cactiOf = ( pick ) => { const out = []; for ( let r = 0; r < PL.n; r ++ ) if ( PL.type[ r ] === 3 && pick( PL.v[ r ] ) ) out.push( { x: PL.x[ r ], y: PL.y[ r ], z: PL.z[ r ], s: PL.s[ r ], rot: PL.rot[ r ], hue: PL.hue[ r ] } ); return out; };
 	const at = ( t, dy, scale ) => { q.setFromAxisAngle( up, t.rot ); m4.compose( v.set( t.x, t.y + dy * t.s, t.z ), q, sv.setScalar( scale * t.s ) ); };
 	if ( pack ) {
 
@@ -901,7 +910,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		const cards = !! pipeline?.isMeshletDrawingPipeline && new URLSearchParams( location.search ).get( 'cardLod' ) !== '0';
 		if ( cards ) { await meshletsReady; pack.trees.forEach( ( kind, k ) => rankCards( kind.leaves, 11 + k ) ); pack.bushes.forEach( ( kind, k ) => rankCards( kind.leaves, 31 + k ) ); }
 		pack.trees.forEach( ( kind, k ) => forestKinds.push( {
-			name: 'broadleaf', list: broad.filter( ( t, i ) => i % pack.trees.length === k ),
+			name: 'broadleaf',
 			parts: [
 				{ geo: kind.wood, mat: woodM[ kind.bark ] },
 				{ geo: kind.leaves, mat: cardMaterial( maskOf[ kind.leaf ], kind.height, { cards } ), colors: kind.leaf === 'birchleaf' ? birchColors : leafColors, leaf: true, cutout: true, cast: false, cardLevels: cards },
@@ -909,7 +918,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 			]
 		} ) );
 		pack.bushes.forEach( ( kind, k ) => forestKinds.push( {
-			name: 'bush', list: bushes.filter( ( t ) => t.kind === k ), dy: - 0.1, impostor: false,
+			name: 'bush', dy: - 0.1, impostor: false,
 			parts: [
 				...( kind.wood ? [ { geo: kind.wood, mat: woodM.bark, cast: bushShadows } ] : [] ),
 				{ geo: kind.leaves, mat: cardMaterial( maskOf.bushleaf, kind.height, { light: 0.7, flutterAmp: 0.02, cards } ), colors: leafColors, leaf: true, cutout: true, cast: bushShadows, cardLevels: cards }
@@ -925,7 +934,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		// pineLod=1 in the URL: the old levels, to compare)
 		if ( pipeline?.isMeshletDrawingPipeline && new URLSearchParams( location.search ).get( 'pineLod' ) !== '1' ) for ( const kind of pines ) { const c = createMeshlets( kind.leaves ); c.lodCount = 1; setClusters( pipeline, kind.leaves, c ); }
 		pines.forEach( ( kind, k, all ) => forestKinds.push( {
-			name: 'conifer', list: conifer.filter( ( t, i ) => i % all.length === k ),
+			name: 'conifer',
 			parts: [
 				{ geo: kind.wood, mat: woodM.bark },
 				{ geo: kind.leaves, mat: cardMaterial( needles, kind.height, { light: 0.6, flutterAmp: 0.015, rimStrength: 0.08 } ), colors: pineColors, leaf: true, cutout: true, cast: false },
@@ -936,15 +945,17 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		instanced( pack.bridge, paintedM( tex.sgBridge, 0.3 ), bridges, ( t ) => { q.setFromAxisAngle( up, t.rot ).multiply( qx.setFromAxisAngle( xAxis, t.pitch ) ); m4.compose( v.set( t.x, t.y, t.z ), q, sv.set( t.hs, t.hs, t.len ) ); } ).name = 'bridge';
 
 	} else broadKinds.forEach( ( kind, k ) => forestKinds.push( {
-		name: 'broadleaf', list: broad.filter( ( t, i ) => i % broadKinds.length === k ),
+		name: 'broadleaf',
 		parts: [ { geo: kind.wood, mat: barkM }, { geo: kind.crown, mat: leafM, colors: leafColors, leaf: true } ]
 	} ) );
 	if ( ! pack ) coniferKinds.forEach( ( kind, k ) => forestKinds.push( {
-		name: 'conifer', list: conifer.filter( ( t, i ) => i % coniferKinds.length === k ), scale: 1.05,
+		name: 'conifer', scale: 1.05,
 		parts: [ { geo: kind.wood, mat: barkM }, { geo: kind.crown, mat: needleM, colors: needleColors, leaf: true } ]
 	} ) );
 	// near: the real trees in a ring around the player; far: impostors (forest.js)
-	const forest = createForest( { renderer, pipeline, scene, kinds: forestKinds, half: HALF, ring: treeRing, tile: treeTile, impostors, gradientMap: GRADIENT, rim } );
+	// (their trees: packed, PL — the near ones as objects, from the scatter's chunks)
+	const forest = createForest( { renderer, pipeline, scene, kinds: forestKinds, half: HALF, chunk: CH, ring: treeRing, tile: treeTile, impostors, gradientMap: GRADIENT, rim,
+		source: { P: PL, inChunk: ( k, c ) => scatter.chunk( c ).byKind.get( k ) ?? [], all: ( k ) => { const out = []; for ( let c = 0; c < CN * CN; c ++ ) if ( PL.start[ c + 1 ] > PL.start[ c ] ) out.push( ...( scatter.chunk( c ).byKind.get( k ) ?? [] ) ); return out; } } } );
 	// the trees and bushes (wood, leaves, shadow stand-ins, the impostors): the menu's "trees" switch (performance tests)
 	const treeMeshes = [ ...forest.meshes, ...forest.cards ];
 	if ( tex ) {
@@ -960,22 +971,28 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 
 		};
 		const ribM = cactusMat( false ), padM = cactusMat( true );
-		cactusKinds().forEach( ( kind, k, all ) => { instanced( kind.g, kind.pad ? padM : ribM, cacti.filter( ( t, i ) => ( i * 7 + 3 ) % all.length === k ), ( t ) => at( t, - 0.2, 1 ) ).name = 'cactus'; } );
+		cactusKinds().forEach( ( kind, k, all ) => { instanced( kind.g, kind.pad ? padM : ribM, cactiOf( ( v ) => v % all.length === k ), ( t ) => at( t, - 0.2, 1 ) ).name = 'cactus'; } );
 
-	} else instanced( cactusGeometry(), cactusM, cacti, ( t ) => at( t, - 0.2, 1 ), cactusColors );
+	} else instanced( cactusGeometry(), cactusM, cactiOf( () => true ), ( t ) => at( t, - 0.2, 1 ), cactusColors );
 
 	// ---- rocks and boulders: more in the mountains and the dry country
-	const rockSpots = [];
-	for ( let gz = - HALF + 4; gz < HALF - 4; gz += 16 ) for ( let gx = - HALF + 4; gx < HALF - 4; gx += 16 ) {
+	// (packed as the plants: each 16 m cell its own random numbers; tile, idx: its mesh — a 1 km tile's, −1: the
+	// boulders' — and its place in it)
+	const RK = createPacked( { x: Float32Array, y: Float32Array, z: Float32Array, s: Float32Array, rot: Float32Array, hue: Float32Array, tile: Int16Array, idx: Int32Array } );
+	const NRS = Math.ceil( ( 2 * HALF - 8 ) / 16 );
+	for ( let j = 0; j < NRS; j ++ ) for ( let i = 0; i < NRS; i ++ ) {
 
-		const x = gx + ( rand() - 0.5 ) * 15, z = gz + ( rand() - 0.5 ) * 15, r = rand(), rocky = bioAt( x, z, 3 );
+		const gx = - HALF + 4 + i * 16, gz = - HALF + 4 + j * 16, rnd = cr.at( 29, i, j );
+		const x = gx + ( rnd() - 0.5 ) * 15, z = gz + ( rnd() - 0.5 ) * 15, r = rnd(), rocky = bioAt( x, z, 3 ), s1 = rnd(), rot = rnd() * Math.PI * 2, hue = rnd();
 		if ( r > 0.05 + rocky * 0.45 || Math.hypot( x, z - 6 ) < 14 || ! kept( x, z, 3 ) ) continue;
-		const s = 0.4 + Math.pow( rand(), 3 ) * ( 2.4 + rocky * 5 );
+		const s = 0.4 + Math.pow( s1, 3 ) * ( 2.4 + rocky * 5 );
 		const y = heightAt( x, z );
 		if ( y < SEA - 1 ) continue;
-		rockSpots.push( { x, y, z, s, rot: rand() * Math.PI * 2, hue: rand() } );
+		RK.push( x, y, z, s, rot, hue, - 1, 0 );
 
 	}
+	RK.sortBy( CN * CN, chunkOf );
+	const rockAt = ( r ) => ( { x: RK.x[ r ], y: RK.y[ r ], z: RK.z[ r ], s: RK.s[ r ], rot: RK.rot[ r ], hue: RK.hue[ r ] } );
 
 	const rockG = blob( 1, 2, noise, 3.3, 0.32 );
 	const moss = smoothstep( 0.35, 0.75, normalWorld.y );
@@ -986,14 +1003,22 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	// 1 km tile — the meshlet pipeline copies a mesh's every instance again when one changes (a rock smashed or grown
 	// back): a tile's few hundred, not every rock in the world (~40 ms)
 	const ROCK_TILE = 1024, SMASHABLE = 2.2;
-	const rockMesh = instanced( rockG, rockM, rockSpots.filter( ( t ) => t.s > SMASHABLE ), placeRock );
-	const rockTiles = new Map();
-	for ( const t of rockSpots ) if ( t.s <= SMASHABLE ) { const k = Math.floor( t.x / ROCK_TILE ) + ',' + Math.floor( t.z / ROCK_TILE ); if ( ! rockTiles.has( k ) ) rockTiles.set( k, [] ); rockTiles.get( k ).push( t ); }
+	const boulders = [], rockTiles = new Map();
+	for ( let r = 0; r < RK.n; r ++ ) {
+
+		if ( RK.s[ r ] > SMASHABLE ) { boulders.push( rockAt( r ) ); continue; }
+		const k = Math.floor( RK.x[ r ] / ROCK_TILE ) + ',' + Math.floor( RK.z[ r ] / ROCK_TILE );
+		if ( ! rockTiles.has( k ) ) rockTiles.set( k, [] );
+		const list = rockTiles.get( k );
+		RK.tile[ r ] = [ ...rockTiles.keys() ].indexOf( k ); RK.idx[ r ] = list.length;
+		list.push( rockAt( r ) );
+
+	}
+	const rockMesh = instanced( rockG, rockM, boulders, placeRock );
 	const rockMeshes = [ rockMesh ];
 	for ( const [ k, list ] of rockTiles ) {
 
 		const m = instanced( rockG, rockM, list, placeRock );
-		list.forEach( ( t, i ) => { t.mesh = m; t.index = i; } );
 		const [ tx, tz ] = k.split( ',' ).map( Number );
 		m.userData.tile = [ tx * ROCK_TILE, tz * ROCK_TILE ];
 		rockMeshes.push( m );
@@ -1029,20 +1054,15 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		return out;
 
 	} )();
-	for ( const t of rockSpots ) {
+	const hullOf = ( t ) => () => {
 
-		const hull = () => {
+		if ( t.hull ) return t.hull;
+		const m = new THREE.Matrix4().compose( new THREE.Vector3(), new THREE.Quaternion().setFromEuler( new THREE.Euler( t.hue, t.rot, t.hue * 0.7 ) ), new THREE.Vector3( t.s * 1.3, t.s * 0.8, t.s ) );
+		const a = new Float32Array( rockPoints.length ), w = new THREE.Vector3();
+		for ( let i = 0; i < rockPoints.length; i += 3 ) { w.set( rockPoints[ i ], rockPoints[ i + 1 ], rockPoints[ i + 2 ] ).applyMatrix4( m ); a[ i ] = w.x; a[ i + 1 ] = w.y; a[ i + 2 ] = w.z; }
+		return ( t.hull = a );
 
-			if ( t.hull ) return t.hull;
-			const m = new THREE.Matrix4().compose( new THREE.Vector3(), new THREE.Quaternion().setFromEuler( new THREE.Euler( t.hue, t.rot, t.hue * 0.7 ) ), new THREE.Vector3( t.s * 1.3, t.s * 0.8, t.s ) );
-			const a = new Float32Array( rockPoints.length ), w = new THREE.Vector3();
-			for ( let i = 0; i < rockPoints.length; i += 3 ) { w.set( rockPoints[ i ], rockPoints[ i + 1 ], rockPoints[ i + 2 ] ).applyMatrix4( m ); a[ i ] = w.x; a[ i + 1 ] = w.y; a[ i + 2 ] = w.z; }
-			return ( t.hull = a );
-
-		};
-		colliders.push( t.col = [ t.x, t.z, t.s, { at: [ t.x, t.y - 0.25 * t.s, t.z ], hull } ] );
-
-	}
+	};
 
 	// ---- grass: the stylized-grass look (github.com/James-Smyth/three-grass-demo, MIT, WebGL) for WebGPU and the
 	// meshlet pipeline. As there: thin five-vertex blades (wide base, narrow middle, a tip bent off to one side), ~95 per
@@ -1285,7 +1305,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		moveCover( pos ); lap( 'cover' );
 		forest.update( pos, 68, viewHeight ); lap( 'trees' ); // (the trees' ring and impostors: every frame, it returns early)
 		// (the ground's tiles and the rocks shown: when the camera has moved 4 m, or a quarter of a second on)
-		if ( Math.abs( pos.x - terrainAt.x ) + Math.abs( pos.y - terrainAt.y ) + Math.abs( pos.z - terrainAt.z ) > 4 || now - terrainAt.t > 250 ) { terrain?.update( pos ); showRocks( pos ); terrainAt.x = pos.x; terrainAt.y = pos.y; terrainAt.z = pos.z; terrainAt.t = now; }
+		if ( Math.abs( pos.x - terrainAt.x ) + Math.abs( pos.y - terrainAt.y ) + Math.abs( pos.z - terrainAt.z ) > 4 || now - terrainAt.t > 250 ) { terrain?.update( pos ); showRocks( pos ); scatter.sweep( pos.x, pos.z, treeRing + 3 ); terrainAt.x = pos.x; terrainAt.y = pos.y; terrainAt.z = pos.z; terrainAt.t = now; }
 		lap( 'terrain' );
 		const cx = Math.floor( pos.x / GCH ), cz = Math.floor( pos.z / GCH ), key = cx + ',' + cz;
 		if ( key === lastChunk ) return;
@@ -1386,31 +1406,71 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 
 	scene.traverse( ( o ) => { if ( o.isMesh && o.receiveShadow && o.material !== outerMat ) o.material.receivedShadowNode = cardShadow.has( o.material ) ? ( ( sh ) => ( s ) => s.mul( sh ) )( cardShadow.get( o.material ) ) : terrainShadowNode; } );
 
-	// ---- what can be cut down or smashed (worldstate.js, game.js): every tree, and the rocks up to a boulder's size —
-	// keyed by kind and index (the same on every machine: the lists come from the seed). setNodeGone hides one (its
-	// collider off: the movers, physics and paths are told by the game) or brings it back
-	const nodes = new Map();
-	broad.forEach( ( t, i ) => nodes.set( 'b' + i, { key: 'b' + i, kind: 'tree', x: t.x, y: t.y, z: t.z, s: t.s, r: 0.45 * t.s, hp: Math.round( 20 + 50 * t.s ), yield: Math.round( 3 + 4 * t.s ), t } ) );
-	conifer.forEach( ( t, i ) => nodes.set( 'c' + i, { key: 'c' + i, kind: 'tree', x: t.x, y: t.y, z: t.z, s: t.s, r: 0.45 * t.s, hp: Math.round( 20 + 50 * t.s ), yield: Math.round( 3 + 4 * t.s ), t } ) );
+	// ---- a chunk's objects (scatter.js: made when asked for, dropped when long unused and far): each plant and rock,
+	// the colliders, and what can be cut down or smashed (worldstate.js, game.js) — every tree, and the rocks up to a
+	// boulder's size — keyed by kind, chunk and place in it (the same on every machine). What's cut (gone): kept by
+	// key, so a chunk made again comes back as it was left. setNodeGone hides one (its collider off: the movers,
+	// physics and paths are told by the game) or brings it back
+	const gone = new Set();
 	const rockMatrix = new THREE.Matrix4(), zeroMatrix = new THREE.Matrix4().makeScale( 0, 0, 0 );
-	rockSpots.forEach( ( t, i ) => {
+	const make = ( c ) => {
 
-		if ( t.s > SMASHABLE ) return; // (boulders and outcrops stay: scenery)
-		nodes.set( 'r' + i, { key: 'r' + i, kind: 'rock', x: t.x, y: t.y, z: t.z, s: t.s, r: t.s, hp: Math.round( 30 + 40 * t.s ), yield: Math.max( 2, Math.round( 1 + 4 * t.s ) ), t } );
+		const plants = [], rocks = [], colliders = [], nodes = [], byKind = new Map();
+		for ( let r = PL.start[ c ], n = 0; r < PL.start[ c + 1 ]; r ++, n ++ ) {
 
-	} );
-	const setNodeGone = ( key, gone ) => {
+			const type = PL.type[ r ], x = PL.x[ r ], z = PL.z[ r ], s = PL.s[ r ];
+			const t = { x, y: PL.y[ r ], z, s, rot: PL.rot[ r ], hue: PL.hue[ r ], ck: c };
+			plants.push( t );
+			if ( PL.fk[ r ] !== 255 ) {
 
-		const n = nodes.get( key );
-		if ( ! n || !! n.t.gone === !! gone ) return false;
-		n.t.gone = !! gone;
-		if ( n.t.col ) n.t.col.off = !! gone;
-		if ( n.kind === 'tree' ) forest.setGone( n.t, !! gone );
+				t.fk = forestKinds[ PL.fk[ r ] ];
+				t.card = forest.cardRef( r );
+				if ( ! byKind.has( PL.fk[ r ] ) ) byKind.set( PL.fk[ r ], [] );
+				byKind.get( PL.fk[ r ] ).push( t );
+
+			}
+			if ( type <= 1 ) {
+
+				const key = scatter.keyOf( 't', c, n );
+				colliders.push( t.col = [ x, z, 0.45 * s ] ); // (t.col: switched off while the tree is cut down)
+				if ( gone.has( key ) ) t.gone = t.col.off = true;
+				nodes.push( { key, kind: 'tree', x, y: t.y, z, s, r: 0.45 * s, hp: Math.round( 20 + 50 * s ), yield: Math.round( 3 + 4 * s ), t } );
+
+			} else if ( type === 2 ) { if ( PL.v[ r ] === 0 ) colliders.push( [ x, z, 0.9 * s ] ); } else colliders.push( [ x, z, 0.4 * s ] );
+
+		}
+		for ( let r = RK.start[ c ], n = 0; r < RK.start[ c + 1 ]; r ++, n ++ ) {
+
+			const t = rockAt( r );
+			t.tile = RK.tile[ r ]; t.index = RK.idx[ r ];
+			rocks.push( t );
+			// every rock collides as its own shape (the hull, made when it's near: mover.js, physics.js)
+			colliders.push( t.col = [ t.x, t.z, t.s, { at: [ t.x, t.y - 0.25 * t.s, t.z ], hull: hullOf( t ) } ] );
+			if ( t.s > SMASHABLE ) continue; // (boulders and outcrops stay: scenery)
+			const key = scatter.keyOf( 'r', c, n );
+			if ( gone.has( key ) ) t.gone = t.col.off = true;
+			nodes.push( { key, kind: 'rock', x: t.x, y: t.y, z: t.z, s: t.s, r: t.s, hp: Math.round( 30 + 40 * t.s ), yield: Math.max( 2, Math.round( 1 + 4 * t.s ) ), t } );
+
+		}
+		return { plants, rocks, colliders, nodes, byKind };
+
+	};
+	const scatter = createScatter( { chunk: CH, half: HALF, make, keepAll: ! impostors } );
+	if ( scatter.CN !== CN || scatter.C0 !== C0 ) throw new Error( 'scatter: chunks differ' );
+	for ( const c of statics ) scatter.obstacles.add( c );
+	const setNodeGone = ( key, g ) => {
+
+		const n = scatter.node( key );
+		if ( ! n || !! n.t.gone === !! g ) return false;
+		if ( g ) gone.add( key ); else gone.delete( key );
+		n.t.gone = !! g;
+		if ( n.t.col ) n.t.col.off = !! g;
+		if ( n.kind === 'tree' ) forest.setGone( n.t, !! g );
 		else {
 
-			const mesh = n.t.mesh;
-			n.t.matrix ??= ( mesh.getMatrixAt( n.t.index, rockMatrix ), rockMatrix.toArray() );
-			mesh.setMatrixAt( n.t.index, gone ? zeroMatrix : rockMatrix.fromArray( n.t.matrix ) );
+			const mesh = rockMeshes[ n.t.tile + 1 ];
+			if ( ! g ) placeRock( n.t );
+			mesh.setMatrixAt( n.t.index, g ? zeroMatrix : rockMatrix.copy( m4 ) );
 			mesh.instanceMatrix.needsUpdate = true;
 
 		}
@@ -1419,8 +1479,11 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	};
 
 	return {
-		nodes, setNodeGone, rockMesh, tex, // (tex: the textures, loadTextures's, or null)
-		scene, sun, time, treeMeshes, forest, colliders,
+		// what can be cut (nodes.get( key ); nodesIn( x0, z0, x1, z1 ): those in a rectangle), and what's in the way
+		// (obstacles: scatter.js — inRect, near, add); scatter: its chunks' stats
+		nodes: { get: scatter.node }, nodesIn: scatter.nodesIn, obstacles: scatter.obstacles, scatter, setNodeGone, rockMesh, tex, // (tex: the textures, loadTextures's, or null)
+		treeKinds: forestKinds.filter( ( k ) => k.name !== 'bush' ), // (the trees' kinds: their parts, harvest.js's felled trees)
+		scene, sun, time, treeMeshes, forest,
 		// (for the menu's benchmark)
 		wind: { strength: windStrength, phase: windPhase },
 		parts: { rocks: rockMeshes, grass: grassSets.map( ( s ) => s.mesh ), flowers: flowerSets }, heightAt, height: heightAt, deckAt, bioAt, half: HALF, size: WORLD, outer: OUTER, cell, update,
@@ -1434,8 +1497,8 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		/** ground covered (what's built): no grass or flowers there. rects: [ { x, z, rot, hx, hz } ] (rot: as three's rotation.y) */
 		coverGrass: ( rects ) => { cover = rects; if ( coverAt ) moveCover( { x: coverAt[ 0 ], z: coverAt[ 1 ] }, true ); },
 		maps: { fine, coarse }, // (the grids: the map, map.js)
-		trees: { broadleaf: broad, conifer }, // (where each tree stands: the map draws them)
-		counts: { broadleaf: broad.length, conifer: conifer.length, cacti: cacti.length, rocks: rockSpots.length, tiles: terrain ? terrain.stats.built : tileTotal, get terrainTris() { return terrain ? terrain.stats.tris : terrainTris; }, gridMs: tGrid, tilesMs: tTiles, ms: performance.now() - t0 }
+		trees: { broadleaf: treesOf( 0 ), conifer: treesOf( 1 ) }, // (where each tree stands, x, z, s: the map draws them)
+		counts: { broadleaf: typeCount[ 0 ], conifer: typeCount[ 1 ], cacti: typeCount[ 3 ], bushes: typeCount[ 2 ], rocks: RK.n, tiles: terrain ? terrain.stats.built : tileTotal, get terrainTris() { return terrain ? terrain.stats.tris : terrainTris; }, gridMs: tGrid, tilesMs: tTiles, ms: performance.now() - t0 }
 	};
 
 }

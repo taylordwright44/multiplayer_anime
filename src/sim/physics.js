@@ -3,9 +3,11 @@
 // theirs (snapshots), so whoever takes over next steps on from exactly there.
 //
 // The ground: the terrain as heightfield tiles (TILE m square, 1 m spacing) around the players and every body, with
-// the tree and rock colliders (world.colliders: x, z, radius) as cylinders. Players are kinematic capsules: they push.
+// the tree and rock colliders (world.obstacles: x, z, radius) as cylinders. Players are kinematic capsules: they push.
 
 // (Rapier — 1.7 MB gzipped with its WebAssembly inlined — is loaded with the first world, not with the menu)
+import { obstacleIndex } from '../engine/scatter.js';
+
 let RAPIER = null;
 
 const TILE = 32, RES = 1; // m, m per height sample
@@ -36,7 +38,7 @@ function warmUp() {
 }
 
 /**
- * @param {Object} ground — { heightAt( x, z ), trunks: [ [ x, z, r ] ], sea, grassAt( x, z ) (0–1, optional) }
+ * @param {Object} ground — { heightAt( x, z ), trunks: [ [ x, z, r ] ] or an index (scatter.js), sea, grassAt( x, z ) (0–1, optional) }
  */
 export function createPhysics( ground ) {
 
@@ -47,15 +49,9 @@ export function createPhysics( ground ) {
 	const players = new Map(); // id → { body, collider, seen }
 	const owners = new Map(); // collider handle → body id (the shared bodies' colliders: who touches whom)
 
-	// trunks by tile (a grid built once)
-	const trunkGrid = new Map();
-	for ( const t of ground.trunks ?? [] ) {
-
-		const k = key( Math.floor( t[ 0 ] / TILE ), Math.floor( t[ 1 ] / TILE ) );
-		if ( ! trunkGrid.has( k ) ) trunkGrid.set( k, [] );
-		trunkGrid.get( k ).push( t );
-
-	}
+	// trunks by tile: the world's index (scatter.js: made where asked for) or, a plain list, one of its own
+	const trunkIndex = obstacleIndex( ground.trunks ?? [] );
+	const trunksIn = ( i, j ) => trunkIndex.inRect( i * TILE, j * TILE, ( i + 1 ) * TILE, ( j + 1 ) * TILE );
 
 	function key( i, j ) { return i * 100003 + j; }
 
@@ -67,7 +63,7 @@ export function createPhysics( ground ) {
 		// column-major: columns along x, rows along z (checked against Rapier 0.21: a ray probe)
 		for ( let c = 0; c <= n; c ++ ) for ( let r = 0; r <= n; r ++ ) h[ c * ( n + 1 ) + r ] = ground.heightAt( x0 + c * RES, z0 + r * RES );
 		const collider = world.createCollider( RAPIER.ColliderDesc.heightfield( n, n, h, { x: TILE, y: 1, z: TILE } ).setTranslation( x0 + TILE / 2, 0, z0 + TILE / 2 ).setFriction( 0.9 ) );
-		const trunks = ( trunkGrid.get( key( i, j ) ) ?? [] ).filter( ( t ) => ! t.off ).map( ( [ x, z, r, shape ] ) => {
+		const trunks = trunksIn( i, j ).filter( ( t ) => ! t.off ).map( ( [ x, z, r, shape ] ) => {
 
 			if ( shape?.hull ) return world.createCollider( ( RAPIER.ColliderDesc.convexHull( shape.hull() ) ?? RAPIER.ColliderDesc.ball( r ) ).setTranslation( ...shape.at ) ); // (a rock: its own shape)
 			const y = ground.heightAt( x, z );
@@ -271,7 +267,7 @@ export function createPhysics( ground ) {
 		t.trunks = buildTile.trunksOf( i, j );
 
 	};
-	buildTile.trunksOf = ( i, j ) => ( trunkGrid.get( key( i, j ) ) ?? [] ).filter( ( t ) => ! t.off ).map( ( [ x, z, r, shape ] ) => {
+	buildTile.trunksOf = ( i, j ) => trunksIn( i, j ).filter( ( t ) => ! t.off ).map( ( [ x, z, r, shape ] ) => {
 
 		if ( shape?.hull ) return world.createCollider( ( RAPIER.ColliderDesc.convexHull( shape.hull() ) ?? RAPIER.ColliderDesc.ball( r ) ).setTranslation( ...shape.at ) );
 		return world.createCollider( RAPIER.ColliderDesc.cylinder( 3, r ).setTranslation( x, ground.heightAt( x, z ) + 2.5, z ) );

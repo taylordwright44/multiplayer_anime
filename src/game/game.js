@@ -601,7 +601,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// others apply its snapshots. Solo: mine, always. Its ground: the world's terrain, trunks and rocks
 	loading( 'loading physics', 0.9 );
 	// (grassAt: the meadows' grass, from the seed — the same on every machine: it slows a rolling ball)
-	const ground = { heightAt: world.heightAt, trunks: world.colliders, sea: SEA, grassAt: ( x, z ) => world.bioAt( x, z, 2 ) };
+	const ground = { heightAt: world.heightAt, trunks: world.obstacles, sea: SEA, grassAt: ( x, z ) => world.bioAt( x, z, 2 ) };
 	// (the clock carries the fog and the cloud cover too: cheats change them for everyone; cover null: the weather's)
 	const sim = await createSim( { physics: true, ground, clock: { hour: cfg.time, day: 0, rate: SPEEDS[ speed ].rate, scrub: 0, fog: q.has( 'fog' ) ? fogIndex : null, cover: q.has( 'cover' ) ? num( 'cover', 0.5 ) : null } } );
 	sim.prediction = q.get( 'predict' ) !== '0'; // (predict=0: my pushes wait for whoever runs the world — to compare)
@@ -616,22 +616,10 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	};
 	// what players change in the world (worldstate.js): buildings (building.js: the rules), trees and rocks cut down
 	// (world.nodes). Trees, rocks, bushes and lanterns stand in a building's way unless cut (their collider off)
-	const obstacleGrid = new Map(), OB = 8;
-	for ( const c of world.colliders ) { const k = ( Math.floor( c[ 0 ] / OB ) + 4096 ) * 8192 + Math.floor( c[ 1 ] / OB ) + 4096; if ( ! obstacleGrid.has( k ) ) obstacleGrid.set( k, [] ); obstacleGrid.get( k ).push( c ); }
-	const obstaclesNear = ( x, z, r ) => {
-
-		const out = [], R = r + 8;
-		for ( let i = Math.floor( ( x - R ) / OB ); i <= Math.floor( ( x + R ) / OB ); i ++ ) for ( let j = Math.floor( ( z - R ) / OB ); j <= Math.floor( ( z + R ) / OB ); j ++ ) {
-
-			for ( const c of obstacleGrid.get( ( i + 4096 ) * 8192 + j + 4096 ) ?? [] ) if ( ! c.off && Math.hypot( c[ 0 ] - x, c[ 1 ] - z ) < r + c[ 2 ] ) out.push( c );
-
-		}
-		return out;
-
-	};
+	const obstaclesNear = ( x, z, r ) => world.obstacles.near( x, z, r );
 	const layout = createLayout( { heightAt: world.heightAt, sea: SEA, spawn: world.spawn, obstaclesNear } );
 	const ws = sim.world = createWorldState( { layout, node: ( key ) => world.nodes.get( key ) ?? null } );
-	const pf = createPathfinder( { heightAt: world.heightAt, colliders: world.colliders, sea: SEA, nav: ( x, z, h ) => layout.navAt( x, z, h ), cross: ( x0, z0, x1, z1, y ) => layout.crosses( x0, z0, x1, z1, y ) } );
+	const pf = createPathfinder( { heightAt: world.heightAt, colliders: world.obstacles, sea: SEA, nav: ( x, z, h ) => layout.navAt( x, z, h ), cross: ( x0, z0, x1, z1, y ) => layout.crosses( x0, z0, x1, z1, y ) } );
 	// (the creatures and buildings: the nearest wall, doorway or foundation to attack when walled out; damage to it; no
 	// spawning within 30 m of a foundation)
 	const raidable = new Set( [ 'wall', 'doorway', 'window', 'door', 'foundation', 'stairs' ] );
@@ -836,7 +824,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			for ( const kind of [ 'tree', 'rock' ] ) {
 
 				let far = null;
-				for ( const n of world.nodes.values() ) if ( n.kind === kind && ! ws.cut.has( n.key ) && Math.hypot( n.x - player.x, n.z - player.z ) > 400 ) { far = n; break; }
+				for ( let a = 0; a < 8 && ! far; a ++ ) { const x = player.x + Math.cos( a ) * 450, z = player.z + Math.sin( a ) * 450; far = world.nodesIn( x - 60, z - 60, x + 60, z + 60 ).find( ( n ) => n.kind === kind && ! ws.cut.has( n.key ) ) ?? null; }
 				if ( far && world.setNodeGone( far.key, true ) ) warming.push( far.key );
 
 			}
@@ -1086,7 +1074,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// her movement: Rapier's character controller (mover.js), once loaded (the shared world loaded Rapier already);
 	// until then (or if it fails) the old way: pushed out of circles (collide)
 	let mover = null;
-	createMover( { heightAt: world.heightAt, obstacles: world.colliders, radius: RADIUS } ).then( ( m ) => {
+	createMover( { heightAt: world.heightAt, obstacles: world.obstacles, radius: RADIUS } ).then( ( m ) => {
 
 		mover = m;
 		for ( const p of ws.pieces.values() ) mover.addStatic( 'piece-' + p.id, moverBoxes( p ) ); // (what's built already)
@@ -1157,19 +1145,12 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		if ( ! ok ) hud.textContent = `couldn't load ${ file.name } as a VRM (see the console)`;
 
 	} );
-	const grid = new Map(), CELL = 8;
-	for ( const c of world.colliders ) {
-
-		const k = ( Math.floor( c[ 0 ] / CELL ) + 4096 ) * 8192 + Math.floor( c[ 1 ] / CELL ) + 4096;
-		if ( ! grid.has( k ) ) grid.set( k, [] );
-		grid.get( k ).push( c );
-
-	}
+	const CELL = 8;
 
 	const collide = () => {
 
 		const cx = Math.floor( player.x / CELL ), cz = Math.floor( player.z / CELL );
-		for ( let i = - 1; i <= 1; i ++ ) for ( let j = - 1; j <= 1; j ++ ) for ( const [ x, z, r ] of grid.get( ( cx + i + 4096 ) * 8192 + cz + j + 4096 ) ?? [] ) {
+		for ( const [ x, z, r ] of world.obstacles.inRect( ( cx - 1 ) * CELL, ( cz - 1 ) * CELL, ( cx + 2 ) * CELL, ( cz + 2 ) * CELL ) ) {
 
 			const dx = player.x - x, dz = player.z - z, d = Math.hypot( dx, dz ), m = r + RADIUS;
 			if ( d < m && d > 1e-6 ) { player.x = x + dx / d * m; player.z = z + dz / d * m; }
