@@ -1,5 +1,5 @@
 diff --git a/node_modules/three/examples/jsm/pipelines/MeshletDrawingPipeline.js b/node_modules/three/examples/jsm/pipelines/MeshletDrawingPipeline.js
-index 34dfd41..3103a4d 100644
+index 34dfd41..e198eb7 100644
 --- a/node_modules/three/examples/jsm/pipelines/MeshletDrawingPipeline.js
 +++ b/node_modules/three/examples/jsm/pipelines/MeshletDrawingPipeline.js
 @@ -755,6 +755,12 @@ class MeshletCulling {
@@ -91,7 +91,7 @@ index 34dfd41..3103a4d 100644
  	/**
  	 * Sets the number of objects of a batch drawn in this projection.
  	 *
-@@ -1918,6 +1960,87 @@ function writeLevel( array, index, level ) {
+@@ -1918,6 +1960,97 @@ function writeLevel( array, index, level ) {
   *
   * @private
   */
@@ -176,10 +176,20 @@ index 34dfd41..3103a4d 100644
 +
 +}
 +
++/**
++ * (patched, cel-coop) Frees a buffer once the commands being recorded are submitted. The pool grows or moves while
++ * a render pass is recorded (a shadow map is rendered inside the main pass, from the update of an object drawn in it,
++ * and may add geometries): freed at once, the buffer was still used by the draws recorded before, and the submit of
++ * the pass failed ("used in submit while destroyed").
++ *
++ * @private
++ */
++const retire = ( attribute ) => setTimeout( () => attribute.dispose(), 0 );
++
  class MeshletGeometryPool {
  
  	constructor() {
-@@ -1938,6 +2061,11 @@ class MeshletGeometryPool {
+@@ -1938,6 +2071,11 @@ class MeshletGeometryPool {
  		this.geometries = new Map();
  		this.wasted = 0;
  
@@ -191,7 +201,7 @@ index 34dfd41..3103a4d 100644
  		// changes when the geometries move, the tables of the geometries of the cullings are built again
  
  		this.version = 0;
-@@ -1957,10 +2085,28 @@ class MeshletGeometryPool {
+@@ -1957,10 +2095,28 @@ class MeshletGeometryPool {
  		if ( geometry !== undefined ) return geometry.triangleBase;
  
  		const { vertexArray, indexArray, stride } = clusters;
@@ -210,10 +220,10 @@ index 34dfd41..3103a4d 100644
 +
 +			const growV = vertexBase === - 1 && ( this.vertexEnd + vertexCount ) * 4 > this.vertexArray.length;
 +			const growI = indexBase === - 1 && this.indexEnd + indexCount > this.indexArray.length;
-+
-+			if ( ( growV || growI ) && ( this.freeVertices.total * 4 > this.vertexArray.length / 4 || this.freeIndices.total > this.indexArray.length / 4 ) ) this.needsCompact = true;
  
 -		this.reserve( vertexBase + vertexArray.length / 4, indexBase + indexArray.length );
++			if ( ( growV || growI ) && ( this.freeVertices.total * 4 > this.vertexArray.length / 4 || this.freeIndices.total > this.indexArray.length / 4 ) ) this.needsCompact = true;
++
 +			if ( vertexBase === - 1 ) { vertexBase = this.vertexEnd; this.vertexEnd += vertexCount; }
 +			if ( indexBase === - 1 ) { indexBase = this.indexEnd; this.indexEnd += indexCount; }
 +
@@ -223,7 +233,7 @@ index 34dfd41..3103a4d 100644
  
  		this.vertexArray.set( vertexArray, vertexBase * 4 );
  
-@@ -1971,12 +2117,9 @@ class MeshletGeometryPool {
+@@ -1971,12 +2127,9 @@ class MeshletGeometryPool {
  		this.indexAttribute.addUpdateRange( indexBase, indexArray.length );
  		this.indexAttribute.needsUpdate = true;
  
@@ -237,7 +247,7 @@ index 34dfd41..3103a4d 100644
  
  		return triangleBase;
  
-@@ -1996,6 +2139,13 @@ class MeshletGeometryPool {
+@@ -1996,6 +2149,13 @@ class MeshletGeometryPool {
  		this.geometries.delete( clusters );
  		this.wasted += geometry.size;
  
@@ -251,7 +261,7 @@ index 34dfd41..3103a4d 100644
  	}
  
  	/**
-@@ -2004,7 +2154,16 @@ class MeshletGeometryPool {
+@@ -2004,7 +2164,16 @@ class MeshletGeometryPool {
  	 */
  	update() {
  
@@ -269,7 +279,17 @@ index 34dfd41..3103a4d 100644
  
  	}
  
-@@ -2032,6 +2191,8 @@ class MeshletGeometryPool {
+@@ -2017,7 +2186,8 @@ class MeshletGeometryPool {
+ 		const vertices = geometries.reduce( ( sum, clusters ) => sum + clusters.vertexArray.length / 4, 0 );
+ 		const indices = geometries.reduce( ( sum, clusters ) => sum + clusters.indexArray.length, 0 );
+ 
+-		this.dispose();
++		retire( this.vertexAttribute ); // (patched: not dispose(), see retire)
++		retire( this.indexAttribute );
+ 
+ 		this.vertexArray = new Float32Array( Math.max( Math.ceil( vertices * 1.25 ), 1024 ) * 4 );
+ 		this.indexArray = new Uint32Array( Math.max( Math.ceil( indices * 1.25 ), 1024 * 3 ) );
+@@ -2032,6 +2202,8 @@ class MeshletGeometryPool {
  		this.indexEnd = 0;
  		this.wasted = 0;
  		this.geometries.clear();
@@ -278,7 +298,25 @@ index 34dfd41..3103a4d 100644
  
  		for ( const clusters of geometries ) this.add( clusters );
  
-@@ -4957,7 +5118,13 @@ class MeshletDrawingPipeline extends StandardDrawingPipeline {
+@@ -2052,7 +2224,7 @@ class MeshletGeometryPool {
+ 			const array = new Float32Array( Math.max( vertices * 4, Math.ceil( this.vertexArray.length * 1.5 / 4 ) * 4 ) );
+ 			array.set( this.vertexArray.subarray( 0, this.vertexEnd * 4 ) );
+ 
+-			this.vertexAttribute.dispose();
++			retire( this.vertexAttribute ); // (patched: not dispose(), see retire)
+ 			this.vertexArray = array;
+ 			this.vertexAttribute = new StorageBufferAttribute( array, 4 );
+ 			this.vertexNode.value = this.vertexAttribute;
+@@ -2065,7 +2237,7 @@ class MeshletGeometryPool {
+ 			const array = new Uint32Array( Math.max( indices, Math.ceil( this.indexArray.length * 1.5 ) ) );
+ 			array.set( this.indexArray.subarray( 0, this.indexEnd ) );
+ 
+-			this.indexAttribute.dispose();
++			retire( this.indexAttribute ); // (patched: not dispose(), see retire)
+ 			this.indexArray = array;
+ 			this.indexAttribute = new StorageBufferAttribute( array, 1 );
+ 			this.indexNode.value = this.indexAttribute;
+@@ -4957,7 +5129,13 @@ class MeshletDrawingPipeline extends StandardDrawingPipeline {
  
  		}
  
@@ -293,7 +331,7 @@ index 34dfd41..3103a4d 100644
  
  		// room for more batches and objects without creating the culling again, the capacities of the batches have
  		// room for more objects as well. the buffers are limited by the maximum size of a storage buffer binding
-@@ -4971,7 +5138,7 @@ class MeshletDrawingPipeline extends StandardDrawingPipeline {
+@@ -4971,7 +5149,7 @@ class MeshletDrawingPipeline extends StandardDrawingPipeline {
  		capacity.queue = grow( capacity.queue, 1024, 16 );
  		capacity.clusters = grow( Math.max( Math.min( capacity.clusters, Math.max( capacity.objects * CLUSTERS_PER_OBJECT, MIN_CLUSTER_BUDGET ) ), clusterBudget ), 1024, 4 );
  		capacity.visibility = grow( capacity.visibility, 0, 4 );
@@ -302,7 +340,7 @@ index 34dfd41..3103a4d 100644
  
  		return capacity;
  
-@@ -5265,17 +5432,25 @@ class MeshletDrawingPipeline extends StandardDrawingPipeline {
+@@ -5265,17 +5443,25 @@ class MeshletDrawingPipeline extends StandardDrawingPipeline {
  		geometry.removeEventListener( 'dispose', this._onGeometryDispose );
  
  		const clusters = this._clusters.get( geometry );

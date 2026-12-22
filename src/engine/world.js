@@ -18,6 +18,7 @@ import { createRockGeometry } from './lib/rock.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { WORLD, HALF, OUTER, OHALF, OCELL, ON, TILE, SEA, SNOW } from './terrain-gen.js';
 import { adoptClusters, setClusters } from './meshlet-adopt.js';
+import { createTerrainStream } from './terrain-stream.js';
 import { createForest } from './forest.js';
 import { rankCards, cardFade } from './card-lod.js';
 import { createMeshlets, ready as meshletsReady } from 'three/addons/utils/MeshletGeometryUtils.js';
@@ -445,7 +446,7 @@ const triplanar = ( tex, p, n, scale ) => {
 
 };
 
-export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline = null, renderer = null, grassLevel = 'full', grassWind = true, grassThin = null, treeRing = 3, treeTile = 0, impostors = true, bushShadows = true, canopyGrass = 0.45, viewHeight = 1080, onProgress = () => {} } = {} ) {
+export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline = null, renderer = null, grassLevel = 'full', grassWind = true, grassThin = null, treeRing = 3, treeTile = 0, impostors = true, bushShadows = true, canopyGrass = 0.45, viewHeight = 1080, stream = true, onProgress = () => {} } = {} ) {
 
 	// (never waits more than 20 s: a transcoder that fails to start leaves the loader's promise pending — the world
 	// then comes untextured)
@@ -598,11 +599,24 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	const order = [];
 	for ( let tj = 0; tj < TI; tj ++ ) for ( let ti = 0; ti < TI; ti ++ ) order.push( [ ti, tj, Math.hypot( ti - TI / 2, tj - TI / 2 ) ] );
 	order.sort( ( a, b ) => a[ 2 ] - b[ 2 ] );
-	for ( const [ ti, tj ] of order ) addTile( fine, ti, tj, innerMat, 16 );
-	for ( let tj = 0; tj < TO; tj ++ ) for ( let ti = 0; ti < TO; ti ++ ) if ( ! ( ti >= inner0 && ti < inner1 && tj >= inner0 && tj < inner1 ) ) addTile( coarse, ti, tj, outerMat, 80 );
+	// the ground: streamed (terrain-stream.js: tiles at the detail their distance needs, built as the camera moves;
+	// the workers stay for it), or (stream=0) every tile of both grids at its full detail, built now
+	const SPAWN = { x: 1.5, z: 14, yaw: 0 };
+	let terrain = null;
+	if ( stream ) {
+
+		terrain = createTerrainStream( { scene, pool, fine, coarse, tile: TILE, half: HALF, ohalf: OHALF, innerMat, outerMat, pipeline, heightAt } );
+		await terrain.ready( SPAWN.x, SPAWN.z, null, ( f ) => say( 'building the ground', 0.55 + 0.45 * f ) );
+
+	} else {
+
+		for ( const [ ti, tj ] of order ) addTile( fine, ti, tj, innerMat, 16 );
+		for ( let tj = 0; tj < TO; tj ++ ) for ( let ti = 0; ti < TO; ti ++ ) if ( ! ( ti >= inner0 && ti < inner1 && tj >= inner0 && tj < inner1 ) ) addTile( coarse, ti, tj, outerMat, 80 );
+
+	}
 	const tileTotal = tileJobs.length;
 	await Promise.all( tileJobs );
-	pool.close();
+	if ( ! terrain ) pool.close();
 	const tTiles = performance.now() - t0 - tGrid;
 
 	// ---- water (after Breath of the Wild's): one plane at the sea level, over everything.
@@ -1258,6 +1272,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		// terrain shadow casters: only tiles the 70 m shadow map can reach. Every object costs the renderer and the
 		// pipeline a few µs a frame per pass (≈ 4 µs per tile: the reason the tiles are 256 m, not 128 m)
 		for ( const t of innerTiles ) t.castShadow = Math.hypot( t.position.x - pos.x, t.position.z - pos.z ) < 400;
+		terrain?.update( pos );
 		// each set's chunks: those within its ring of the player's chunk
 		for ( const set of grassSets ) {
 
@@ -1365,7 +1380,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		wind: { strength: windStrength, phase: windPhase },
 		parts: { rocks: rockMeshes, grass: grassSets.map( ( s ) => s.mesh ), flowers: flowerSets }, heightAt, height: heightAt, deckAt, bioAt, half: HALF, size: WORLD, outer: OUTER, cell, update,
 		updateTerrainShadow, terrainShadowNode, 
-		spawn: { x: 1.5, z: 14, yaw: 0 },
+		spawn: SPAWN, terrain,
 		get tufts() { return tuftsShown; },
 		/** a clearing in the grass (i: 0–3), r m round (x, z); r 0: none */
 		clearGrass: ( i, x, z, r ) => grassClears[ i ]?.value.set( x, z, r ),
@@ -1375,7 +1390,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		coverGrass: ( rects ) => { cover = rects; if ( coverAt ) moveCover( { x: coverAt[ 0 ], z: coverAt[ 1 ] }, true ); },
 		maps: { fine, coarse }, // (the grids: the map, map.js)
 		trees: { broadleaf: broad, conifer }, // (where each tree stands: the map draws them)
-		counts: { broadleaf: broad.length, conifer: conifer.length, cacti: cacti.length, rocks: rockSpots.length, tiles: tileTotal, terrainTris, gridMs: tGrid, tilesMs: tTiles, ms: performance.now() - t0 }
+		counts: { broadleaf: broad.length, conifer: conifer.length, cacti: cacti.length, rocks: rockSpots.length, tiles: terrain ? terrain.stats.built : tileTotal, get terrainTris() { return terrain ? terrain.stats.tris : terrainTris; }, gridMs: tGrid, tilesMs: tTiles, ms: performance.now() - t0 }
 	};
 
 }

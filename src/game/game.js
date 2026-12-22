@@ -216,7 +216,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	loading( 'generating the world', 0 );
 	await new Promise( ( r ) => setTimeout( r, 0 ) );
 	const t0 = performance.now();
-	const world = await createWorld( { seed, cell: cfg.cell, grassLevel: cfg.grass, grassWind: cfg.wind, grassThin: q.has( 'thin' ) ? num( 'thin', 10 ) : null, treeRing: num( 'treeRing', 3 ), treeTile: num( 'treeTile', 0 ), impostors: cfg.impostors, bushShadows: ( q.get( 'bushShadows' ) ?? ( touch ? '0' : '1' ) ) === '1', canopyGrass: num( 'canopyGrass', touch ? 0.65 : 0.45 ), viewHeight: cfg.height, pipeline, renderer, onProgress: ( t, f ) => loading( t, f == null ? null : f * 0.8 ) } );
+	const world = await createWorld( { seed, stream: q.get( 'stream' ) !== '0', cell: cfg.cell, grassLevel: cfg.grass, grassWind: cfg.wind, grassThin: q.has( 'thin' ) ? num( 'thin', 10 ) : null, treeRing: num( 'treeRing', 3 ), treeTile: num( 'treeTile', 0 ), impostors: cfg.impostors, bushShadows: ( q.get( 'bushShadows' ) ?? ( touch ? '0' : '1' ) ) === '1', canopyGrass: num( 'canopyGrass', touch ? 0.65 : 0.45 ), viewHeight: cfg.height, pipeline, renderer, onProgress: ( t, f ) => loading( t, f == null ? null : f * 0.8 ) } );
 	const buildMs = performance.now() - t0;
 	const { scene, sun } = world;
 	// the camp at the spawn: a tent, a campfire, a climbing wall (camp.js: the wall is ground — world.heightAt wraps it —
@@ -1046,6 +1046,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		}
 
 	}
+	// the ground where she starts, at the detail wanted there (streamed terrain: built around the spawn while loading)
+	if ( world.terrain && Math.hypot( player.x - world.spawn.x, player.z - world.spawn.z ) > 100 ) await world.terrain.ready( player.x, player.z );
 	// (what the attributes make of her: her bars' maxima, her speed, her blows; the level under the bars)
 	const statsChanged = () => {
 
