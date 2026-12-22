@@ -990,7 +990,35 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	const rockTiles = new Map();
 	for ( const t of rockSpots ) if ( t.s <= SMASHABLE ) { const k = Math.floor( t.x / ROCK_TILE ) + ',' + Math.floor( t.z / ROCK_TILE ); if ( ! rockTiles.has( k ) ) rockTiles.set( k, [] ); rockTiles.get( k ).push( t ); }
 	const rockMeshes = [ rockMesh ];
-	for ( const list of rockTiles.values() ) { const m = instanced( rockG, rockM, list, placeRock ); list.forEach( ( t, i ) => { t.mesh = m; t.index = i; } ); rockMeshes.push( m ); }
+	for ( const [ k, list ] of rockTiles ) {
+
+		const m = instanced( rockG, rockM, list, placeRock );
+		list.forEach( ( t, i ) => { t.mesh = m; t.index = i; } );
+		const [ tx, tz ] = k.split( ',' ).map( Number );
+		m.userData.tile = [ tx * ROCK_TILE, tz * ROCK_TILE ];
+		rockMeshes.push( m );
+
+	}
+	// the smaller rocks drawn only within ROCK_SHOW of the camera (by tile: under ~2 px past it), casting shadows within
+	// ROCK_CAST (the sun's shadow map reaches 300 m). Each drawn rock costs every view of the meshlet pipeline its
+	// object (the main view and each shadow cascade): ~54 000 of them, all drawn, a share of every pass and buffer.
+	// The boulders stay (seen from far off); the colliders don't depend on this
+	const ROCK_SHOW = 1200, ROCK_CAST = 400;
+	const showRocks = ( pos ) => {
+
+		const all = rockMeshes[ 0 ].visible; // (the boulders hidden: the rocks all hidden — game.js's benchmark)
+		for ( let i = 1; i < rockMeshes.length; i ++ ) {
+
+			const m = rockMeshes[ i ], [ x0, z0 ] = m.userData.tile;
+			const d = Math.hypot( Math.max( x0 - pos.x, 0, pos.x - x0 - ROCK_TILE ), Math.max( z0 - pos.z, 0, pos.z - z0 - ROCK_TILE ) );
+			m.visible = all && d < ROCK_SHOW;
+			const cast = d < ROCK_CAST;
+			if ( m.castShadow !== cast ) m.castShadow = cast;
+
+		}
+
+	};
+	showRocks( { x: 1.5, z: 14 } );
 	// every rock collides as its own shape: the convex hull of its points as drawn (mover.js, physics.js make it when
 	// it's near), round its middle — not an upright cylinder (a wall up to 5 m, nothing to jump over, and small rocks
 	// had none). The entry's circle (x, z, r) is only for the coarse checks
@@ -1252,47 +1280,64 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		for ( const G of gusts ) { const age = ( now - G.t0 ) / 1000; G.c.value.z = Math.min( age, 99 ); if ( age > 2.5 ) G.c.value.w = 0; }
 
 		uEye.value.copy( pos );
-		moveCover( pos );
-		forest.update( pos, 68, viewHeight ); // (the trees' ring and impostors: every frame, it returns early)
+		let t = performance.now();
+		const lap = ( name ) => { const n = performance.now(); updateMs[ name ] = ( updateMs[ name ] ?? 0 ) + n - t; t = n; };
+		moveCover( pos ); lap( 'cover' );
+		forest.update( pos, 68, viewHeight ); lap( 'trees' ); // (the trees' ring and impostors: every frame, it returns early)
+		// (the ground's tiles and the rocks shown: when the camera has moved 4 m, or a quarter of a second on)
+		if ( Math.abs( pos.x - terrainAt.x ) + Math.abs( pos.y - terrainAt.y ) + Math.abs( pos.z - terrainAt.z ) > 4 || now - terrainAt.t > 250 ) { terrain?.update( pos ); showRocks( pos ); terrainAt.x = pos.x; terrainAt.y = pos.y; terrainAt.z = pos.z; terrainAt.t = now; }
+		lap( 'terrain' );
 		const cx = Math.floor( pos.x / GCH ), cz = Math.floor( pos.z / GCH ), key = cx + ',' + cz;
 		if ( key === lastChunk ) return;
 		lastChunk = key;
 		const want = new Set();
 		for ( let dz = - GR; dz <= GR; dz ++ ) for ( let dx = - GR; dx <= GR; dx ++ ) want.add( ( cx + dx ) + ',' + ( cz + dz ) );
 		for ( const [ k, s ] of slots ) if ( ! want.has( k ) ) { slots.delete( k ); free.push( s ); tuftsShown -= counts.get( k ); counts.delete( k ); }
+		const filled = new Set();
 		for ( const k of want ) if ( ! slots.has( k ) ) {
 
 			const s = free.pop(), [ x, z ] = k.split( ',' ).map( Number );
-			slots.set( k, s );
+			slots.set( k, s ); filled.add( s );
 			const c = fillChunk( s, x, z );
 			counts.set( k, c ); tuftsShown += c;
 
 		}
+		lap( 'grass chunks' );
 
 		// terrain shadow casters: only tiles the 70 m shadow map can reach. Every object costs the renderer and the
 		// pipeline a few µs a frame per pass (≈ 4 µs per tile: the reason the tiles are 256 m, not 128 m)
 		for ( const t of innerTiles ) t.castShadow = Math.hypot( t.position.x - pos.x, t.position.z - pos.z ) < 400;
-		terrain?.update( pos );
-		// each set's chunks: those within its ring of the player's chunk
+		// each set's chunks: those within its ring of the player's chunk. Only the slots that changed (filled with a new
+		// chunk, or in or out of the set's ring) are written and uploaded: a step across a chunk changes a row or two
 		for ( const set of grassSets ) {
 
-			const arr = set.mesh.instanceMatrix.array;
+			const attr = set.mesh.instanceMatrix, arr = attr.array, shown = set.shown ??= new Map();
+			let any = false;
 			for ( const [ k, s ] of slots ) {
 
 				const [ x, z ] = k.split( ',' ).map( Number );
-				if ( Math.max( Math.abs( x - cx ), Math.abs( z - cz ) ) <= set.ring ) arr.set( patchCache.get( s ), s * PPC * 16 );
-				else for ( let i = 0; i < PPC; i ++ ) zero.toArray( arr, ( s * PPC + i ) * 16 );
+				const on = Math.max( Math.abs( x - cx ), Math.abs( z - cz ) ) <= set.ring;
+				if ( shown.get( s ) === on && ! filled.has( s ) ) continue;
+				shown.set( s, on );
+				if ( on ) arr.set( patchCache.get( s ), s * PPC * 16 );
+				else arr.set( zeroPatch ??= ( () => { const z = new Float32Array( PPC * 16 ); for ( let i = 0; i < PPC; i ++ ) zero.toArray( z, 16 * i ); return z; } )(), s * PPC * 16 );
+				attr.addUpdateRange( s * PPC * 16, PPC * 16 );
+				any = true;
 
 			}
 
-			set.mesh.instanceMatrix.needsUpdate = true;
+			if ( any ) attr.needsUpdate = true;
 
 		}
 
+		lap( 'grass rings' );
 		for ( const fl of flowerSets ) fl.instanceMatrix.needsUpdate = true;
 		if ( ! pack ) flowers.instanceColor.needsUpdate = true;
 
 	};
+	const updateMs = {}; // (ms in each part of update(), summed: world.updateMs)
+	const terrainAt = { x: 1e9, y: 0, z: 0, t: 0 };
+	let zeroPatch = null; // (a chunk's patches hidden: zero-scale matrices)
 
 	// ---- terrain shadow (see terrainShadowRT), recomputed when the light has moved
 	const shadowQuad = new THREE.QuadMesh( new THREE.MeshBasicNodeMaterial( { colorNode: Fn( () => {
@@ -1380,7 +1425,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		wind: { strength: windStrength, phase: windPhase },
 		parts: { rocks: rockMeshes, grass: grassSets.map( ( s ) => s.mesh ), flowers: flowerSets }, heightAt, height: heightAt, deckAt, bioAt, half: HALF, size: WORLD, outer: OUTER, cell, update,
 		updateTerrainShadow, terrainShadowNode, 
-		spawn: SPAWN, terrain,
+		spawn: SPAWN, terrain, updateMs,
 		get tufts() { return tuftsShown; },
 		/** a clearing in the grass (i: 0–3), r m round (x, z); r 0: none */
 		clearGrass: ( i, x, z, r ) => grassClears[ i ]?.value.set( x, z, r ),

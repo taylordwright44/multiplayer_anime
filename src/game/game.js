@@ -106,7 +106,11 @@ const cfg = {
 	cell: num( 'cell', 4 ),
 	grass: q.get( 'grass' ) ?? ( touch ? 'low' : 'full' ), // full, low (phones) or off: world.js
 	wind: q.get( 'wind' ) !== '0', // grass and flowers swaying
-	impostors: ( q.get( 'impostors' ) ?? ( touch ? '1' : '0' ) ) === '1' // far trees as impostors (forest.js): touch screens
+	// distant trees (forest.js): real trees in a ring around the player, impostor cards past it — full: ±600 m
+	// (treeRing 12 of 48 m chunks), simplified (touch screens): ±170 m (3). allTrees=1: every tree of the world real
+	// (as "full" was before: the pipeline's buffers sized for ~180 000 trees in every view, ~2 GB more memory)
+	impostors: q.get( 'allTrees' ) !== '1',
+	treeRing: num( 'treeRing', ( q.get( 'impostors' ) ?? ( touch ? '1' : '0' ) ) === '1' ? 3 : 12 )
 };
 
 // light from a body near the horizon: fades smoothly as it sinks, from ~13° up to none at all just above the
@@ -216,7 +220,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	loading( 'generating the world', 0 );
 	await new Promise( ( r ) => setTimeout( r, 0 ) );
 	const t0 = performance.now();
-	const world = await createWorld( { seed, stream: q.get( 'stream' ) !== '0', cell: cfg.cell, grassLevel: cfg.grass, grassWind: cfg.wind, grassThin: q.has( 'thin' ) ? num( 'thin', 10 ) : null, treeRing: num( 'treeRing', 3 ), treeTile: num( 'treeTile', 0 ), impostors: cfg.impostors, bushShadows: ( q.get( 'bushShadows' ) ?? ( touch ? '0' : '1' ) ) === '1', canopyGrass: num( 'canopyGrass', touch ? 0.65 : 0.45 ), viewHeight: cfg.height, pipeline, renderer, onProgress: ( t, f ) => loading( t, f == null ? null : f * 0.8 ) } );
+	const world = await createWorld( { seed, stream: q.get( 'stream' ) !== '0', cell: cfg.cell, grassLevel: cfg.grass, grassWind: cfg.wind, grassThin: q.has( 'thin' ) ? num( 'thin', 10 ) : null, treeRing: cfg.treeRing, treeTile: num( 'treeTile', 0 ), impostors: cfg.impostors, bushShadows: ( q.get( 'bushShadows' ) ?? ( touch ? '0' : '1' ) ) === '1', canopyGrass: num( 'canopyGrass', touch ? 0.65 : 0.45 ), viewHeight: cfg.height, pipeline, renderer, onProgress: ( t, f ) => loading( t, f == null ? null : f * 0.8 ) } );
 	const buildMs = performance.now() - t0;
 	const { scene, sun } = world;
 	// the camp at the spawn: a tent, a campfire, a climbing wall (camp.js: the wall is ground — world.heightAt wraps it —
