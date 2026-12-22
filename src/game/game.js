@@ -54,6 +54,8 @@ import { WEAPONS, REACH } from '../engine/weapons.js';
 import { createBodiesView } from './bodies.js';
 import { createDebris } from './barrels.js';
 import { createSlamFx } from './slamfx.js';
+import { createSpeedFx } from './speedfx.js';
+import { createOrbTrail } from './orbtrail.js';
 import { createMagic, BOLT as magicBolt } from './magic.js';
 import { createFireflies, firefliesAt, createMeteors } from './nightfx.js';
 import { createRain } from './rain.js';
@@ -566,12 +568,16 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		return vec4( f.mul( seen ).mul( uFlare ), open );
 
 	} );
+	// the feeling of speed (speedfx.js): past ~16 m/s the view widens, its edges blur and speed lines stream out, the
+	// camera trembles. (The fov changed: the shadow cascades fitted to the new frustum.) speedfx=0, or Settings
+	const speedFx = createSpeedFx( { camera, aspect: W / H, onFov: () => { if ( csm?.camera ) csm.updateFrustums(); } } );
+	speedFx.enabled = q.get( 'speedfx' ) !== '0';
 	const display = ( src ) => new THREE.QuadMesh( new THREE.MeshBasicNodeMaterial( { colorNode: Fn( () =>
 	{
 
 		const fl = flare(); // (rgb: the flare; a: how open the sky is over the sun — a cloud over it, no glare)
 		// (celpost.js: tone mapping, saturation, golden hour's warm grade)
-		return finalGrade( texture( src, screenUV ).rgb, exposure.mul( float( 1 ).sub( uGlare.mul( fl.a ).mul( 0.35 ) ) ), uGolden ).add( fl.rgb );
+		return finalGrade( speedFx.sample( src ), exposure.mul( float( 1 ).sub( uGlare.mul( fl.a ).mul( 0.35 ) ) ), uGolden ).add( fl.rgb ).add( speedFx.lines() );
 
 	} )() } ) );
 	const quads = { plain: display( gradedRT.texture ), shafts: display( godrays.output ),
@@ -2444,11 +2450,19 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// downhill as fast as the hill takes it (to ORB.top) — and the keys steering it, the way the camera looks; it
 	// bounces on hard landings and off what stands (trees, rocks, what's built, players: mover.js roll), knocks
 	// crates, dummies and creatures about (hurt by how fast it hits them), and skims over water. She runs inside it,
-	// upright; no fall hurts her while she's in it. Space bounces it, Z (her dodge) dashes it; a click lets her out
+	// upright; no fall hurts her while she's in it. Space bounces it, Z (her dodge) boosts it; a click lets her out
 	// (from there, she falls as usual). Its ball is drawn for everyone from her pose (orb), turned by how it moved
 	const ORB = { r: 0.95, g: 20, drive: 15, driveTop: 14, air: 0.25, top: 50, e: 0.6, eMin: 2.5, wall: 0.75, jump: 9.5, coyote: 0.18, dash: 12, drag: 0.12, water: 1.2 };
 	const orb = { on: false, c: new THREE.Vector3(), v: new THREE.Vector3(), q: new THREE.Quaternion(), w: new THREE.Vector3(), space: false, contact: false, n: new THREE.Vector3( 0, 1, 0 ), knocked: new Map(), seen: new Map(), air: 0, jumpT: 0 };
 	const oN = new THREE.Vector3(), oT = new THREE.Vector3(), oD = new THREE.Vector3(), oQ = new THREE.Quaternion(), UP = new THREE.Vector3( 0, 1, 0 );
+	// Z, the boost (a spin dash): at once to BOOST.speed (or faster, if it was going faster) the way the keys steer it
+	// (else the way it rolls, else the way she faces), its top speed raised for a moment and eased back; locked onto
+	// something (Q) within BOOST.range, a homing dash instead — straight at it, through the air, unhurt by its weight,
+	// and off it with a bounce up, the blow landing as a hit at that speed. BOOST.cool between them; stamina, as a dodge.
+	// Going fast leaves afterimages (orbtrail.js: anyone's orb, by its speed)
+	const BOOST = { speed: 40, time: 0.7, top: 62, cool: 0.45, home: 46, homeTime: 0.9, range: 32, bounce: 10, reach: 1.1 };
+	Object.assign( orb, { boostT: 0, cool: 0, home: null, wx: 0, wz: 0 } );
+	const orbTrail = createOrbTrail( scene );
 	// (its floor: the ground as she'd stand on it — the water's top where it's deep — and which way that faces)
 	const orbFloor = ( x, z, y, n ) => {
 
@@ -2483,10 +2497,24 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	};
 	const orbDash = () => {
 
-		if ( ! vitals.use( COST.roll ) ) return;
-		const h = Math.hypot( orb.v.x, orb.v.z ), y = player.yaw + Math.PI;
-		const dx = h > 1 ? orb.v.x / h : Math.sin( y ), dz = h > 1 ? orb.v.z / h : Math.cos( y );
-		orb.v.x += dx * ORB.dash * pstats.roll; orb.v.z += dz * ORB.dash * pstats.roll;
+		if ( orb.cool > 0 || ! vitals.use( COST.roll ) ) return;
+		orb.cool = BOOST.cool;
+		// (locked on, in reach: the homing dash)
+		const t = lockOn.target ? lockTargets().find( ( x ) => x.key === lockOn.target ) : null;
+		if ( t && t.pos.distanceTo( orb.c ) < BOOST.range ) {
+
+			orb.home = { key: t.key, t: BOOST.homeTime };
+			orb.v.copy( t.pos ).sub( orb.c ).setLength( BOOST.home * pstats.roll );
+			orb.boostT = 0;
+			skillFx.blinkTrail( orb.c.x, orb.c.y - ORB.r, orb.c.z, orb.v.x / BOOST.home, orb.v.z / BOOST.home );
+			return;
+
+		}
+		const h = Math.hypot( orb.v.x, orb.v.z ), y = player.yaw + Math.PI, wl = Math.hypot( orb.wx, orb.wz );
+		const dx = wl > 0.1 ? orb.wx / wl : h > 1 ? orb.v.x / h : Math.sin( y ), dz = wl > 0.1 ? orb.wz / wl : h > 1 ? orb.v.z / h : Math.cos( y );
+		const sp = Math.max( BOOST.speed * pstats.roll, h + ORB.dash * pstats.roll );
+		orb.v.x = dx * sp; orb.v.z = dz * sp;
+		orb.boostT = BOOST.time;
 		skillFx.blinkTrail( orb.c.x, orb.c.y - ORB.r, orb.c.z, dx, dz );
 
 	};
@@ -2509,23 +2537,34 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		}
 		orb.jumpT -= dt;
 		orb.space = space;
+		// (the boost's moment, the homing dash's target: where it is now, or gone — out of time, or no longer there)
+		orb.wx = wx; orb.wz = wz; orb.cool -= dt; orb.boostT = Math.max( 0, orb.boostT - dt );
+		let homeTo = null;
+		if ( orb.home ) { orb.home.t -= dt; const t = orb.home.t > 0 ? lockTargets().find( ( x ) => x.key === orb.home.key ) : null; if ( t ) homeTo = t.pos; else orb.home = null; }
+		const top = ORB.top + ( BOOST.top - ORB.top ) * Math.min( 1, 1.6 * orb.boostT / BOOST.time ); // (held, then eased back)
 		const n = Math.max( 1, Math.ceil( dt * 120 ) ), h = dt / n;
 		let contact = false;
 		for ( let i = 0; i < n; i ++ ) {
 
 			const v = orb.v, c = orb.c;
-			v.y -= ORB.g * h;
+			if ( homeTo ) {
+
+				// (homing: steered hard at the target, through the air)
+				oT.copy( homeTo ).sub( c ).setLength( BOOST.home * pstats.roll );
+				v.lerp( oT, 1 - Math.exp( - 30 * h ) );
+
+			} else v.y -= ORB.g * h;
 			// (pushed the way the keys say, along what it's on; a little in the air)
 			let gy = orbFloor( c.x, c.z, c.y, oN );
 			const touching = ( c.y - gy ) * oN.y <= R + 0.06;
-			if ( amount > 0 ) {
+			if ( amount > 0 && ! homeTo ) {
 
 				oT.set( wx, 0, wz ); if ( touching ) oT.addScaledVector( oN, - oT.dot( oN ) );
 				const l = oT.length();
 				if ( l > 1e-4 && v.dot( oT ) / l < ORB.driveTop * pstats.speed ) v.addScaledVector( oT, ORB.drive * ( touching ? 1 : ORB.air ) * h / l * amount );
 
 			} else if ( touching ) { const k = Math.exp( - ORB.drag * h ), vn = v.dot( oN ); oT.copy( v ).addScaledVector( oN, - vn ).multiplyScalar( 1 - k ); v.sub( oT ); } // (rolling to a stop, slowly)
-			if ( v.length() > ORB.top ) v.setLength( ORB.top );
+			if ( v.length() > top ) v.setLength( top );
 			// (its step, through what stands: off it if it hits)
 			oD.copy( v ).multiplyScalar( h );
 			const hit = mover ? mover.roll( c.x, c.y, c.z, oD, R, i === 0 ) : null;
@@ -2588,6 +2627,26 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			if ( Math.hypot( dx, dz ) < R + 0.4 && sp > 3 && now - ( orb.knocked.get( 'd' + d.x ) ?? - 9 ) > 0.6 ) { orb.knocked.set( 'd' + d.x, now ); dummies.punch( orb.c.x, orb.c.z, Math.atan2( dx, dz ), R + 1, 0, Math.min( 3, sp / 6 ) ); }
 
 		}
+		// (the homing dash's end: at the target — a blow, if the rolling into it above didn't land one just now — and
+		// off it, back and up)
+		if ( homeTo && orb.c.distanceTo( homeTo ) < R + BOOST.reach ) {
+
+			const key = orb.home.key, dx = homeTo.x - orb.c.x, dz = homeTo.z - orb.c.z, l = Math.hypot( dx, dz ) || 1, hs = BOOST.home * pstats.roll;
+			if ( key.startsWith( 'slime-' ) ) {
+
+				const v = npcView.find( ( n ) => 'slime-' + n.id === key && n.st !== ST.DEAD );
+				if ( v && now - ( orb.knocked.get( 'n' + v.id ) ?? - 9 ) > 0.3 ) { orb.knocked.set( 'n' + v.id, now ); hurtSlime( v, ( 4 + hs * 1.1 ) * pstats.melee, dx, dz, Math.min( 14, 3 + hs * 0.4 ) ); }
+
+			} else if ( key.startsWith( 'dummy-' ) ) {
+
+				const d = dummies?.list.find( ( x ) => x.key === key );
+				if ( d && now - ( orb.knocked.get( 'd' + d.x ) ?? - 9 ) > 0.3 ) { orb.knocked.set( 'd' + d.x, now ); dummies.punch( orb.c.x, orb.c.z, Math.atan2( dx, dz ), R + 1.5, 0, 3 ); }
+
+			}
+			orb.v.set( - dx / l * 3, BOOST.bounce, - dz / l * 3 );
+			orb.home = null; orb.contact = false; orb.air = ORB.coyote;
+
+		}
 		// (her: upright inside it, on its floor)
 		player.x = orb.c.x; player.z = orb.c.z; player.y = orb.c.y - R + 0.06;
 		player.vy = 0; player.onGround = true; player.airT = 0; player.peakY = null; player.swim = false;
@@ -2596,7 +2655,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// (each frame: my ball, and the others' — theirs turned by how far they've rolled since)
 	const orbDraw = () => {
 
-		if ( orb.on ) skillFx.orb( 'me', orb.c.x, orb.c.y, orb.c.z, orb.q, ORB.r );
+		if ( orb.on ) { skillFx.orb( 'me', orb.c.x, orb.c.y, orb.c.z, orb.q, ORB.r ); orbTrail.at( 'me', orb.c.x, orb.c.y, orb.c.z, ORB.r, frameDt, orb.q ); }
 		for ( const [ id ] of avatars.avatars ) {
 
 			const P = coop?.players.get( id )?.pose;
@@ -2607,8 +2666,10 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			if ( d > 1e-4 && d < 5 ) o.q.premultiply( oQ.setFromAxisAngle( oD.set( dz / d, 0, - dx / d ), d / ORB.r ) );
 			o.x = P.x; o.z = P.z;
 			skillFx.orb( id, P.x, P.y + ORB.r - 0.06, P.z, o.q, ORB.r );
+			orbTrail.at( id, P.x, P.y + ORB.r - 0.06, P.z, ORB.r, frameDt, o.q );
 
 		}
+		orbTrail.update( frameDt );
 
 	};
 
@@ -3168,6 +3229,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		{ label: 'Outlines', options: onOff, get: () => uOutlines.value, set: ( i ) => { uOutlines.value = i; saveSetting( 'outlines', i ); } },
 		{ label: 'Sun shafts', options: onOff, get: () => ( godrays.enabled ? 1 : 0 ), set: ( i ) => { godrays.enabled = i === 1; saveSetting( 'godrays', i ); } },
 		{ label: 'Lens flare', options: onOff, get: () => ( flareOn ? 1 : 0 ), set: ( i ) => { flareOn = i === 1; saveSetting( 'flare', i ); } },
+		{ label: 'Speed effects', options: onOff, get: () => ( speedFx.enabled ? 1 : 0 ), set: ( i ) => { speedFx.enabled = i === 1; saveSetting( 'speedfx', i ); }, hint: 'going fast (flying, the orb, a long fall): a wider view, blurred edges, speed lines, a slight tremble' },
 		{ heading: 'performance' },
 		{ label: 'What costs what here', action: () => benchmark(), text: 'run test (1–2 min)', hint: 'each part off in turn, from where you stand' },
 		{ label: 'All settings', action: () => { if ( confirm( 'Put every setting back to its default?' ) ) { clearSettings(); restartGame(); } }, text: 'reset to defaults' }
@@ -3681,6 +3743,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		}
 		slamFx.shakeCamera( camera ); // (a slam nearby)
 		magic.shakeCamera( camera ); skillFx.shakeCamera( camera ); // (a nova, a skill nearby)
+		speedFx.update( frameDt, player.x, player.y, player.z ); speedFx.shakeCamera( camera ); // (going fast: speedfx.js)
 		// the near plane: 0.5 m (the far distance's depth precision), nearer only while a body is that close — another
 		// player, or her (the camera pulled in on a slope); in first person, close enough for her own arms
 		let near = 0.5;
@@ -3974,7 +4037,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	setTimeout( () => bv.makeThumbs( device ), 4000 ); // (the build menu's pictures: a few seconds in, one a frame)
 
 	frame();
-	window.__game = { orb, orbIn, orbOut, tk, tkGrab, get TK() { return TK; }, setPvp, get pvp() { return pvpOn(); }, ws, layout, bv, inv, progress, skills, skillFx, magic, startSkill, harvest, saves, saveNow, pf, toggleBuild, act, hitNode, get vitals() { return vitals; }, get slimes() { return slimes; }, get npcView() { return npcView; }, lockOn, groundAt, moves, equip, wheel, get debris() { return debris; }, get slamFx() { return slamFx; }, fireflies, meteors, get mover() { return mover; }, get dummies() { return dummies; }, get voice() { return voice; }, talk, camera, minimap, fullMap, mapMs, mapMarkers, get waypoint() { return waypoint; }, get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
+	window.__game = { speedFx, orbTrail, orb, orbIn, orbOut, tk, tkGrab, get TK() { return TK; }, setPvp, get pvp() { return pvpOn(); }, ws, layout, bv, inv, progress, skills, skillFx, magic, startSkill, harvest, saves, saveNow, pf, toggleBuild, act, hitNode, get vitals() { return vitals; }, get slimes() { return slimes; }, get npcView() { return npcView; }, lockOn, groundAt, moves, equip, wheel, get debris() { return debris; }, get slamFx() { return slamFx; }, fireflies, meteors, get mover() { return mover; }, get dummies() { return dummies; }, get voice() { return voice; }, talk, camera, minimap, fullMap, mapMs, mapMarkers, get waypoint() { return waypoint; }, get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
 	window.__forest = { csm, get gpu() { return { render: gpuRender, compute: gpuCompute }; }, setCharacter, get hero() { return hero; }, renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { timeAct( { hour: h } ); sim.clock.hour = hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { timeAct( { dayStep: d - day } ); sim.clock.day = day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
 	window.renderer = renderer; // tools/page-eval.mjs waits for it
 	requestAnimationFrame( loop );

@@ -85,6 +85,20 @@ export function connect( session, sim ) {
 			const f = b.at === a.at ? 1 : Math.min( 1, Math.max( 0, ( t - a.at ) / ( b.at - a.at ) ) );
 			const dy = Math.atan2( Math.sin( b.p.yaw - a.p.yaw ), Math.cos( b.p.yaw - a.p.yaw ) );
 			pl.pose = { ...b.p, x: a.p.x + ( b.p.x - a.p.x ) * f, y: a.p.y + ( b.p.y - a.p.y ) * f, z: a.p.z + ( b.p.z - a.p.z ) * f, yaw: a.p.yaw + dy * f };
+			// and the clocks and amounts the avatar plays straight from the pose, between the same two samples, so
+			// they move each frame and not 20 times a second: the crouch, the sitting down and getting up (sitT, in one
+			// sit state), the fall (downT), the body's pitch on a wall (in one climb state). (A move's clock where the
+			// state changes between them: the newer sample's, as before. Punches, rolls etc. run on in avatars.js.)
+			const A = a.p.act, B = b.p.act, mix = ( u, v ) => u + ( v - u ) * f;
+			if ( a.p.ck !== undefined && b.p.ck !== undefined ) pl.pose.ck = mix( a.p.ck, b.p.ck );
+			if ( A && B ) {
+
+				const act = pl.pose.act = { ...B };
+				if ( A.sit === B.sit && B.sit > 0 && B.sitT >= A.sitT ) act.sitT = mix( A.sitT, B.sitT );
+				if ( A.down > 0 && B.down > 0 && B.downT >= A.downT ) act.downT = mix( A.downT, B.downT );
+				if ( A.climb === B.climb && B.climb > 0 ) act.climbPitch = mix( A.climbPitch, B.climbPitch );
+
+			}
 
 		}
 

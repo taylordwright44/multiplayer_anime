@@ -286,7 +286,7 @@ export async function loadCharacter( url, renderer, { light = null, lightsNode =
 
 	// the pose state, eased between frames
 	const s = { phase: 0, gait: 0, run: 0, air: 0, fly: 0, yaw: 0, breath: 0, blinkT: 2, blink: 0, lastX: null, lastZ: null,
-		swim: 0, stroke: 0, swimMove: 0, crouch: 0, fight: 0, block: 0,
+		swim: 0, stroke: 0, swimMove: 0, flyMove: 0, crouch: 0, fight: 0, block: 0,
 		spd: 0, u: 0, idleT: 0, airT: null, airDur: 1, fallT: 0, fallW: 0, landT: null, landClip: null, airTotal: 0, swimT: 0, wasGround: true, vy: 0,
 		jumpClip: null, uc: 0, flyT: 0, lx: 0, lz: 1, xf: 0, lastPunch: - 1, lastRoll: 0, rec: null, fist: 0, lastK: null,
 		armed: null, drawT: 9, fightKey: '', climbW: 0, cuT: 0, cdT: 0, cDown: 0, downW: 0 };
@@ -754,7 +754,7 @@ const SLAM = { bend: 0.6, yaw: - 0.3, arm: 0.45, drop: 0.12 };
 		if ( s.fly > 1e-3 && C.fly ) {
 
 			s.flyT += dt;
-			blend( tmp, sample( pose, C.fly, s.flyT ), s.fly * THREE.MathUtils.smoothstep( speed, 1, 8 ) );
+			blend( tmp, sample( pose, C.fly, s.flyT ), s.fly * s.flyMove );
 
 		} else if ( s.fly > 1e-3 ) { // (no flying clip: toward the procedural pose, already on the bones)
 
@@ -877,6 +877,10 @@ const SLAM = { bend: 0.6, yaw: - 0.3, arm: 0.45, drop: 0.12 };
 		s.fight = punching && C.punch ? 1 : damp( s.fight, punching || a.block || s.rec !== null ? 1 : 0, punching ? 14 : 8, dt );
 		s.block = damp( s.block, a.block ? 1 : 0, 18, dt );
 		s.fly = damp( s.fly, p.fly ? 1 : 0, 6, dt );
+		// (how much of the flying clip over the hovering idle: by her speed, up and down too — not this frame's alone,
+		// eased over ~½ s, so starting, stopping and rising don't snap her between flying and standing)
+		const flySpeed = first ? 0 : Math.hypot( dist, Math.abs( dyF ) > 5 ? 0 : dyF ) / dt;
+		s.flyMove = damp( s.flyMove, p.fly ? THREE.MathUtils.smoothstep( flySpeed, 1, 8 ) : 0, 4, dt );
 		// stride: one full cycle (two steps) per ~1.5 m walking, ~2.6 m running
 		s.phase += dist / ( 1.5 + s.run * 1.1 ) * Math.PI * 2;
 		s.breath += dt * ( 1.6 + s.run * 2 );
