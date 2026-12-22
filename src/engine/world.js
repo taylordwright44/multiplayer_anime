@@ -17,7 +17,7 @@ import { loadPack, needleMask, pineTree } from './pack.js';
 import { createRockGeometry } from './lib/rock.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { WORLD, HALF, OUTER, OHALF, OCELL, ON, TILE, SEA, SNOW } from './terrain-gen.js';
-import { adoptClusters } from './meshlet-adopt.js';
+import { adoptClusters, setClusters } from './meshlet-adopt.js';
 import { createForest } from './forest.js';
 import { rankCards, cardFade } from './card-lod.js';
 import { createMeshlets, ready as meshletsReady } from 'three/addons/utils/MeshletGeometryUtils.js';
@@ -909,7 +909,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		// simplifier's coarser levels prune whole cards — its level 2 dropped the crown's upper half, 1272 → 318
 		// triangles, at ~165 m at 1080p: the tops of the pines came and went with the distance. 1272 triangles a pine;
 		// pineLod=1 in the URL: the old levels, to compare)
-		if ( pipeline?.isMeshletDrawingPipeline && new URLSearchParams( location.search ).get( 'pineLod' ) !== '1' ) for ( const kind of pines ) { const c = createMeshlets( kind.leaves ); c.lodCount = 1; pipeline._clusters.set( kind.leaves, c ); }
+		if ( pipeline?.isMeshletDrawingPipeline && new URLSearchParams( location.search ).get( 'pineLod' ) !== '1' ) for ( const kind of pines ) { const c = createMeshlets( kind.leaves ); c.lodCount = 1; setClusters( pipeline, kind.leaves, c ); }
 		pines.forEach( ( kind, k, all ) => forestKinds.push( {
 			name: 'conifer', list: conifer.filter( ( t, i ) => i % all.length === k ),
 			parts: [
@@ -1124,7 +1124,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 
 			const c = createMeshlets( geo );
 			c.lodCount = 1;
-			pipeline._clusters.set( geo, c ); // (PRIVATE API, as meshlet-adopt.js)
+			setClusters( pipeline, geo, c ); // (PRIVATE API, meshlet-adopt.js)
 
 		}
 
@@ -1167,7 +1167,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	const flowerSets = ( pack ? pack.flowers : [ mergeGeometries( [ tidy( new THREE.IcosahedronGeometry( 0.09, 1 ) ) ] ) ] )
 		.map( ( g ) => {
 
-			if ( pipeline?.isMeshletDrawingPipeline ) { const c = createMeshlets( g ); c.lodCount = 1; pipeline._clusters.set( g, c ); }
+			if ( pipeline?.isMeshletDrawingPipeline ) { const c = createMeshlets( g ); c.lodCount = 1; setClusters( pipeline, g, c ); }
 			return g;
 
 		} )

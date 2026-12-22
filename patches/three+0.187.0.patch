@@ -1,8 +1,284 @@
 diff --git a/node_modules/three/examples/jsm/pipelines/MeshletDrawingPipeline.js b/node_modules/three/examples/jsm/pipelines/MeshletDrawingPipeline.js
-index 34dfd41..c7eddf1 100644
+index 34dfd41..3103a4d 100644
 --- a/node_modules/three/examples/jsm/pipelines/MeshletDrawingPipeline.js
 +++ b/node_modules/three/examples/jsm/pipelines/MeshletDrawingPipeline.js
-@@ -4957,7 +4957,13 @@ class MeshletDrawingPipeline extends StandardDrawingPipeline {
+@@ -755,6 +755,12 @@ class MeshletCulling {
+ 		this.geometryEnd = 0;
+ 		this.geometryIndices = new WeakMap();
+ 
++		// (patched) the rows and the cluster ranges of removed geometries, reused by addGeometry()
++
++		this.geometryChunks = new WeakMap();
++		this.freeGeometries = [];
++		this.freeChunks = new FreeRanges();
++
+ 		// the world matrices are followed by the matrices of the previous frame, for the velocity of temporal effects
+ 
+ 		const history = shadow === false;
+@@ -1404,6 +1410,9 @@ class MeshletCulling {
+ 		this.batchEnd = 0;
+ 		this.geometryEnd = 0;
+ 		this.geometryIndices = new WeakMap();
++		this.geometryChunks = new WeakMap();
++		this.freeGeometries.length = 0;
++		this.freeChunks.clear();
+ 		this.batches.length = 0;
+ 
+ 		this.updateCounts();
+@@ -1525,20 +1534,30 @@ class MeshletCulling {
+ 
+ 		const capacity = this.capacity;
+ 
+-		if ( this.geometryEnd + 1 > capacity.geometries || this.chunkEnd + clusters.chunkCount > capacity.chunks ) return - 1;
++		// (patched) the row and the cluster range of a removed geometry, if one fits
++
++		let chunkOffset = this.freeChunks.take( clusters.chunkCount );
++
++		if ( ( this.freeGeometries.length === 0 && this.geometryEnd + 1 > capacity.geometries ) || ( chunkOffset === - 1 && this.chunkEnd + clusters.chunkCount > capacity.chunks ) ) {
++
++			if ( chunkOffset !== - 1 ) this.freeChunks.free( chunkOffset, clusters.chunkCount );
++
++			return - 1;
++
++		}
+ 
+ 		// the clusters of the geometry
+ 
+-		const chunkOffset = this.chunkEnd;
++		if ( chunkOffset === - 1 ) { chunkOffset = this.chunkEnd; this.chunkEnd += clusters.chunkCount; }
+ 
+ 		this.chunkArray.set( clusters.chunkArray, chunkOffset * 8 );
+ 		this.chunkAttribute.addUpdateRange( chunkOffset * 8, clusters.chunkCount * 8 );
+ 
+-		this.chunkEnd += clusters.chunkCount;
+-
+ 		// the rows of the geometry, the second row are integers
+ 
+-		index = this.geometryEnd ++;
++		index = this.freeGeometries.length > 0 ? this.freeGeometries.pop() : this.geometryEnd ++;
++
++		this.geometryChunks.set( clusters, chunkOffset );
+ 
+ 		const base = index * GEOMETRY_STRIDE * 4;
+ 		const { center, radius } = clusters.boundingSphere;
+@@ -1565,6 +1584,29 @@ class MeshletCulling {
+ 
+ 	}
+ 
++	/**
++	 * (patched) Removes a geometry from the table, like a disposed geometry: its row and the range of its clusters
++	 * are reused by the next geometries. No object of the culling may use it anymore.
++	 *
++	 * @param {Object} clusters - The cluster data of the geometry.
++	 */
++	removeGeometry( clusters ) {
++
++		const index = this.geometryIndices.get( clusters );
++
++		if ( index === undefined ) return;
++
++		this.geometryIndices.delete( clusters );
++		this.freeGeometries.push( index );
++
++		const chunkOffset = this.geometryChunks.get( clusters );
++
++		this.geometryChunks.delete( clusters );
++		this.freeChunks.free( chunkOffset, clusters.chunkCount );
++		this.chunkEnd = this.freeChunks.trim( this.chunkEnd );
++
++	}
++
+ 	/**
+ 	 * Sets the number of objects of a batch drawn in this projection.
+ 	 *
+@@ -1918,6 +1960,87 @@ function writeLevel( array, index, level ) {
+  *
+  * @private
+  */
++/**
++ * (patched, cel-coop: patches/three+0.187.0.patch) Free ranges of a buffer, sorted and merged, first fit. Lets the
++ * pool and the tables of the cullings reuse the room of removed geometries at once, so geometries streamed in and
++ * out (terrain tiles) neither fill the tables nor move the whole pool.
++ *
++ * @private
++ */
++class FreeRanges {
++
++	constructor() {
++
++		this.ranges = []; // [ start, end ) pairs, sorted, never touching
++		this.total = 0;
++
++	}
++
++	/** The start of a free range of `count` elements, taken out of the free ranges, or `-1`. */
++	take( count ) {
++
++		const r = this.ranges;
++
++		for ( let i = 0; i < r.length; i ++ ) {
++
++			const [ start, end ] = r[ i ];
++
++			if ( end - start < count ) continue;
++
++			if ( end - start === count ) r.splice( i, 1 );
++			else r[ i ][ 0 ] = start + count;
++
++			this.total -= count;
++
++			return start;
++
++		}
++
++		return - 1;
++
++	}
++
++	/** Frees `count` elements from `start`. */
++	free( start, count ) {
++
++		if ( count <= 0 ) return;
++
++		const r = this.ranges, end = start + count;
++		let lo = 0, hi = r.length;
++
++		while ( lo < hi ) { const mid = ( lo + hi ) >> 1; if ( r[ mid ][ 0 ] < start ) lo = mid + 1; else hi = mid; }
++
++		const prev = lo > 0 && r[ lo - 1 ][ 1 ] === start ? r[ lo - 1 ] : null;
++		const next = lo < r.length && r[ lo ][ 0 ] === end ? r[ lo ] : null;
++
++		if ( prev !== null && next !== null ) { prev[ 1 ] = next[ 1 ]; r.splice( lo, 1 ); } else if ( prev !== null ) prev[ 1 ] = end;
++		else if ( next !== null ) next[ 0 ] = start;
++		else r.splice( lo, 0, [ start, end ] );
++
++		this.total += count;
++
++	}
++
++	/** Gives the free range ending at `end` back to the end of the buffer: the new end. */
++	trim( end ) {
++
++		const r = this.ranges;
++
++		if ( r.length > 0 && r[ r.length - 1 ][ 1 ] === end ) { const [ start ] = r.pop(); this.total -= end - start; return start; }
++
++		return end;
++
++	}
++
++	clear() {
++
++		this.ranges.length = 0;
++		this.total = 0;
++
++	}
++
++}
++
+ class MeshletGeometryPool {
+ 
+ 	constructor() {
+@@ -1938,6 +2061,11 @@ class MeshletGeometryPool {
+ 		this.geometries = new Map();
+ 		this.wasted = 0;
+ 
++		// (patched) the free ranges of the removed geometries, in vec4 elements and in indices, reused by add()
++
++		this.freeVertices = new FreeRanges();
++		this.freeIndices = new FreeRanges();
++
+ 		// changes when the geometries move, the tables of the geometries of the cullings are built again
+ 
+ 		this.version = 0;
+@@ -1957,10 +2085,28 @@ class MeshletGeometryPool {
+ 		if ( geometry !== undefined ) return geometry.triangleBase;
+ 
+ 		const { vertexArray, indexArray, stride } = clusters;
+-		const vertexBase = this.vertexEnd;
+-		const indexBase = this.indexEnd;
++		const vertexCount = vertexArray.length / 4, indexCount = indexArray.length;
++
++		// (patched) the room of a removed geometry if one fits, else the end. a pool which grows while a quarter of it is
++		// free moves its geometries together before the next render call (update(): the cullings build their tables
++		// again), not here, while the tables of a culling are being written
++
++		let vertexBase = this.freeVertices.take( vertexCount );
++		let indexBase = this.freeIndices.take( indexCount );
++
++		if ( vertexBase === - 1 || indexBase === - 1 ) {
++
++			const growV = vertexBase === - 1 && ( this.vertexEnd + vertexCount ) * 4 > this.vertexArray.length;
++			const growI = indexBase === - 1 && this.indexEnd + indexCount > this.indexArray.length;
++
++			if ( ( growV || growI ) && ( this.freeVertices.total * 4 > this.vertexArray.length / 4 || this.freeIndices.total > this.indexArray.length / 4 ) ) this.needsCompact = true;
+ 
+-		this.reserve( vertexBase + vertexArray.length / 4, indexBase + indexArray.length );
++			if ( vertexBase === - 1 ) { vertexBase = this.vertexEnd; this.vertexEnd += vertexCount; }
++			if ( indexBase === - 1 ) { indexBase = this.indexEnd; this.indexEnd += indexCount; }
++
++			this.reserve( this.vertexEnd, this.indexEnd );
++
++		}
+ 
+ 		this.vertexArray.set( vertexArray, vertexBase * 4 );
+ 
+@@ -1971,12 +2117,9 @@ class MeshletGeometryPool {
+ 		this.indexAttribute.addUpdateRange( indexBase, indexArray.length );
+ 		this.indexAttribute.needsUpdate = true;
+ 
+-		this.vertexEnd += vertexArray.length / 4;
+-		this.indexEnd += indexArray.length;
+-
+ 		const triangleBase = indexBase / 3;
+ 
+-		this.geometries.set( clusters, { triangleBase, size: vertexArray.length + indexArray.length } );
++		this.geometries.set( clusters, { triangleBase, size: vertexArray.length + indexArray.length, vertexBase, vertexCount, indexBase, indexCount } );
+ 
+ 		return triangleBase;
+ 
+@@ -1996,6 +2139,13 @@ class MeshletGeometryPool {
+ 		this.geometries.delete( clusters );
+ 		this.wasted += geometry.size;
+ 
++		// (patched) its room is free for the next geometries; at the end of the buffers, the end moves back
++
++		this.freeVertices.free( geometry.vertexBase, geometry.vertexCount );
++		this.freeIndices.free( geometry.indexBase, geometry.indexCount );
++		this.vertexEnd = this.freeVertices.trim( this.vertexEnd );
++		this.indexEnd = this.freeIndices.trim( this.indexEnd );
++
+ 	}
+ 
+ 	/**
+@@ -2004,7 +2154,16 @@ class MeshletGeometryPool {
+ 	 */
+ 	update() {
+ 
+-		if ( this.wasted > 0 && this.wasted > ( this.vertexEnd * 4 + this.indexEnd ) / 2 ) this.compact();
++		// (patched) not after removals any more: their room is reused by add(). a removal followed by additions
++		// (streaming) moved the whole pool and rebuilt the culling of every view. only a pool which had to grow while
++		// fragmented, see add()
++
++		if ( this.needsCompact === true ) {
++
++			this.needsCompact = false;
++			this.compact();
++
++		}
+ 
+ 	}
+ 
+@@ -2032,6 +2191,8 @@ class MeshletGeometryPool {
+ 		this.indexEnd = 0;
+ 		this.wasted = 0;
+ 		this.geometries.clear();
++		this.freeVertices.clear();
++		this.freeIndices.clear();
+ 
+ 		for ( const clusters of geometries ) this.add( clusters );
+ 
+@@ -4957,7 +5118,13 @@ class MeshletDrawingPipeline extends StandardDrawingPipeline {
  
  		}
  
@@ -17,7 +293,7 @@ index 34dfd41..c7eddf1 100644
  
  		// room for more batches and objects without creating the culling again, the capacities of the batches have
  		// room for more objects as well. the buffers are limited by the maximum size of a storage buffer binding
-@@ -4971,7 +4977,7 @@ class MeshletDrawingPipeline extends StandardDrawingPipeline {
+@@ -4971,7 +5138,7 @@ class MeshletDrawingPipeline extends StandardDrawingPipeline {
  		capacity.queue = grow( capacity.queue, 1024, 16 );
  		capacity.clusters = grow( Math.max( Math.min( capacity.clusters, Math.max( capacity.objects * CLUSTERS_PER_OBJECT, MIN_CLUSTER_BUDGET ) ), clusterBudget ), 1024, 4 );
  		capacity.visibility = grow( capacity.visibility, 0, 4 );
@@ -26,3 +302,33 @@ index 34dfd41..c7eddf1 100644
  
  		return capacity;
  
+@@ -5265,17 +5432,25 @@ class MeshletDrawingPipeline extends StandardDrawingPipeline {
+ 		geometry.removeEventListener( 'dispose', this._onGeometryDispose );
+ 
+ 		const clusters = this._clusters.get( geometry );
++		const groups = this._groupClusters.get( geometry );
+ 
+-		if ( clusters !== undefined ) this._geometryPool.remove( clusters );
++		// (patched) and from the table of each culling, whose rows and clusters ranges are reused
+ 
+-		const groups = this._groupClusters.get( geometry );
++		const removed = [];
++
++		if ( clusters !== undefined ) removed.push( clusters );
++		if ( groups !== undefined ) removed.push( ...groups.values() );
+ 
+-		if ( groups !== undefined ) {
++		for ( const reference of this._records ) {
+ 
+-			for ( const groupClusters of groups.values() ) this._geometryPool.remove( groupClusters );
++			const culling = reference.deref()?.culling;
++
++			if ( culling ) for ( const c of removed ) culling.removeGeometry( c );
+ 
+ 		}
+ 
++		for ( const c of removed ) this._geometryPool.remove( c );
++
+ 		this._clusters.delete( geometry );
+ 		this._groupClusters.delete( geometry );
+ 		this._geometryStates.delete( geometry );

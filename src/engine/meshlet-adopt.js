@@ -4,6 +4,10 @@
 // object createMeshlets() returns) and builds what's missing itself, one geometry per frame. The object is rebuilt
 // here exactly as MeshletGeometryUtils.createMeshlets() (three r187) returns it, from the raw arrays the worker sent.
 // A three update that changes that object breaks this file first.
+//
+// setClusters: the pipeline only listens for a geometry's dispose when it built the clusters itself; given ones need
+// the same listener (PRIVATE API, `pipeline._onGeometryDispose`), or a disposed geometry stays in its pool and in
+// each view's table for good — streamed terrain would fill them
 
 import { StorageBufferAttribute, Vector3, Vector4, Sphere, Box3 } from 'three/webgpu';
 import { vec2, storage, uniform, uniformArray } from 'three/tsl';
@@ -47,6 +51,15 @@ export function adoptClusters( pipeline, geometry, r ) {
 		boundingSphere: new Sphere( new Vector3( r.bs[ 0 ], r.bs[ 1 ], r.bs[ 2 ] ), r.bs[ 3 ] ),
 		boundingBox: new Box3( new Vector3( r.bb[ 0 ], r.bb[ 1 ], r.bb[ 2 ] ), new Vector3( r.bb[ 3 ], r.bb[ 4 ], r.bb[ 5 ] ) )
 	};
+	setClusters( pipeline, geometry, clusters );
+
+}
+
+/** hands `clusters` to the pipeline for `geometry`, released when the geometry is disposed */
+export function setClusters( pipeline, geometry, clusters ) {
+
 	pipeline._clusters.set( geometry, clusters );
+	const off = pipeline._onGeometryDispose;
+	if ( off && ! geometry.hasEventListener( 'dispose', off ) ) geometry.addEventListener( 'dispose', off );
 
 }
