@@ -13,6 +13,7 @@
 
 import * as THREE from 'three/webgpu';
 import { toon } from '../engine/world.js';
+import { cardGeometry } from '../engine/card-lod.js';
 
 const GRAVITY = 16;
 const ZERO = new THREE.Matrix4().makeScale( 0, 0, 0 );
@@ -78,7 +79,8 @@ export function createHarvest( { scene, world, ws, onObstacle = () => {} } ) {
 		if ( n.kind !== 'tree' || ! kind || fallKinds.has( kind ) ) continue;
 		const meshes = kind.parts.filter( ( part ) => ! part.shadowOnly ).map( ( part ) => {
 
-			const m = new THREE.InstancedMesh( part.geo, part.mat, FALL_SLOTS );
+			// (leaf cards with card levels: their own geometry, every card drawn — the pipeline's own levels here)
+			const m = new THREE.InstancedMesh( part.cardLevels ? cardGeometry( part.geo, FALL_SLOTS, { near: true } ) : part.geo, part.mat, FALL_SLOTS );
 			for ( let i = 0; i < FALL_SLOTS; i ++ ) { m.setMatrixAt( i, ZERO ); if ( part.colors ) m.setColorAt( i, part.colors[ 0 ] ); }
 			m.castShadow = part.cast ?? true; m.receiveShadow = true;
 			m.frustumCulled = false;

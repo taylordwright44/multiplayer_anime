@@ -19,6 +19,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { WORLD, HALF, OUTER, OHALF, OCELL, ON, TILE, SEA, SNOW } from './terrain-gen.js';
 import { adoptClusters } from './meshlet-adopt.js';
 import { createForest } from './forest.js';
+import { rankCards, cardFade } from './card-lod.js';
 import { createMeshlets, ready as meshletsReady } from 'three/addons/utils/MeshletGeometryUtils.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { BASE as here, DECODERS } from './paths.js';
@@ -254,7 +255,7 @@ function cactusGeometry() {
 // - no outline around every card (the outline pass skips normal.w = 1); the wood keeps its outlines
 // - a sway, more up high, and a flutter
 export const cardShadow = new WeakMap(); // (not in userData: that's serialized)
-export const cardMaterial = ( mask, height, { light = 1, flutterAmp = 0.03, rimStrength = 0.3 } = {} ) => {
+export const cardMaterial = ( mask, height, { light = 1, flutterAmp = 0.03, rimStrength = 0.3, cards = false } = {} ) => {
 
 	// (the slow terms per vertex: cards overlap many deep, so per pixel the noises and the cloud and hill
 	// shadows cost several ms)
@@ -265,7 +266,10 @@ export const cardMaterial = ( mask, height, { light = 1, flutterAmp = 0.03, rimS
 	const shade = mix( float( 0.66 ), float( 1.12 ), smoothstep( height * 0.3, height, positionGeometry.y ) );
 	const sunSide = smoothstep( - 0.35, 0.45, dot( normalWorld, sunDirUniform ) );
 	const col = color( 0xffffff ).mul( shade ).mul( leafNoise.mul( 0.14 ).add( 1 ) ).mul( mix( vec3( 0.8, 0.95, 1.1 ), vec3( 1.07, 1.03, 0.88 ), sunSide ) );
-	const m = toon( { colorNode: vec4( col, a.mul( lod.mul( 0.35 ).add( 1 ) ) ), rimStrength } );
+	// cards: levels of whole cards (card-lod.js): this card fades out before the level that drops it; the kept cards'
+	// cut widens as fewer are kept (coverage ~ count × size)
+	const fade = cardFade( cards );
+	const m = toon( { colorNode: vec4( col, a.mul( lod.mul( 0.35 ).add( 1 ) ).mul( pow( fade.keep, - 0.3 ) ).mul( fade.visible ) ), rimStrength } );
 	m.alphaTest = 0.5;
 	m.mrtNode = mrt( { normal: vec4( normalView, 1 ) } );
 	cardShadow.set( m, shadowed ); // (the hills' and clouds' shadow on the cards: per vertex)
@@ -878,11 +882,15 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		const woodM = { bark: paintedM( tex.sgBark ), birch: paintedM( tex.sgBirch ) };
 		const maskOf = { leaf: tex.sgLeaf, birchleaf: tex.sgBirchleaf, bushleaf: tex.sgBushleaf };
 		const birchColors = [ new THREE.Color( 0x8fbf4a ), new THREE.Color( 0x7cb045 ), new THREE.Color( 0xa3c552 ) ];
+		// the broadleaf and bush crowns: levels of whole cards (card-lod.js) instead of meshoptimizer's, which prune
+		// cards (leaves popped in and out with the distance); cardLod=0 in the URL: the old levels, to compare
+		const cards = !! pipeline?.isMeshletDrawingPipeline && new URLSearchParams( location.search ).get( 'cardLod' ) !== '0';
+		if ( cards ) { await meshletsReady; pack.trees.forEach( ( kind, k ) => rankCards( kind.leaves, 11 + k ) ); pack.bushes.forEach( ( kind, k ) => rankCards( kind.leaves, 31 + k ) ); }
 		pack.trees.forEach( ( kind, k ) => forestKinds.push( {
 			name: 'broadleaf', list: broad.filter( ( t, i ) => i % pack.trees.length === k ),
 			parts: [
 				{ geo: kind.wood, mat: woodM[ kind.bark ] },
-				{ geo: kind.leaves, mat: cardMaterial( maskOf[ kind.leaf ], kind.height ), colors: kind.leaf === 'birchleaf' ? birchColors : leafColors, leaf: true, cutout: true, cast: false },
+				{ geo: kind.leaves, mat: cardMaterial( maskOf[ kind.leaf ], kind.height, { cards } ), colors: kind.leaf === 'birchleaf' ? birchColors : leafColors, leaf: true, cutout: true, cast: false, cardLevels: cards },
 				{ geo: kind.shadow, mat: shadowM, shadowOnly: true }
 			]
 		} ) );
@@ -890,7 +898,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 			name: 'bush', list: bushes.filter( ( t ) => t.kind === k ), dy: - 0.1, impostor: false,
 			parts: [
 				...( kind.wood ? [ { geo: kind.wood, mat: woodM.bark, cast: bushShadows } ] : [] ),
-				{ geo: kind.leaves, mat: cardMaterial( maskOf.bushleaf, kind.height, { light: 0.7, flutterAmp: 0.02 } ), colors: leafColors, leaf: true, cutout: true, cast: bushShadows }
+				{ geo: kind.leaves, mat: cardMaterial( maskOf.bushleaf, kind.height, { light: 0.7, flutterAmp: 0.02, cards } ), colors: leafColors, leaf: true, cutout: true, cast: bushShadows, cardLevels: cards }
 			]
 		} ) );
 		// pines: the pack has none — built its way (pack.js: a bark trunk, branch whorls of needle-sprig cards)
@@ -922,7 +930,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		parts: [ { geo: kind.wood, mat: barkM }, { geo: kind.crown, mat: needleM, colors: needleColors, leaf: true } ]
 	} ) );
 	// near: the real trees in a ring around the player; far: impostors (forest.js)
-	const forest = createForest( { renderer, scene, kinds: forestKinds, half: HALF, ring: treeRing, tile: treeTile, impostors, gradientMap: GRADIENT, rim } );
+	const forest = createForest( { renderer, pipeline, scene, kinds: forestKinds, half: HALF, ring: treeRing, tile: treeTile, impostors, gradientMap: GRADIENT, rim } );
 	// the trees and bushes (wood, leaves, shadow stand-ins, the impostors): the menu's "trees" switch (performance tests)
 	const treeMeshes = [ ...forest.meshes, ...forest.cards ];
 	if ( tex ) {

@@ -13,12 +13,14 @@
 import * as THREE from 'three/webgpu';
 import { Fn, vec2, vec3, vec4, float, int, uniform, uniformArray, texture, uv, positionGeometry, positionWorld, normalWorld, cameraPosition,
 	cameraViewMatrix, attribute, sin, cos, atan, floor, abs, max, min, mod, round, mix, step, length, dFdx, dFdy, log2, mrt, normalView } from 'three/tsl';
+import { cardGeometry, writeCardLod, adoptCardLevels } from './card-lod.js';
 
 const VIEWS = 8;
 
 /**
  * @param {Object} o
  * @param {THREE.WebGPURenderer} o.renderer
+ * @param {?Object} [o.pipeline] — the meshlet pipeline, for parts with cardLevels (leaf cards, card-lod.js)
  * @param {THREE.Scene} o.scene
  * @param {Array} o.kinds — { name, list: [ { x, y, z, s, rot, hue } ], parts: [ { geo, mat, colors?, leaf?, cast?, shadowOnly?, cutout? } ],
  *   dy = 0, scale = 1, impostor = true }: the parts drawn at ( x, y + dy·s, z ), turned by rot, scaled by scale·s
@@ -33,7 +35,7 @@ const VIEWS = 8;
  *   kind). A tree cut down or grown back changes its mesh, which the meshlet pipeline copies whole again; measured
  *   2026-12-19, tiles of 2 km (336 meshes) made a cut no smoother and cost ~0.5 ms a frame, so off
  */
-export function createForest( { renderer, scene, kinds, half, chunk = 48, ring = 3, cell = 192, gradientMap, rim = null, impostors = true, tile = 0 } ) {
+export function createForest( { renderer, pipeline = null, scene, kinds, half, chunk = 48, ring = 3, cell = 192, gradientMap, rim = null, impostors = true, tile = 0 } ) {
 
 	const q = new THREE.Quaternion(), up = new THREE.Vector3( 0, 1, 0 ), v = new THREE.Vector3(), sv = new THREE.Vector3(), m4 = new THREE.Matrix4();
 	const zero = new THREE.Matrix4().makeScale( 0, 0, 0 );
@@ -84,7 +86,10 @@ export function createForest( { renderer, scene, kinds, half, chunk = 48, ring =
 
 		const meshes = kind.parts.map( ( part ) => {
 
-			const mesh = new THREE.InstancedMesh( part.geo, part.mat, capacity );
+			// (leaf cards with card levels: the mesh's own geometry — per-slot LOD inputs — and its cluster levels)
+			const geo = part.cardLevels ? cardGeometry( part.geo, capacity ) : part.geo;
+			if ( part.cardLevels ) adoptCardLevels( pipeline, geo );
+			const mesh = new THREE.InstancedMesh( geo, part.mat, capacity );
 			for ( let i = 0; i < capacity; i ++ ) mesh.setMatrixAt( i, zero );
 			if ( part.colors ) for ( let i = 0; i < capacity; i ++ ) mesh.setColorAt( i, part.colors[ 0 ] );
 			mesh.castShadow = part.cast ?? true; mesh.receiveShadow = true;
@@ -105,6 +110,7 @@ export function createForest( { renderer, scene, kinds, half, chunk = 48, ring =
 	const ZERO = zero.toArray( new Float32Array( 16 ) );
 	// a tree into slot i of a group's meshes (its matrix worked out once, then kept: refilling the ring is copying)
 	const arraysOf = ( g ) => g.meshes.map( ( m ) => m.instanceMatrix.array );
+	const cardsOf = ( g ) => g.cards ??= g.meshes.filter( ( m ) => m.geometry.attributes.cardLod ).map( ( m ) => m.geometry );
 	const colorsOf = ( g, kind ) => g.meshes.map( ( m, k ) => ( kind.parts[ k ].colors ? m.instanceColor.array : null ) );
 	const place = ( g, kind, t, arrs, cols, i ) => {
 
@@ -120,10 +126,11 @@ export function createForest( { renderer, scene, kinds, half, chunk = 48, ring =
 			if ( cols[ k ] ) { t.tint ??= tint( kind.parts[ k ].colors, t.hue ); t.tint.toArray( cols[ k ], i * 3 ); }
 
 		}
+		for ( const geo of cardsOf( g ) ) writeCardLod( geo, i, t.m );
 		g.slots[ i ] = t; t.si = i;
 
 	};
-	const updated = ( g, colors ) => { for ( const m of g.meshes ) { m.instanceMatrix.needsUpdate = true; if ( colors && m.instanceColor ) m.instanceColor.needsUpdate = true; } };
+	const updated = ( g, colors ) => { for ( const m of g.meshes ) { m.instanceMatrix.needsUpdate = true; if ( colors && m.instanceColor ) m.instanceColor.needsUpdate = true; } for ( const geo of cardsOf( g ) ) geo.attributes.cardLod.needsUpdate = true; };
 	// a group filled with these trees (those not cut down)
 	const fill = ( g, kind, trees ) => {
 

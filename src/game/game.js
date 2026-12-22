@@ -28,6 +28,7 @@
 import * as THREE from 'three/webgpu';
 import { Fn, abs, atan, cos, texture, screenUV, uniform, vec2, vec3, vec4, float, mix, max, min, pow, exp, sin, floor, fract, length, hash, smoothstep, dot, normalize, normalView, mrt, output, neutralToneMapping, saturation, perspectiveDepthToViewZ, color, select, positionView } from 'three/tsl';
 import { MeshletDrawingPipeline } from 'three/addons/pipelines/MeshletDrawingPipeline.js';
+import { updateCardLod } from '../engine/card-lod.js';
 import { createDevice } from '../engine/lib/device.js';
 import { CSMShadowNode } from 'three/addons/csm/CSMShadowNode.js';
 import { GodRays } from '../engine/lib/godrays.js';
@@ -3707,6 +3708,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		world.update( camera.position );
 
 		if ( heroLight && hero ) heroLight.update( hero.object.getWorldPosition( tmp ).setY( hero.object.position.y + hero.eyeHeight * 0.55 ) );
+		updateCardLod( camera, sceneRT.height, pipeline.isMeshletDrawingPipeline ? pipeline : null );
 		renderer.setRenderTarget( sceneRT );
 		renderer.setMRT( sceneMRT );
 		renderer.render( scene, camera );
