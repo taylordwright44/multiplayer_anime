@@ -5,7 +5,8 @@
 // taps skipped while there is no rush. Settings → Speed effects; URL speedfx=0.
 //
 //   const fx = createSpeedFx( { camera, baseFov, onFov } )
-//   fx.update( dt, x, y, z )     each frame, with the player's position: measures the speed, eases rush, sets the fov
+//   fx.update( dt, x, y, z, add )   each frame, with the player's position: measures the speed, eases rush, sets the
+//                                fov (add: degrees wider at full rush — default FOV_ADD; more in the orb, game.js)
 //   fx.shakeCamera( camera )     after the camera is placed
 //   fx.sample( tex )             TSL: the scene's colour at screenUV, blurred toward the middle by rush
 //   fx.lines()                   TSL: the speed lines' light, added after the grade
@@ -22,10 +23,10 @@ const SPEED = { from: 16, to: 48 }, FOV_ADD = 12, TAPS = 6;
 export function createSpeedFx( { camera, baseFov = camera.fov, onFov = null, aspect = 16 / 9 } ) {
 
 	const uRush = uniform( 0 ), uTime = uniform( 0 ), uAspect = uniform( aspect );
-	let rush = 0, speed = 0, last = null, t = 0, fovSet = baseFov;
+	let rush = 0, speed = 0, last = null, t = 0, fovSet = baseFov, fovAdd = FOV_ADD;
 	const fx = { enabled: true, force: null, uRush, get rush() { return rush; }, get speed() { return speed; } };
 
-	fx.update = ( dt, x, y, z ) => {
+	fx.update = ( dt, x, y, z, add = FOV_ADD ) => {
 
 		if ( dt <= 0 ) return;
 		t += dt;
@@ -42,7 +43,8 @@ export function createSpeedFx( { camera, baseFov = camera.fov, onFov = null, asp
 		rush += ( want - rush ) * ( 1 - Math.exp( - ( want > rush ? 3 : 2 ) * dt ) );
 		if ( rush < 1e-3 && want === 0 ) rush = 0;
 		uRush.value = rush; uTime.value = t;
-		const fov = baseFov + FOV_ADD * rush * ( 2 - rush ); // (eased: most of the widening early)
+		fovAdd += ( add - fovAdd ) * ( 1 - Math.exp( - 3 * dt ) ); // (into the orb or out of it: eased, not a jump)
+		const fov = baseFov + fovAdd * rush * ( 2 - rush ); // (eased: most of the widening early)
 		if ( Math.abs( fov - camera.fov ) > 1e-3 ) { camera.fov = fov; camera.updateProjectionMatrix(); }
 		// (whatever else follows the camera's frustum — the shadow cascades — only once it has moved a degree)
 		if ( onFov && ( Math.abs( fov - fovSet ) > 1 || ( rush === 0 && fovSet !== baseFov ) ) ) { fovSet = fov; onFov(); }

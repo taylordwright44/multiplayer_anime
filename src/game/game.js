@@ -1115,7 +1115,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	let EYE = hero ? hero.eyeHeight : 1.65;
 	// the camera: third person (behind her, orbiting with the mouse, pulled in where the ground is in the way) or
 	// first person (her eyes; she's then seen only by her shadow). V switches; URL cam=1 starts in first person
-	let thirdPerson = hero !== null && q.get( 'cam' ) !== '1', camDist = 3.6, frameDt = 1 / 60, camLift = 0, camClose = 0, camShoulder = 0, camIn = 0, camAim = 0;
+	let thirdPerson = hero !== null && q.get( 'cam' ) !== '1', camDist = 3.6, camRush = 0, frameDt = 1 / 60, camLift = 0, camClose = 0, camShoulder = 0, camIn = 0, camAim = 0;
 	const CAM_DIST = 3.8, CAM_TILT = 0.2;
 	const eyeAt = new THREE.Vector3(), eyeOff = new THREE.Vector3(), tmpV = new THREE.Vector3(); // (first person: frame())
 	let CAM_HEIGHT = hero ? hero.eyeHeight + 0.05 : 1.5; // (looking a little down on her, over the grass)
@@ -3701,11 +3701,14 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			camIn += ( ( ceil - player.y < 7 ? 1 : 0 ) - camIn ) * ( 1 - Math.exp( - 4 * frameDt ) );
 			// (aiming magic: in closer, over her right shoulder)
 			camAim += ( ( player.act.aim ? 1 : 0 ) - camAim ) * ( 1 - Math.exp( - 8 * frameDt ) );
-			const want = CAM_DIST - 1.5 * camClose - 1.3 * camIn - 1.5 * camAim;
+			// (rolling fast in the orb: back and up a little, a wider view (speedFx) — its afterimages pass under the view of
+			// her, not across it)
+			camRush += ( ( orb.on ? speedFx.rush : 0 ) - camRush ) * ( 1 - Math.exp( - 6 * frameDt ) );
+			const want = CAM_DIST - 1.5 * camClose - 1.3 * camIn - 1.5 * camAim + 1.6 * camRush;
 			// (locked on: over her right shoulder, so she doesn't stand in front of the target)
 			camShoulder += ( ( player.act.aim || player.act.tk ? 0.7 : lockOn.target ? 0.65 : 0 ) - camShoulder ) * ( 1 - Math.exp( - ( player.act.aim ? 8 : 5 ) * frameDt ) );
 			const tx = player.x + Math.cos( player.yaw ) * camShoulder, tz = player.z - Math.sin( player.yaw ) * camShoulder;
-			const ty = Math.min( player.y + CAM_HEIGHT - 0.45 * player.crouchK + camLift - 0.6 * camClose * ( hero?.eyeHeight ?? 1.5 ) / 1.5 - 0.25 * camIn, ceil - 0.35 );
+			const ty = Math.min( player.y + CAM_HEIGHT - 0.45 * player.crouchK + camLift - 0.6 * camClose * ( hero?.eyeHeight ?? 1.5 ) / 1.5 - 0.25 * camIn + 0.9 * camRush, ceil - 0.35 );
 			let d = want;
 			for ( let i = 1; i <= 24; i ++ ) {
 
@@ -3743,7 +3746,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		}
 		slamFx.shakeCamera( camera ); // (a slam nearby)
 		magic.shakeCamera( camera ); skillFx.shakeCamera( camera ); // (a nova, a skill nearby)
-		speedFx.update( frameDt, player.x, player.y, player.z ); speedFx.shakeCamera( camera ); // (going fast: speedfx.js)
+		speedFx.update( frameDt, player.x, player.y, player.z, orb.on ? 22 : 12 ); speedFx.shakeCamera( camera ); // (going fast: speedfx.js; wider in the orb)
 		// the near plane: 0.5 m (the far distance's depth precision), nearer only while a body is that close — another
 		// player, or her (the camera pulled in on a slope); in first person, close enough for her own arms
 		let near = 0.5;

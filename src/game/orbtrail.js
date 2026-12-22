@@ -30,7 +30,7 @@ export function createOrbTrail( scene ) {
 		const dither = hash( screenCoordinate.x.add( screenCoordinate.y.mul( 1789.0 ) ) );
 		mat.colorNode = mix( CYAN, WHITE, rim.mul( 0.5 ).add( 0.25 ) ).mul( uGlow.mul( 0.8 ).add( 0.6 ) ).add( vec3( 0.25, 0.45, 0.7 ).mul( uGlow ) );
 		// (and gone near the camera: the ones just left behind the orb pass it, between it and her)
-		const near = smoothstep( 1.2, 3, positionView.z.negate() );
+		const near = smoothstep( 3, 5, positionView.z.negate() );
 		mat.opacityNode = max( grid, rim ).mul( step( dither, uLeft.mul( near ) ) );
 		mat.mrtNode = noLines();
 		const m = new THREE.Mesh( geo, mat );
