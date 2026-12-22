@@ -35,7 +35,8 @@ export function createSlamFx( scene, heightAt ) {
 		const chips = Array.from( { length: CHIPS }, () => new THREE.Mesh( chipGeo, chipMat ) );
 		g.add( band, band2, ...puffs, ...chips );
 		g.traverse( ( o ) => { o.frustumCulled = false; } );
-		for ( const c of chips ) c.castShadow = true;
+		// (no shadows for the chips: small and in the air for a moment, and each pooled mesh cast in all 4 shadow passes
+		// every frame, even parked at nothing between slams)
 		scene.add( g );
 		fxs.push( { g, band, band2, puffs, chips, age: LIFE, warm: 4, v: chips.map( () => new THREE.Vector3() ), w: chips.map( () => new THREE.Vector3() ), pv: puffs.map( () => new THREE.Vector3() ), ps: puffs.map( () => 1 ) } );
 		g.scale.setScalar( 1e-4 ); // (warming: drawn to nothing a few frames)

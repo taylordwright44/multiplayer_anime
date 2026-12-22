@@ -77,7 +77,8 @@ export function createSlimes( scene, heightAt ) {
 	const warm = [ ...mats, flashMat ].map( ( mat ) => { const d = make(); d.body.material = mat; hide( d.root ); hide( d.bar ); return d; } );
 
 	// a death: the drops flying (pooled meshes)
-	const drops = Array.from( { length: DROPS * 3 }, ( _, i ) => { const m = new THREE.Mesh( dropGeo, mats[ i % mats.length ] ); m.castShadow = true; hide( m ); scene.add( m ); return { m, life: 0, v: new THREE.Vector3() }; } );
+	// (no shadows: tiny and in the air a moment; a pooled mesh casts in every shadow pass, every frame, even parked)
+	const drops = Array.from( { length: DROPS * 3 }, ( _, i ) => { const m = new THREE.Mesh( dropGeo, mats[ i % mats.length ] ); hide( m ); scene.add( m ); return { m, life: 0, v: new THREE.Vector3() }; } );
 	const burst = ( v ) => {
 
 		for ( let i = 0; i < DROPS; i ++ ) {

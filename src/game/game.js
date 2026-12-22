@@ -13,7 +13,7 @@
 //      width= height= (render size; default: the window)  grInt= grHalo= grHaloPow= grDist= (shafts, see godrays.js)
 //      pos=x,z yaw= pitch= (start pose; y= height above the ground, flying)  overlay=0 (no click overlay: screenshots)
 //      far= (view distance, m; default 24000)  lod= (meshlet LOD threshold, px)  cell= (terrain grid, m: 4 or 8; default 4)
-//      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0 (no sun shafts)  outlines=0|1 (default off on touch screens)  touch=1 (touch controls)  hud=1 (the menu open on Settings)  res=0.25..1 (resolution scale; touch screens 0.75)  gputime=0 (no GPU timing)  shadow=4096|2048|1024 (sun shadow map; touch: 2048)  shadowEvery=1|2 (shadow map redrawn every nth frame; touch: 2)  thin= (grass thins past this many m; default 10, low 7)  impostors=0|1 (far trees as impostors; touch: 1)  shadowRange= (m; touch 45, else 70; with csm=0)  csm=0|2|3|4 (cascaded shadows out to csmFar= m; touch 0, else 3)  shadowTaps=1|5 (touch: 1)  bushShadows=0|1 (touch: 0)  canopyGrass= (0–1, less grass under trees; touch 0.65, else 0.45)  treeRing= (with impostors: real trees this many 48 m chunks out; default 3)
+//      grass=full|low|off (default: full; low on touch screens)  wind=0 (no grass sway)  godrays=0 (no sun shafts)  outlines=0|1 (default off on touch screens)  touch=1 (touch controls)  hud=1 (the menu open on Settings)  res=0.25..1 (resolution scale; touch screens 0.75)  gputime=0 (no GPU timing)  shadow=4096|2048|1024 (sun shadow map; touch: 2048)  shadowEvery=1|2 (shadow map redrawn every nth frame; touch: 2)  thin= (grass thins past this many m; default 10, low 7)  impostors=0|1 (far trees as impostors; touch: 1)  shadowRange= (m; touch 45, else 70; with csm=0)  csm=0|2|3|4 (cascaded shadows out to csmFar= m; touch 0, else 3)  csmStagger=0 (every cascade redrawn each time; default: the nearest each time, the rest taking turns)  csmFarEvery= (each far cascade redrawn once in this many; default 4)  shadowTaps=1|5 (touch: 1)  bushShadows=0|1 (touch: 0)  canopyGrass= (0–1, less grass under trees; touch 0.65, else 0.45)  treeRing= (with impostors: real trees this many 48 m chunks out; default 3)
 //      haze= (aerial haze distance, m; default 2600)  fog=0..3 (off, morning haze, valley mist, thick fog)  ao=0|1|2 (off, on, AO only)
 //      fps=0|1|2 (the readout: none, fps, everything)  sens= (look sensitivity, default 1)  cam=1 (first person)
 //      view=1 (the sun-shaft mask)  cheats=1 (solo: cheats allowed)
@@ -247,6 +247,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// sharper ones nearby. Touch screens: the one map (not measured on a phone yet)
 	const csmN = THREE.MathUtils.clamp( Math.round( num( 'csm', touch ? 0 : 3 ) ), 0, 4 );
 	let csm = null;
+	const csmStagger = q.get( 'csmStagger' ) !== '0';
+	const csmFarEvery = Math.max( 1, Math.round( num( 'csmFarEvery', 4 ) ) );
 	if ( csmN > 0 ) {
 
 		const far = num( 'csmFar', 300 );
@@ -3147,8 +3149,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		{ label: 'View distance', options: [ '1 km', '4 km', '12 km', '24 km' ], get: () => near( FARS, camera.far ), set: ( i ) => { camera.far = FARS[ i ]; camera.updateProjectionMatrix(); uFar.value = camera.far; saveSetting( 'far', FARS[ i ] ); } },
 		{ heading: 'shadows' },
 		{ label: 'Shadow quality', options: [ 'high', 'medium', 'low' ], values: [ '4096', '2048', '1024' ], ...saved( 'shadow', touch ? '2048' : '4096' ) },
-		{ label: 'Shadow distance', options: [ '70 m', '300 m' ], values: [ '0', '3' ], ...saved( 'csm', touch ? '0' : '3' ), hint: 'far: trees shade the hills (+~1 ms)' },
-		{ label: 'Shadow updates', options: [ 'every frame', 'every 2nd' ], get: () => shadowEvery - 1, set: ( i ) => { shadowEvery = i + 1; saveSetting( 'shadowEvery', shadowEvery ); } },
+		{ label: 'Shadow distance', options: [ '70 m', '300 m' ], values: [ '0', '3' ], ...saved( 'csm', touch ? '0' : '3' ), hint: 'far: trees shade the hills (~3 ms of CPU a frame: 3 shadow cascades, the far two taking turns)' },
+		{ label: 'Shadow updates', options: [ 'every frame', 'every 2nd' ], hint: 'every 2nd: about half the shadow CPU (2–3 ms a frame)', get: () => shadowEvery - 1, set: ( i ) => { shadowEvery = i + 1; saveSetting( 'shadowEvery', shadowEvery ); } },
 		{ heading: 'nature' },
 		{ label: 'Grass', options: [ 'full', 'low', 'off' ], values: [ 'full', 'low', 'off' ], ...saved( 'grass', touch ? 'low' : 'full' ) },
 		{ label: 'Grass sway', options: onOff, values: [ '0', '1' ], ...saved( 'wind', '1' ) },
@@ -3703,7 +3705,25 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		uFlare.value = flareOn ? day * sunVis * Math.min( 1, uSunCol.value.g * 1.4 ) : 0;
 		const centre = front ? 1 - THREE.MathUtils.smoothstep( Math.hypot( tmp.x * W / H, tmp.y ), 0.1, 1.3 ) : 0;
 		uGlare.value += ( day * sunVis * centre - uGlare.value ) * 0.12;
-		if ( shadowN ++ % shadowEvery === 0 ) { placeSun( camera.position ); sun.shadow.needsUpdate = true; if ( csm ) for ( const l of csm.lights ) l.shadow.needsUpdate = true; }
+		// (cascades staggered, csmStagger=0 to turn off: the nearest every time, the further ones each once in
+		// csmFarEvery= (default 4) updates, spread out so at most one a frame: each shadow pass walks the whole scene,
+		// ~2 ms of CPU, and the far ones' texels are big enough that a few frames' age doesn't show. A map left alone
+		// keeps its own matrix, so it stays right where it was drawn. Tried 2026-12-21: the far cascades seeing only
+		// the big things (a camera layer) — no faster than this, and with layers and a period over 2 the meshlet
+		// pipeline slowed every frame 4×, cause not found)
+		if ( shadowN % shadowEvery === 0 ) {
+
+			placeSun( camera.position ); sun.shadow.needsUpdate = true;
+			if ( csm ) {
+
+				const nf = csm.lights.length - 1, P = Math.max( nf, csmFarEvery ), k = ( shadowN / shadowEvery ) % P;
+				csm.lights.forEach( ( l, i ) => { if ( ! csmStagger || i === 0 || k === Math.floor( ( i - 1 ) * P / nf ) ) l.shadow.needsUpdate = true; } );
+
+			}
+
+		}
+		shadowN ++;
+		mark( 'frame: camera, sun' );
 		world.updateTerrainShadow( renderer );
 		world.update( camera.position );
 
@@ -3820,13 +3840,17 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			lockOn.release?.();
 
 		}
+		mark( 'frame: terrain shadow' );
 		// the shared world: stepped here if I run it (else its snapshots came in); my pose out, the others' in
+		mark( 'frame: world.update (tiles, trees)' );
 		const me = poseOf( player, hero, aim, pstats );
 		if ( waypoint ) me.wp = waypoint; // (the others draw it on their maps)
 		if ( coop ) coop.frame( dt, now, me ); else { sim.setPlayer( 'me', me.x, me.y, me.z, { sleep: !! player.act.sleep } ); sim.update( dt, now ); }
 		avatars.update( dt, coop?.players ?? new Map(), camera, innerWidth, innerHeight );
 		// everyone's fists move everyone else's hair, clothes and chest (character.js setHits): on my screen, as I see them
+		mark( 'frame: hero light, card lod' );
 		{
+		mark( 'frame: scene render (+ shadow passes)' );
 
 			const chars = [ hero, ...[ ...avatars.avatars.values() ].map( ( a ) => a.hero ) ].filter( Boolean );
 			const fists = chars.map( ( h ) => [ ...h.fists() ].map( ( v ) => v.clone() ) );
@@ -3872,7 +3896,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		if ( now - fpsT > 500 ) { fps = fpsN * 1000 / ( now - fpsT ); fpsT = now; fpsN = 0; }
 		if ( n % 15 === 0 ) {
 
-			// the readout (top left, Settings → Performance → Show): fps and CPU / GPU time, or everything
+			// the readout (top left, Settings → Performance → Show): fps and CPU / GPU time, or everything; just under the
+			// health, stamina and mana bars while they're shown (they'd cover it)
 			const info = pipeline.isMeshletDrawingPipeline ? pipeline.info : null;
 			const ct = world.counts;
 			hud.textContent = showStats === 0 ? '' : showStats === 1 ? `${ fps.toFixed( 0 ) } fps   CPU ${ cpuMs.toFixed( 1 ) } ms${ gpuText() }` : [
@@ -3885,6 +3910,23 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 		}
 
+	};
+	// prof=1: the frame's CPU by part (window.__prof: ms summed since the last reset; .n frames)
+	// (and .slow: the parts of each frame over 25 ms, the last 200)
+	const prof = q.get( 'prof' ) === '1' ? ( window.__prof = { n: 0, ms: {}, slow: [] } ) : null;
+	let markT = 0, frameT = 0, parts = {};
+	const mark = ( name ) => {
+
+		if ( ! prof ) return;
+		const t = performance.now();
+		if ( name === null ) {
+
+			if ( frameT && t - frameT > 25 ) { prof.slow.push( { ms: t - frameT, parts } ); if ( prof.slow.length > 200 ) prof.slow.shift(); }
+			prof.n ++; frameT = t; parts = {};
+
+		} else { prof.ms[ name ] = ( prof.ms[ name ] ?? 0 ) + t - markT; parts[ name ] = t - markT; }
+		markT = t;
+
 		requestAnimationFrame( loop );
 
 	};
@@ -3893,6 +3935,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// the first seconds, the world meanwhile drawn without GPU culling: ~300 ms frames) and compile the scene's
 	// shaders in the background, for the scene pass's target and outputs (otherwise compiled in the first frames,
 	// twice — the standard pipeline's, then the meshlet pipeline's — stalling the GPU for seconds each time)
+		mark( null );
 	loading( 'preparing shaders', 0.94 );
 	camera.position.set( player.x, player.y + EYE, player.z );
 	camera.rotation.set( player.pitch, player.yaw, 0 );
@@ -3903,6 +3946,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	await renderer.compileAsync( scene, camera );
 	renderer.setMRT( null );
 	renderer.setRenderTarget( null );
+		mark( 'player' );
 	// then a few whole frames, each waited for: what compileAsync doesn't reach (the shadow passes, the post chain,
 	// the terrain's shadow) compiles here, still behind the loading text
 	for ( let i = 0; i < 4; i ++ ) { frame(); await device.queue.onSubmittedWorkDone(); }
@@ -3918,5 +3962,15 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	requestAnimationFrame( loop );
 
 }
+		mark( 'hero, dummies, camp' );
 
 
+		mark( 'slimes (drawn)' );
+		mark( 'vitals, skills, prompt' );
+		mark( 'sim (physics, creatures)' );
+		mark( 'avatars, hits' );
+		mark( 'harvest, building' );
+		mark( 'effects, rain, voice' );
+		mark( 'hud, weather, sun' );
+		mark( 'frame: grade, godrays' );
+			if ( showStats ) { const vb = document.getElementById( 'vitals' ); const r = vb && ! vb.hidden ? vb.getBoundingClientRect() : null; hud.style.top = r && r.height ? `${ Math.ceil( r.bottom + 8 ) }px` : ''; }

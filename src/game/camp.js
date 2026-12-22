@@ -16,6 +16,35 @@
 import * as THREE from 'three/webgpu';
 import { vec3, vec4, sin, time, normalView, mrt, color, positionWorld, fract, step, mix, max, min, floor, uv, pow, abs, float, mx_noise_float } from 'three/tsl';
 import { toon } from '../engine/world.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+// a prop's static parts merged by material, one mesh each: every mesh costs CPU in every pass of every frame (the
+// main view and the 4 shadow passes: measured 2026-12-21, the camp's ~70 small meshes — knobs, beams, rods, stones —
+// were a good share of the shadow passes' cost). Meshes under root (nested groups too), kept where they are
+const _rel = new THREE.Matrix4(), _inv = new THREE.Matrix4();
+function mergeByMaterial( root ) {
+
+	root.updateMatrixWorld( true );
+	_inv.copy( root.matrixWorld ).invert();
+	const byMat = new Map(), gone = [];
+	root.traverse( ( o ) => {
+
+		if ( ! o.isMesh || o === root || Array.isArray( o.material ) || o.isInstancedMesh || o.isSkinnedMesh ) return;
+		let g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+		for ( const k of Object.keys( g.attributes ) ) if ( k !== 'position' && k !== 'normal' && k !== 'uv' ) g.deleteAttribute( k );
+		if ( ! g.attributes.normal ) g.computeVertexNormals();
+		if ( ! g.attributes.uv ) g.setAttribute( 'uv', new THREE.Float32BufferAttribute( new Float32Array( g.attributes.position.count * 2 ), 2 ) );
+		g.applyMatrix4( _rel.multiplyMatrices( _inv, o.matrixWorld ) );
+		if ( ! byMat.has( o.material ) ) byMat.set( o.material, [] );
+		byMat.get( o.material ).push( g );
+		gone.push( o );
+
+	} );
+	for ( const o of gone ) o.removeFromParent();
+	for ( const g of root.children.slice() ) if ( g.isGroup && g.children.length === 0 ) g.removeFromParent();
+	for ( const [ mat, geos ] of byMat ) root.add( new THREE.Mesh( mergeGeometries( geos ), mat ) );
+
+}
 
 const WALL = { dx: 8.5, dz: - 3.5, hw: 2.6, hd: 2.3, H: 3, k: 2.14 }; // (from the spawn; half sizes; height; faces' slope: 65°)
 const FIRE = { dx: - 5, dz: - 1.5 };
@@ -105,6 +134,7 @@ export function createCamp( world ) {
 
 		}
 		g.add( sides, lid, ...beams, ...holds );
+		mergeByMaterial( g );
 		g.traverse( ( o ) => { if ( o.isMesh ) o.castShadow = o.receiveShadow = true; } );
 		scene.add( g );
 
@@ -162,6 +192,7 @@ export function createCamp( world ) {
 		const roll = new THREE.Mesh( new THREE.CylinderGeometry( 0.17, 0.17, 0.8, 14 ), toon( { col: 0xa8443a, rimStrength: 0.3 } ) );
 		roll.rotation.z = Math.PI / 2; roll.position.set( 0.35, 0.2, - 0.6 );
 		g.add( roll );
+		mergeByMaterial( g );
 		g.traverse( ( o ) => { if ( o.isMesh ) o.castShadow = o.receiveShadow = true; } );
 		scene.add( g );
 		// (solid: three round colliders along it)
@@ -205,6 +236,7 @@ export function createCamp( world ) {
 		const bed = new THREE.Mesh( new THREE.CylinderGeometry( 0.42, 0.48, 0.06, 16 ), toon( { col: 0x2a1e18, rimStrength: 0 } ) );
 		bed.position.y = 0.02;
 		fire.add( bed );
+		mergeByMaterial( fire ); // (the stones, logs and bed: the flames, embers and smoke come after, apart)
 		fire.traverse( ( o ) => { if ( o.isMesh ) o.castShadow = o.receiveShadow = true; } );
 
 	}

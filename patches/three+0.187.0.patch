@@ -1,0 +1,28 @@
+diff --git a/node_modules/three/examples/jsm/pipelines/MeshletDrawingPipeline.js b/node_modules/three/examples/jsm/pipelines/MeshletDrawingPipeline.js
+index 34dfd41..c7eddf1 100644
+--- a/node_modules/three/examples/jsm/pipelines/MeshletDrawingPipeline.js
++++ b/node_modules/three/examples/jsm/pipelines/MeshletDrawingPipeline.js
+@@ -4957,7 +4957,13 @@ class MeshletDrawingPipeline extends StandardDrawingPipeline {
+ 
+ 		}
+ 
+-		capacity.geometries = Math.min( Math.max( geometries.size * 2, 64 ), MAX_GEOMETRIES );
++		// (patched, cel-coop: patches/three+0.187.0.patch) the table of the geometries and their clusters gets room for
++		// every geometry of the pool and half again. A view adds each geometry the first time it sees it and keeps it, so
++		// sized to its own geometries the table filled as the view moved over new ground (a moving shadow cascade
++		// meeting new terrain tiles), and the whole culling was created again for it: 90–110 ms, once per view
++		let poolChunks = 0;
++		for ( const clusters of this._geometryPool.geometries.keys() ) poolChunks += clusters.chunkCount;
++		capacity.geometries = Math.min( Math.max( geometries.size * 2, Math.ceil( this._geometryPool.geometries.size * 1.5 ), 64 ), MAX_GEOMETRIES );
+ 
+ 		// room for more batches and objects without creating the culling again, the capacities of the batches have
+ 		// room for more objects as well. the buffers are limited by the maximum size of a storage buffer binding
+@@ -4971,7 +4977,7 @@ class MeshletDrawingPipeline extends StandardDrawingPipeline {
+ 		capacity.queue = grow( capacity.queue, 1024, 16 );
+ 		capacity.clusters = grow( Math.max( Math.min( capacity.clusters, Math.max( capacity.objects * CLUSTERS_PER_OBJECT, MIN_CLUSTER_BUDGET ) ), clusterBudget ), 1024, 4 );
+ 		capacity.visibility = grow( capacity.visibility, 0, 4 );
+-		capacity.chunks = Math.max( capacity.chunks * 2, 1024 );
++		capacity.chunks = Math.max( capacity.chunks * 2, Math.ceil( poolChunks * 1.5 ), 1024 );
+ 
+ 		return capacity;
+ 
