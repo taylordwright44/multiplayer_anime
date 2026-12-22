@@ -265,9 +265,17 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 			csm.lights.forEach( ( l, i ) => { l.shadow.mapSize.set( sizes[ i ] ?? sizes.at( - 1 ), sizes[ i ] ?? sizes.at( - 1 ) ); l.shadow.camera.near = 1; l.shadow.camera.far = 250 + 2 * far; l.shadow.camera.updateProjectionMatrix(); } );
 
 		};
-		// past the last cascade: fade to unshadowed over its last 15 % (as the one map fades at its edge), not a line
+		// past the last cascade: fade to unshadowed over its last 15 % (as the one map fades at its edge), not a line —
+		// unshadowed by the cascades, that is: the hills' and the clouds' shade (the material's receivedShadowNode,
+		// world.js terrainShadowNode) still lies on the land there. Each cascade's own shadow node applies it to its
+		// slice; fading to plain 1 dropped it past csmFar (no cloud or hill shade beyond 300 m, so none at all from high up)
 		const setup = csm.setup.bind( csm );
-		csm.setup = ( builder ) => mix( setup( builder ), vec4( 1 ), smoothstep( far * 0.85, far, positionView.z.negate() ) );
+		csm.setup = ( builder ) => {
+
+			const beyond = builder.material.receivedShadowNode ? builder.material.receivedShadowNode( vec4( 1 ) ) : vec4( 1 );
+			return mix( setup( builder ), beyond, smoothstep( far * 0.85, far, positionView.z.negate() ) );
+
+		};
 		sun.shadow.shadowNode = csm;
 
 	}
@@ -3725,13 +3733,17 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		shadowN ++;
 		mark( 'frame: camera, sun' );
 		world.updateTerrainShadow( renderer );
+		mark( 'frame: terrain shadow' );
 		world.update( camera.position );
+		mark( 'frame: world.update (tiles, trees)' );
 
 		if ( heroLight && hero ) heroLight.update( hero.object.getWorldPosition( tmp ).setY( hero.object.position.y + hero.eyeHeight * 0.55 ) );
 		updateCardLod( camera, sceneRT.height, pipeline.isMeshletDrawingPipeline ? pipeline : null );
 		renderer.setRenderTarget( sceneRT );
 		renderer.setMRT( sceneMRT );
+		mark( 'frame: hero light, card lod' );
 		renderer.render( scene, camera );
+		mark( 'frame: scene render (+ shadow passes)' );
 		renderer.setMRT( null );
 		renderer.setRenderTarget( gradedRT );
 		gradeQuads[ aoMode ].render( renderer );
@@ -3791,126 +3803,6 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		if ( ! was && hero ) recenter = hero.yaw + Math.PI;
 
 	};
-	const gpuText = () => ( gpuTimed ? `   GPU ${ gpuMs.toFixed( 1 ) } ms` : '   GPU –' );
-	const loop = () => {
-
-		if ( window.__pauseLoop ) { requestAnimationFrame( loop ); return; } // (tests drive frame() themselves)
-
-		const now = performance.now(), dt = Math.min( 0.05, ( now - last ) / 1000 );
-		last = now;
-		// locked on: the camera turns to keep the target ahead (movement is relative to it: round the target and to and
-		// from it); otherwise a recentring (Q with nothing to lock onto) eases the camera behind her
-		const lockT = lockOn.update( dt, lockTargets(), lockFrom.set( player.x, player.y + 1.2, player.z ), innerWidth, innerHeight );
-		// (aimed from her, not the camera over her shoulder: then A and D circle the target at the same distance)
-		if ( lockT ) player.yaw = turnToward( player.yaw, Math.atan2( player.x - lockT.pos.x, player.z - lockT.pos.z ), 10, dt );
-		else if ( recenter !== null ) { player.yaw = turnToward( player.yaw, recenter, 10, dt ); if ( Math.abs( Math.sin( ( player.yaw - recenter ) / 2 ) ) < 0.005 ) recenter = null; }
-		// (sitting down by the fire: the camera comes round behind her, a little to one side — her and the fire in view;
-		// once she's sat, it's free again)
-		else if ( player.act.sit === 1 && thirdPerson ) player.yaw = turnToward( player.yaw, player.seat.yaw + Math.PI + 0.55, 3, dt );
-		update( dt );
-		frameDt = dt;
-		// facing her aim: blocking, punching, or locked on (unless running, flying or swimming: then the way she goes)
-		const running = player.keys.has( 'ShiftLeft' ) || player.keys.has( 'ShiftRight' ) || !! player.stick?.run;
-		const locked = !! lockT && ! ( running && ! player.act.block ) && ! player.fly && ! player.swim;
-		// (shoved, and not steering: she keeps facing where she was and stumbles aside or back)
-		const shoved = shoves.speed > 0.5 && ! [ 'KeyW', 'KeyA', 'KeyS', 'KeyD' ].some( ( c ) => player.keys.has( c ) ) && ! ( player.stick && Math.hypot( player.stick.x, player.stick.y ) > 0.12 );
-		// (first person: always the way I look — her body under the camera, not turned toward where she steps)
-		const aim = player.act.block || player.act.aim || !! player.act.tk || player.act.punch >= 0 || player.act.plunge >= 0 || locked || ( shoved && !! hero ) || ( ! thirdPerson && !! hero ) || !! player.climb || player.act.sit > 0;
-		const faceYaw = player.climb ? Math.atan2( player.climb.ux, player.climb.uz ) : player.act.sit > 0 ? player.seat.yaw : locked ? Math.atan2( lockT.pos.x - player.x, lockT.pos.z - player.z ) : shoved && hero && ! player.act.block && player.act.punch < 0 ? hero.yaw : player.yaw + Math.PI;
-		hero?.update( dt, player, { face: thirdPerson && ! aim ? null : faceYaw, aim, reach: tk.id !== null ? tk.end : null } );
-		// (the blade, as it moves: the plane of its swing cuts the barrels: myBlow)
-		if ( hero && player.act.weapon !== 'fists' ) { blade.prev.copy( blade.tip ); blade.ok = !! hero.bladeAt( blade.tip, blade.base ); }
-		dummies?.update( dt );
-		camp.update( dt, sim.clock.hour < 6 || sim.clock.hour > 19, camera );
-		// the creatures as drawn (between the authority's snapshots, or as stepped here)
-		npcView = sim.npcs.view( sim.drawTick( now ), sim.running );
-		slimes.update( dt, npcView, camera );
-		// hit points and stamina; down long enough: back up at the spawn, whole
-		const wasDown = vitals.down > 0;
-		vitals.update( dt, { blocking: player.act.block, resting: player.act.sit === 2 } );
-		aimCheck();
-		skills.update( player.act.weapon, vitals.mp, ! bv.active && ! creator?.open && ! ( player.act.down > 0 ) );
-		sleepFade( dt );
-		updatePrompt();
-		if ( wasDown && vitals.down <= 0 ) {
-
-			vitals.revive();
-			player.x = world.spawn.x + 1.4 * ( session?.member( session.me )?.order ?? 0 ); player.z = world.spawn.z;
-			player.y = groundAt( player.x, player.z ); player.vy = 0; player.peakY = null; player.act.down = 0;
-			lockOn.release?.();
-
-		}
-		mark( 'frame: terrain shadow' );
-		// the shared world: stepped here if I run it (else its snapshots came in); my pose out, the others' in
-		mark( 'frame: world.update (tiles, trees)' );
-		const me = poseOf( player, hero, aim, pstats );
-		if ( waypoint ) me.wp = waypoint; // (the others draw it on their maps)
-		if ( coop ) coop.frame( dt, now, me ); else { sim.setPlayer( 'me', me.x, me.y, me.z, { sleep: !! player.act.sleep } ); sim.update( dt, now ); }
-		avatars.update( dt, coop?.players ?? new Map(), camera, innerWidth, innerHeight );
-		// everyone's fists move everyone else's hair, clothes and chest (character.js setHits): on my screen, as I see them
-		mark( 'frame: hero light, card lod' );
-		{
-		mark( 'frame: scene render (+ shadow passes)' );
-
-			const chars = [ hero, ...[ ...avatars.avatars.values() ].map( ( a ) => a.hero ) ].filter( Boolean );
-			const fists = chars.map( ( h ) => [ ...h.fists() ].map( ( v ) => v.clone() ) );
-			chars.forEach( ( h, i ) => h.setHits( fists.filter( ( f, j ) => j !== i ).flat() ) );
-
-		}
-		bodiesView.update( now );
-		// buildings, trees and rocks as the shared state has them; the ghost where I look; taking a piece down (X held)
-		harvest.sync();
-		piecesChanged( bv.sync() );
-		takeRefunds();
-		harvest.update( dt );
-		warmCutting();
-		if ( bv.active && ( player.fly || player.swim || player.act.down > 0 ) ) bv.toggle( false ); // (climbing: still building — up a wall to put a floor or a roof on)
-		bv.update( dt, { camera, player, heightAt: world.heightAt } );
-		{ const id = bv.dismantle( dt, player.keys.has( 'KeyX' ) ); if ( id !== null ) act( { type: 'unbuild', id } ); }
-		saveTick( dt );
-		debris.update( dt );
-		slamFx.update( dt );
-		blinkStep(); tkStep( dt ); boltQueue(); orbDraw();
-		magic.update( dt, camera ); skillFx.update( dt, camera );
-		fireflies.update( dt, firefliesAt( hour ) * ( 1 - THREE.MathUtils.smoothstep( shown.rain, 0.03, 0.2 ) ), camera ); // (none in the rain)
-		rain.update( dt, shown.rain, camera, [ 0, 0 ], 0.3 + 0.7 * uSkyDay.value * ( 1 - 0.4 * uDark.value ) + 2 * uFlash.value );
-		meteors.update( uNight.value > 0.7 );
-		voice?.update( camera );
-		if ( n % 6 === 0 ) updateVoiceHud();
-		if ( n % 10 === 0 ) skybar.update( { moonAge: moonAge(), phase: phaseName( moonAge() ), weather: env.weather, night: env.isNight, foggy: env.foggy, time: fmtHour( hour ) } );
-		if ( n % 2 === 0 ) minimap.draw( { x: player.x, z: player.z, heading: - player.yaw, markers: mapMarkers(), waypoint: waypoint && Math.hypot( waypoint[ 0 ] - player.x, waypoint[ 1 ] - player.z ) } );
-		world.time.value += dt;
-		// the clock is the shared one; the weather follows it (the same sky for everyone: ~310 s of weather a game hour)
-		hour = sim.clock.hour; day = sim.clock.day; speed = speedOf( sim.clock.rate );
-		fogIndex = sim.clock.fog ?? 0; // (null: the mornings' own fog, updateWeather)
-		updateWeather( dt );
-		updateEnvironment();
-
-		applySun( dt ); // every frame: the hills hide the sun or moon as the player moves
-
-		const c0 = performance.now();
-		frame();
-		cpuMs = cpuMs * 0.9 + ( performance.now() - c0 ) * 0.1;
-		readGpu();
-		n ++; fpsN ++;
-		if ( now - fpsT > 500 ) { fps = fpsN * 1000 / ( now - fpsT ); fpsT = now; fpsN = 0; }
-		if ( n % 15 === 0 ) {
-
-			// the readout (top left, Settings → Performance → Show): fps and CPU / GPU time, or everything; just under the
-			// health, stamina and mana bars while they're shown (they'd cover it)
-			const info = pipeline.isMeshletDrawingPipeline ? pipeline.info : null;
-			const ct = world.counts;
-			hud.textContent = showStats === 0 ? '' : showStats === 1 ? `${ fps.toFixed( 0 ) } fps   CPU ${ cpuMs.toFixed( 1 ) } ms${ gpuText() }` : [
-				`${ fps.toFixed( 0 ) } fps   CPU ${ cpuMs.toFixed( 1 ) } ms${ gpuText() } (render ${ gpuRender.toFixed( 1 ) }, compute ${ gpuCompute.toFixed( 1 ) })   ${ W }×${ H }   pipeline ${ cfg.pipeline }${ info ? `   clusters ${ info.clusters }   triangles ${ ( info.triangles / 1e6 ).toFixed( 2 ) } M` : '' }`,
-				`day ${ day + 1 } ${ fmtHour( hour ) } (${ SPEEDS[ speed ].name })   moon: ${ phaseName( moonAge() ) } ${ ( moonLitFraction( moonAge() ) * 100 ).toFixed( 0 ) } % lit   light: ${ keyBody } (sun ${ ( sunVis * 100 ).toFixed( 0 ) } % / moon ${ ( moonVis * 100 ).toFixed( 0 ) } % above the hills)   fog: ${ sim.clock.fog != null ? FOGS[ fogIndex ].name : 'morning ' + ( shown.fog * 100 ).toFixed( 0 ) + ' %' }   weather: ${ env.weather }${ sim.clock.weather ? ' (fixed)' : '' }, clouds ${ ( cloudCover.value * 100 ).toFixed( 0 ) } %, rain ${ ( shown.rain * 100 ).toFixed( 0 ) } %, wind ${ ( shown.wind * 100 ).toFixed( 0 ) } %`,
-				`view ${ ( camera.far / 1000 ).toFixed( 1 ) } km   LOD ${ pipeline.isMeshletDrawingPipeline ? pipeline.lodThreshold : '–' } px   at ${ player.x.toFixed( 0 ) }, ${ player.z.toFixed( 0 ) }  altitude ${ player.y.toFixed( 0 ) } m${ player.fly ? ' (flying)' : '' }`,
-				`world ${ world.size / 1000 } km: ${ ct.tiles } terrain tiles   trees ${ ct.broadleaf + ct.conifer }   grass blades ${ ( world.tufts / 1e6 ).toFixed( 2 ) } M   generated in ${ ( buildMs / 1000 ).toFixed( 1 ) } s`
-			].join( '\n' );
-			menu.refresh();
-
-		}
-
-	};
 	// prof=1: the frame's CPU by part (window.__prof: ms summed since the last reset; .n frames)
 	// (and .slow: the parts of each frame over 25 ms, the last 200)
 	const prof = q.get( 'prof' ) === '1' ? ( window.__prof = { n: 0, ms: {}, slow: [] } ) : null;
@@ -3927,6 +3819,134 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		} else { prof.ms[ name ] = ( prof.ms[ name ] ?? 0 ) + t - markT; parts[ name ] = t - markT; }
 		markT = t;
 
+	};
+	const gpuText = () => ( gpuTimed ? `   GPU ${ gpuMs.toFixed( 1 ) } ms` : '   GPU –' );
+	const loop = () => {
+
+		if ( window.__pauseLoop ) { requestAnimationFrame( loop ); return; } // (tests drive frame() themselves)
+
+		const now = performance.now(), dt = Math.min( 0.05, ( now - last ) / 1000 );
+		last = now;
+		mark( null );
+		// locked on: the camera turns to keep the target ahead (movement is relative to it: round the target and to and
+		// from it); otherwise a recentring (Q with nothing to lock onto) eases the camera behind her
+		const lockT = lockOn.update( dt, lockTargets(), lockFrom.set( player.x, player.y + 1.2, player.z ), innerWidth, innerHeight );
+		// (aimed from her, not the camera over her shoulder: then A and D circle the target at the same distance)
+		if ( lockT ) player.yaw = turnToward( player.yaw, Math.atan2( player.x - lockT.pos.x, player.z - lockT.pos.z ), 10, dt );
+		else if ( recenter !== null ) { player.yaw = turnToward( player.yaw, recenter, 10, dt ); if ( Math.abs( Math.sin( ( player.yaw - recenter ) / 2 ) ) < 0.005 ) recenter = null; }
+		// (sitting down by the fire: the camera comes round behind her, a little to one side — her and the fire in view;
+		// once she's sat, it's free again)
+		else if ( player.act.sit === 1 && thirdPerson ) player.yaw = turnToward( player.yaw, player.seat.yaw + Math.PI + 0.55, 3, dt );
+		update( dt );
+		mark( 'player' );
+		frameDt = dt;
+		// facing her aim: blocking, punching, or locked on (unless running, flying or swimming: then the way she goes)
+		const running = player.keys.has( 'ShiftLeft' ) || player.keys.has( 'ShiftRight' ) || !! player.stick?.run;
+		const locked = !! lockT && ! ( running && ! player.act.block ) && ! player.fly && ! player.swim;
+		// (shoved, and not steering: she keeps facing where she was and stumbles aside or back)
+		const shoved = shoves.speed > 0.5 && ! [ 'KeyW', 'KeyA', 'KeyS', 'KeyD' ].some( ( c ) => player.keys.has( c ) ) && ! ( player.stick && Math.hypot( player.stick.x, player.stick.y ) > 0.12 );
+		// (first person: always the way I look — her body under the camera, not turned toward where she steps)
+		const aim = player.act.block || player.act.aim || !! player.act.tk || player.act.punch >= 0 || player.act.plunge >= 0 || locked || ( shoved && !! hero ) || ( ! thirdPerson && !! hero ) || !! player.climb || player.act.sit > 0;
+		const faceYaw = player.climb ? Math.atan2( player.climb.ux, player.climb.uz ) : player.act.sit > 0 ? player.seat.yaw : locked ? Math.atan2( lockT.pos.x - player.x, lockT.pos.z - player.z ) : shoved && hero && ! player.act.block && player.act.punch < 0 ? hero.yaw : player.yaw + Math.PI;
+		hero?.update( dt, player, { face: thirdPerson && ! aim ? null : faceYaw, aim, reach: tk.id !== null ? tk.end : null } );
+		// (the blade, as it moves: the plane of its swing cuts the barrels: myBlow)
+		if ( hero && player.act.weapon !== 'fists' ) { blade.prev.copy( blade.tip ); blade.ok = !! hero.bladeAt( blade.tip, blade.base ); }
+		dummies?.update( dt );
+		camp.update( dt, sim.clock.hour < 6 || sim.clock.hour > 19, camera );
+		// the creatures as drawn (between the authority's snapshots, or as stepped here)
+		mark( 'hero, dummies, camp' );
+		npcView = sim.npcs.view( sim.drawTick( now ), sim.running );
+		slimes.update( dt, npcView, camera );
+		mark( 'slimes (drawn)' );
+		// hit points and stamina; down long enough: back up at the spawn, whole
+		const wasDown = vitals.down > 0;
+		vitals.update( dt, { blocking: player.act.block, resting: player.act.sit === 2 } );
+		aimCheck();
+		skills.update( player.act.weapon, vitals.mp, ! bv.active && ! creator?.open && ! ( player.act.down > 0 ) );
+		sleepFade( dt );
+		updatePrompt();
+		if ( wasDown && vitals.down <= 0 ) {
+
+			vitals.revive();
+			player.x = world.spawn.x + 1.4 * ( session?.member( session.me )?.order ?? 0 ); player.z = world.spawn.z;
+			player.y = groundAt( player.x, player.z ); player.vy = 0; player.peakY = null; player.act.down = 0;
+			lockOn.release?.();
+
+		}
+		// the shared world: stepped here if I run it (else its snapshots came in); my pose out, the others' in
+		const me = poseOf( player, hero, aim, pstats );
+		if ( waypoint ) me.wp = waypoint; // (the others draw it on their maps)
+		mark( 'vitals, skills, prompt' );
+		if ( coop ) coop.frame( dt, now, me ); else { sim.setPlayer( 'me', me.x, me.y, me.z, { sleep: !! player.act.sleep } ); sim.update( dt, now ); }
+		mark( 'sim (physics, creatures)' );
+		avatars.update( dt, coop?.players ?? new Map(), camera, innerWidth, innerHeight );
+		// everyone's fists move everyone else's hair, clothes and chest (character.js setHits): on my screen, as I see them
+		{
+
+			const chars = [ hero, ...[ ...avatars.avatars.values() ].map( ( a ) => a.hero ) ].filter( Boolean );
+			const fists = chars.map( ( h ) => [ ...h.fists() ].map( ( v ) => v.clone() ) );
+			chars.forEach( ( h, i ) => h.setHits( fists.filter( ( f, j ) => j !== i ).flat() ) );
+
+		}
+		mark( 'avatars, hits' );
+		bodiesView.update( now );
+		// buildings, trees and rocks as the shared state has them; the ghost where I look; taking a piece down (X held)
+		harvest.sync();
+		piecesChanged( bv.sync() );
+		takeRefunds();
+		harvest.update( dt );
+		warmCutting();
+		if ( bv.active && ( player.fly || player.swim || player.act.down > 0 ) ) bv.toggle( false ); // (climbing: still building — up a wall to put a floor or a roof on)
+		bv.update( dt, { camera, player, heightAt: world.heightAt } );
+		{ const id = bv.dismantle( dt, player.keys.has( 'KeyX' ) ); if ( id !== null ) act( { type: 'unbuild', id } ); }
+		mark( 'harvest, building' );
+		saveTick( dt );
+		debris.update( dt );
+		slamFx.update( dt );
+		blinkStep(); tkStep( dt ); boltQueue(); orbDraw();
+		magic.update( dt, camera ); skillFx.update( dt, camera );
+		fireflies.update( dt, firefliesAt( hour ) * ( 1 - THREE.MathUtils.smoothstep( shown.rain, 0.03, 0.2 ) ), camera ); // (none in the rain)
+		rain.update( dt, shown.rain, camera, [ 0, 0 ], 0.3 + 0.7 * uSkyDay.value * ( 1 - 0.4 * uDark.value ) + 2 * uFlash.value );
+		meteors.update( uNight.value > 0.7 );
+		voice?.update( camera );
+		if ( n % 6 === 0 ) updateVoiceHud();
+		if ( n % 10 === 0 ) skybar.update( { moonAge: moonAge(), phase: phaseName( moonAge() ), weather: env.weather, night: env.isNight, foggy: env.foggy, time: fmtHour( hour ) } );
+		mark( 'effects, rain, voice' );
+		if ( n % 2 === 0 ) minimap.draw( { x: player.x, z: player.z, heading: - player.yaw, markers: mapMarkers(), waypoint: waypoint && Math.hypot( waypoint[ 0 ] - player.x, waypoint[ 1 ] - player.z ) } );
+		world.time.value += dt;
+		// the clock is the shared one; the weather follows it (the same sky for everyone: ~310 s of weather a game hour)
+		hour = sim.clock.hour; day = sim.clock.day; speed = speedOf( sim.clock.rate );
+		fogIndex = sim.clock.fog ?? 0; // (null: the mornings' own fog, updateWeather)
+		updateWeather( dt );
+		updateEnvironment();
+
+		applySun( dt ); // every frame: the hills hide the sun or moon as the player moves
+		mark( 'hud, weather, sun' );
+
+		const c0 = performance.now();
+		frame();
+		cpuMs = cpuMs * 0.9 + ( performance.now() - c0 ) * 0.1;
+		mark( 'frame: grade, godrays' );
+		readGpu();
+		n ++; fpsN ++;
+		if ( now - fpsT > 500 ) { fps = fpsN * 1000 / ( now - fpsT ); fpsT = now; fpsN = 0; }
+		if ( n % 15 === 0 ) {
+
+			// the readout (top left, Settings → Performance → Show): fps and CPU / GPU time, or everything; just under the
+			// health, stamina and mana bars while they're shown (they'd cover it)
+			const info = pipeline.isMeshletDrawingPipeline ? pipeline.info : null;
+			if ( showStats ) { const vb = document.getElementById( 'vitals' ); const r = vb && ! vb.hidden ? vb.getBoundingClientRect() : null; hud.style.top = r && r.height ? `${ Math.ceil( r.bottom + 8 ) }px` : ''; }
+			const ct = world.counts;
+			hud.textContent = showStats === 0 ? '' : showStats === 1 ? `${ fps.toFixed( 0 ) } fps   CPU ${ cpuMs.toFixed( 1 ) } ms${ gpuText() }` : [
+				`${ fps.toFixed( 0 ) } fps   CPU ${ cpuMs.toFixed( 1 ) } ms${ gpuText() } (render ${ gpuRender.toFixed( 1 ) }, compute ${ gpuCompute.toFixed( 1 ) })   ${ W }×${ H }   pipeline ${ cfg.pipeline }${ info ? `   clusters ${ info.clusters }   triangles ${ ( info.triangles / 1e6 ).toFixed( 2 ) } M` : '' }`,
+				`day ${ day + 1 } ${ fmtHour( hour ) } (${ SPEEDS[ speed ].name })   moon: ${ phaseName( moonAge() ) } ${ ( moonLitFraction( moonAge() ) * 100 ).toFixed( 0 ) } % lit   light: ${ keyBody } (sun ${ ( sunVis * 100 ).toFixed( 0 ) } % / moon ${ ( moonVis * 100 ).toFixed( 0 ) } % above the hills)   fog: ${ sim.clock.fog != null ? FOGS[ fogIndex ].name : 'morning ' + ( shown.fog * 100 ).toFixed( 0 ) + ' %' }   weather: ${ env.weather }${ sim.clock.weather ? ' (fixed)' : '' }, clouds ${ ( cloudCover.value * 100 ).toFixed( 0 ) } %, rain ${ ( shown.rain * 100 ).toFixed( 0 ) } %, wind ${ ( shown.wind * 100 ).toFixed( 0 ) } %`,
+				`view ${ ( camera.far / 1000 ).toFixed( 1 ) } km   LOD ${ pipeline.isMeshletDrawingPipeline ? pipeline.lodThreshold : '–' } px   at ${ player.x.toFixed( 0 ) }, ${ player.z.toFixed( 0 ) }  altitude ${ player.y.toFixed( 0 ) } m${ player.fly ? ' (flying)' : '' }`,
+				`world ${ world.size / 1000 } km: ${ ct.tiles } terrain tiles   trees ${ ct.broadleaf + ct.conifer }   grass blades ${ ( world.tufts / 1e6 ).toFixed( 2 ) } M   generated in ${ ( buildMs / 1000 ).toFixed( 1 ) } s`
+			].join( '\n' );
+			menu.refresh();
+
+		}
+
 		requestAnimationFrame( loop );
 
 	};
@@ -3935,7 +3955,6 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	// the first seconds, the world meanwhile drawn without GPU culling: ~300 ms frames) and compile the scene's
 	// shaders in the background, for the scene pass's target and outputs (otherwise compiled in the first frames,
 	// twice — the standard pipeline's, then the meshlet pipeline's — stalling the GPU for seconds each time)
-		mark( null );
 	loading( 'preparing shaders', 0.94 );
 	camera.position.set( player.x, player.y + EYE, player.z );
 	camera.rotation.set( player.pitch, player.yaw, 0 );
@@ -3946,7 +3965,6 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	await renderer.compileAsync( scene, camera );
 	renderer.setMRT( null );
 	renderer.setRenderTarget( null );
-		mark( 'player' );
 	// then a few whole frames, each waited for: what compileAsync doesn't reach (the shadow passes, the post chain,
 	// the terrain's shadow) compiles here, still behind the loading text
 	for ( let i = 0; i < 4; i ++ ) { frame(); await device.queue.onSubmittedWorkDone(); }
@@ -3962,15 +3980,5 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	requestAnimationFrame( loop );
 
 }
-		mark( 'hero, dummies, camp' );
 
 
-		mark( 'slimes (drawn)' );
-		mark( 'vitals, skills, prompt' );
-		mark( 'sim (physics, creatures)' );
-		mark( 'avatars, hits' );
-		mark( 'harvest, building' );
-		mark( 'effects, rain, voice' );
-		mark( 'hud, weather, sun' );
-		mark( 'frame: grade, godrays' );
-			if ( showStats ) { const vb = document.getElementById( 'vitals' ); const r = vb && ! vb.hidden ? vb.getBoundingClientRect() : null; hud.style.top = r && r.height ? `${ Math.ceil( r.bottom + 8 ) }px` : ''; }
