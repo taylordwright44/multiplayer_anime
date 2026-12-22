@@ -23,7 +23,8 @@ const SPLIT = q.has( 'tsplit' ) ? + q.get( 'tsplit' ) : 1.5, KEEP = q.has( 'tkee
  * @param {Object} o
  * @param {THREE.Scene} o.scene
  * @param {Object} o.pool — the generation workers (world.js workerPool): run( msg, transfer ) → Promise
- * @param {Object} o.fine — the walkable world's grid { h, cols, spacing, x0, z0 }
+ * @param {Object} o.fine — the walkable world's grid, as it's laid out { cols, spacing, x0, z0, half } (its heights: the
+ *   workers', gen-worker.js)
  * @param {Object} o.coarse — the outer ring's grid, the same
  * @param {number} o.tile — cells per tile side
  * @param {number} o.half — the walkable world's half width, m
@@ -77,10 +78,15 @@ export function createTerrainStream( { scene, pool, fine, coarse, tile, half, oh
 	const build = ( n ) => {
 
 		n.job = true; pending ++;
-		const hs = heights( n ), spacing = n.w / tile;
+		const spacing = n.w / tile;
 		// skirts deep enough for the step to a neighbour a level or two coarser
 		const skirt = n.inner ? Math.min( 80, 16 * 2 ** n.level ) : 80;
-		return pool.run( { type: 'tile', n: tile, spacing, hs, skirt }, [ hs.buffer ] ).then( ( r ) => {
+		// (the walkable world's heights: the worker's own, from the seed — no grid of it here; the far lands': theirs)
+		const hs = n.inner ? null : heights( n );
+		const msg = n.inner
+			? { type: 'tile', n: tile, spacing, skirt, inner: true, i0: Math.round( ( n.x0 - fine.x0 ) / fine.spacing ), j0: Math.round( ( n.z0 - fine.z0 ) / fine.spacing ), step: 2 ** n.level, half: fine.half, cell: fine.spacing }
+			: { type: 'tile', n: tile, spacing, hs, skirt };
+		return pool.run( msg, hs ? [ hs.buffer ] : [] ).then( ( r ) => {
 
 			pending --; n.job = false;
 			if ( closed ) return;

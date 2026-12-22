@@ -20,7 +20,9 @@ import { WORLD, HALF, OUTER, OHALF, OCELL, ON, TILE, SEA, SNOW } from './terrain
 import { adoptClusters, setClusters } from './meshlet-adopt.js';
 import { createTerrainStream } from './terrain-stream.js';
 import { createForest } from './forest.js';
-import { createScatter, createPacked, cellRandom } from './scatter.js';
+import { createScatter, createPacked } from './scatter.js';
+import { createGridCache, GT } from './grid.js';
+import { createTerrain } from './terrain-gen.js';
 import { rankCards, cardFade } from './card-lod.js';
 import { createMeshlets, ready as meshletsReady } from 'three/addons/utils/MeshletGeometryUtils.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
@@ -447,7 +449,7 @@ const triplanar = ( tex, p, n, scale ) => {
 
 };
 
-export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline = null, renderer = null, grassLevel = 'full', grassWind = true, grassThin = null, treeRing = 3, treeTile = 0, impostors = true, bushShadows = true, canopyGrass = 0.45, viewHeight = 1080, stream = true, onProgress = () => {} } = {} ) {
+export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline = null, renderer = null, grassLevel = 'full', grassWind = true, grassThin = null, treeRing = 3, treeTile = 0, impostors = true, bushShadows = true, canopyGrass = 0.45, viewHeight = 1080, onProgress = () => {} } = {} ) {
 
 	// (never waits more than 20 s: a transcoder that fails to start leaves the loader's promise pending — the world
 	// then comes untextured)
@@ -463,22 +465,55 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	await pool.ready;
 	const say = ( s, f ) => onProgress( s, f ); // (f: 0 … 1 of the whole world)
 
-	const fine = await computeGrid( pool, { x0: - HALF, z0: - HALF, spacing: cell, cols: V }, ( f ) => say( 'shaping the terrain', f * 0.4 ) );
+	// the walkable world's grid: in tiles, made when asked for and kept while near (grid.js; the workers make those
+	// near the camera and the players ahead of time: prefetch) — not one grid of the whole world. Its whole is
+	// scanned once, in bands, by the workers: what grows and stands there (scan.js), and a coarser grid of it every
+	// MID m (the map, the far ground's colours, the hills' shadows)
+	const T = createTerrain( seed );
+	const G = createGridCache( T, { half: HALF, cell } );
+	const MID = Math.max( 2 * cell, WORLD / 1024 ), MSTEP = MID / cell, MV = N / MSTEP + 1;
+	const mid = { h: new Float32Array( MV * MV ), rgba: new Uint8Array( MV * MV * 4 ), bio: new Uint8Array( MV * MV * 4 ), cols: MV, x0: - HALF, z0: - HALF, spacing: MID };
+	const BAND = 512, scanJobs = [];
+	let scanned = 0;
+	const nBands = Math.ceil( WORLD / BAND );
+	for ( let b = 0; b < nBands; b ++ ) {
+
+		const z0 = - HALF + b * BAND, z1 = b === nBands - 1 ? HALF + BAND : z0 + BAND;
+		scanJobs.push( pool.run( { type: 'scan', seed, half: HALF, cell, keepOut, pack: { nb: 0, nbush: 0 }, z0, z1, mid: MID } ).then( ( r ) => {
+
+			mid.h.set( r.mid.h, r.mid.j0 * MV ); mid.rgba.set( r.mid.rgba, r.mid.j0 * MV * 4 ); mid.bio.set( r.mid.bio, r.mid.j0 * MV * 4 );
+			say( 'shaping the terrain', 0.4 * ++ scanned / nBands );
+			return r;
+
+		} ) );
+
+	}
+	const scan = await Promise.all( scanJobs );
 	const coarse = await computeGrid( pool, { x0: - OHALF, z0: - OHALF, spacing: OCELL, cols: OV }, ( f ) => say( 'shaping the far lands', 0.4 + f * 0.15 ) );
 	const tGrid = performance.now() - t0;
+	// tiles from the workers into the cache, those within r m of ( x, z ) not here yet (each asked for once at a time)
+	const asked = new Set();
+	const prefetch = ( x, z, r ) => {
+
+		const out = [];
+		const t0i = Math.max( 0, Math.floor( ( x - r + HALF ) / ( GT * cell ) ) ), t1i = Math.min( G.TI - 1, Math.floor( ( x + r + HALF ) / ( GT * cell ) ) );
+		const t0j = Math.max( 0, Math.floor( ( z - r + HALF ) / ( GT * cell ) ) ), t1j = Math.min( G.TI - 1, Math.floor( ( z + r + HALF ) / ( GT * cell ) ) );
+		for ( let tj = t0j; tj <= t1j; tj ++ ) for ( let ti = t0i; ti <= t1i; ti ++ ) {
+
+			const k = tj * G.TI + ti;
+			if ( G.has( ti, tj ) || asked.has( k ) ) continue;
+			asked.add( k );
+			out.push( pool.run( { type: 'grid', half: HALF, cell, ti, tj } ).then( ( d ) => { asked.delete( k ); G.put( ti, tj, d ); } ) );
+
+		}
+		return Promise.all( out );
+
+	};
 
 	// ---- queries (CPU): heights as the tiles triangulate them (inner), bilinear (outer); biome weights, nearest
 	const heightAt = ( x, z ) => {
 
-		if ( Math.abs( x ) < HALF && Math.abs( z ) < HALF ) {
-
-			const fx = ( x + HALF ) / cell, fz = ( z + HALF ) / cell;
-			const i = Math.min( N - 1, Math.floor( fx ) ), j = Math.min( N - 1, Math.floor( fz ) ), u = fx - i, w = fz - j;
-			const H = fine.h, k = j * V + i;
-			const h00 = H[ k ], h10 = H[ k + 1 ], h01 = H[ k + V ], h11 = H[ k + V + 1 ];
-			return w >= u ? h00 + ( h11 - h01 ) * u + ( h01 - h00 ) * w : h00 + ( h10 - h00 ) * u + ( h11 - h10 ) * w;
-
-		}
+		if ( Math.abs( x ) < HALF && Math.abs( z ) < HALF ) return G.heightAt( x, z );
 
 		const fx = THREE.MathUtils.clamp( ( x + OHALF ) / OCELL, 0, ON - 1e-3 ), fz = THREE.MathUtils.clamp( ( z + OHALF ) / OCELL, 0, ON - 1e-3 );
 		const i = Math.floor( fx ), j = Math.floor( fz ), u = fx - i, w = fz - j, H = coarse.h, k = j * OV + i;
@@ -486,11 +521,15 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 
 	};
 
-	const bioAt = ( x, z, c ) => {
+	const bioAt = G.bioAt;
+	// a rougher height anywhere, from the whole grids (the walkable world's every MID m, bilinear; the far lands'): for
+	// what looks far across the land (game.js: is the sun behind the hills?) — no tiles made for it
+	const farHeightAt = ( x, z ) => {
 
-		const i = Math.round( ( x + HALF ) / cell ), j = Math.round( ( z + HALF ) / cell );
-		if ( i < 0 || j < 0 || i > N || j > N ) return 0;
-		return fine.bio[ ( j * V + i ) * 4 + c ] / 255;
+		if ( Math.abs( x ) >= HALF || Math.abs( z ) >= HALF ) return heightAt( x, z );
+		const fx = Math.min( MV - 1 - 1e-6, ( x + HALF ) / MID ), fz = Math.min( MV - 1 - 1e-6, ( z + HALF ) / MID );
+		const i = Math.floor( fx ), j = Math.floor( fz ), u = fx - i, w = fz - j, H = mid.h, k = j * MV + i;
+		return ( H[ k ] * ( 1 - u ) + H[ k + 1 ] * u ) * ( 1 - w ) + ( H[ k + MV ] * ( 1 - u ) + H[ k + MV + 1 ] * u ) * w;
 
 	};
 
@@ -507,11 +546,63 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 
 	};
 
-	const fineH = dataTex( fine.h, V, THREE.RedFormat, THREE.FloatType ), coarseH = dataTex( coarse.h, OV, THREE.RedFormat, THREE.FloatType );
-	const fineC = dataTex( fine.rgba, V, THREE.RGBAFormat, THREE.UnsignedByteType, true ), coarseC = dataTex( coarse.rgba, OV, THREE.RGBAFormat, THREE.UnsignedByteType, true );
+	// the walkable world: the coarser whole grid (every MID m), and a window of the fine one (every cell m, NW cells a
+	// side, ~4 km) round the camera, filled from the tiles and moved as the camera goes (moveNear); the ground's
+	// colour fades from the window's to the coarser grid's over its last ~250 m
+	const midH = dataTex( mid.h, MV, THREE.RedFormat, THREE.FloatType ), coarseH = dataTex( coarse.h, OV, THREE.RedFormat, THREE.FloatType );
+	const midC = dataTex( mid.rgba, MV, THREE.RGBAFormat, THREE.UnsignedByteType, true ), coarseC = dataTex( coarse.rgba, OV, THREE.RGBAFormat, THREE.UnsignedByteType, true );
+	const NW = Math.min( N, 1024 ), NV = NW + 1, WH = NW * cell / 2;
+	const nearH = dataTex( new Float32Array( NV * NV ), NV, THREE.RedFormat, THREE.FloatType ), nearC = dataTex( new Uint8Array( NV * NV * 4 ), NV, THREE.RGBAFormat, THREE.UnsignedByteType, true );
+	const uNear = uniform( new THREE.Vector2( - HALF, - HALF ) ); // (the window's first vertex, m)
+	const near = { i0: - 1, j0: - 1 };
+	// the window from vertex ( i0, j0 ): tile by tile, row by row
+	const fillNear = ( i0, j0 ) => {
+
+		const Hd = nearH.image.data, Cd = nearC.image.data, TV = G.TV;
+		for ( let tj = Math.floor( j0 / GT ); tj * GT <= j0 + NW && tj < G.TI; tj ++ ) for ( let ti = Math.floor( i0 / GT ); ti * GT <= i0 + NW && ti < G.TI; ti ++ ) {
+
+			const d = G.tile( ti, tj );
+			const a = Math.max( 0, i0 - ti * GT ), b = Math.min( GT, i0 + NW - ti * GT ); // (the tile's columns in the window)
+			if ( b < a ) continue;
+			for ( let r = Math.max( 0, j0 - tj * GT ); r <= Math.min( GT, j0 + NW - tj * GT ); r ++ ) {
+
+				const wo = ( tj * GT + r - j0 ) * NV + ti * GT + a - i0, to = r * TV + a, n = b - a + 1;
+				Hd.set( d.h.subarray( to, to + n ), wo );
+				Cd.set( d.rgba.subarray( to * 4, ( to + n ) * 4 ), wo * 4 );
+
+			}
+
+		}
+		nearH.needsUpdate = nearC.needsUpdate = true;
+		uNear.value.set( - HALF + i0 * cell, - HALF + j0 * cell );
+		near.i0 = i0; near.j0 = j0;
+
+	};
+	// the window wanted round ( x, z ): on tile corners, inside the world
+	const nearFor = ( x, z ) => {
+
+		const at = ( v ) => Math.max( 0, Math.min( N - NW, Math.round( ( ( v + HALF ) / cell - NW / 2 ) / GT ) * GT ) );
+		return [ at( x ), at( z ) ];
+
+	};
+	let nearMoving = false;
+	const moveNear = ( x, z, force = false ) => {
+
+		const [ i0, j0 ] = nearFor( x, z );
+		if ( nearMoving || ( ! force && Math.abs( i0 - near.i0 ) < NW / 8 && Math.abs( j0 - near.j0 ) < NW / 8 ) ) return null;
+		nearMoving = true;
+		const c = [ - HALF + ( i0 + NW / 2 ) * cell, - HALF + ( j0 + NW / 2 ) * cell ];
+		return prefetch( c[ 0 ], c[ 1 ], WH ).then( () => { fillNear( i0, j0 ); nearMoving = false; } );
+
+	};
 	// texel centres sit on the grid vertices
-	const uvFine = ( p ) => p.add( HALF ).div( cell ).add( 0.5 ).div( V ), uvCoarse = ( p ) => p.add( OHALF ).div( OCELL ).add( 0.5 ).div( OV );
-	const hAt = ( p ) => select( max( abs( p.x ), abs( p.y ) ).lessThan( HALF - cell ), texture( fineH, uvFine( p ) ).level( 0 ).r, texture( coarseH, uvCoarse( p ) ).level( 0 ).r );
+	const uvMid = ( p ) => p.add( HALF ).div( MID ).add( 0.5 ).div( MV ), uvCoarse = ( p ) => p.add( OHALF ).div( OCELL ).add( 0.5 ).div( OV );
+	const uvNear = ( p ) => p.sub( uNear ).div( cell ).add( 0.5 ).div( NV );
+	const nearW = ( p ) => { const d = max( abs( p.x.sub( uNear.x ).sub( WH ) ), abs( p.y.sub( uNear.y ).sub( WH ) ) ); return float( 1 ).sub( smoothstep( WH - 320, WH - 64, d ) ); };
+	// the ground's colour (rgb) and detail weight (a: > ½ sand, < ½ rock) in the walkable world
+	const groundAt = ( p ) => mix( texture( midC, uvMid( p ) ), texture( nearC, uvNear( p ) ), nearW( p ) );
+	const hAt = ( p ) => select( max( abs( p.x ), abs( p.y ) ).lessThan( HALF - cell ),
+		select( nearW( p ).greaterThan( 0.5 ), texture( nearH, uvNear( p ) ).level( 0 ).r, texture( midH, uvMid( p ) ).level( 0 ).r ), texture( coarseH, uvCoarse( p ) ).level( 0 ).r );
 
 	const rand = mulberry32( seed );
 	const scene = new THREE.Scene();
@@ -528,7 +619,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 
 	// the field colour on the ground too (where it is green): from afar, where the pipeline thins the blades away, the
 	// ground shows the same paint
-	const groundC = texture( fineC, uvFine( positionWorld.xz ) ).rgb;
+	const groundC = groundAt( positionWorld.xz ).rgb;
 	const green = smoothstep( 0.0, 0.12, groundC.g.sub( max( groundC.r, groundC.b ) ) );
 	const tex = await texturesLoading;
 	// the asset pack's models (pack.js): without them (or without the textures) the procedural trees
@@ -550,74 +641,15 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 
 	};
 
-	const innerMat = toon( { colorNode: snowNode( mix( groundC, fieldColor( groundC ).mul( 0.92 ), green ).mul( surface( texture( fineC, uvFine( positionWorld.xz ) ).a ) ) ), rimStrength: 0.1 } );
+	const innerMat = toon( { colorNode: snowNode( mix( groundC, fieldColor( groundC ).mul( 0.92 ), green ).mul( surface( groundAt( positionWorld.xz ).a ) ) ), rimStrength: 0.1 } );
 	const outerMat = toon( { colorNode: snowNode( texture( coarseC, uvCoarse( positionWorld.xz ) ).rgb.mul( surface( texture( coarseC, uvCoarse( positionWorld.xz ) ).a ) ) ), rimStrength: 0.1 } );
-	const sub = ( g, i0, j0, n ) => { // ( n + 3 )² heights around vertex ( i0, j0 ), clamped at the grid's edges
-
-		const S = n + 3, out = new Float32Array( S * S ), c = g.cols;
-		for ( let j = 0; j < S; j ++ ) for ( let i = 0; i < S; i ++ ) {
-
-			const gi = Math.min( c - 1, Math.max( 0, i0 + i - 1 ) ), gj = Math.min( c - 1, Math.max( 0, j0 + j - 1 ) );
-			out[ j * S + i ] = g.h[ gj * c + gi ];
-
-		}
-
-		return out;
-
-	};
-
-	const tileJobs = [];
-	const addTile = ( g, ti, tj, mat, skirt ) => {
-
-		const n = TILE, s = g.spacing;
-		const hs = sub( g, ti * n, tj * n, n );
-		tileJobs.push( pool.run( { type: 'tile', n, spacing: s, hs, skirt }, [ hs.buffer ] ).then( ( r ) => {
-
-			const geo = new THREE.BufferGeometry();
-			geo.setAttribute( 'position', new THREE.BufferAttribute( r.P, 3 ) );
-			geo.setAttribute( 'normal', new THREE.BufferAttribute( r.N, 3 ) );
-			geo.setIndex( new THREE.BufferAttribute( r.I, 1 ) );
-			geo.computeBoundingSphere(); geo.computeBoundingBox();
-			if ( pipeline?.isMeshletDrawingPipeline ) adoptClusters( pipeline, geo, r.raw );
-			const mesh = new THREE.Mesh( geo, mat );
-			mesh.position.set( g.x0 + ( ti + 0.5 ) * n * s, 0, g.z0 + ( tj + 0.5 ) * n * s );
-			mesh.receiveShadow = true;
-			mesh.castShadow = false; // (only tiles near the player: update())
-			mesh.matrixAutoUpdate = false; mesh.updateMatrix();
-			if ( g === fine ) innerTiles.push( mesh );
-			scene.add( mesh );
-			terrainTris += r.I.length / 3;
-			if ( ++ tilesDone % 64 === 0 ) say( 'building the ground', 0.55 + 0.45 * tilesDone / tileTotal );
-
-		} ) );
-
-	};
-
-	let terrainTris = 0, tilesDone = 0;
-	const innerTiles = [];
-	const TI = N / TILE, TO = ON / TILE, inner0 = ( OHALF - HALF ) / ( OCELL * TILE ), inner1 = inner0 + WORLD / ( OCELL * TILE );
-	// near the spawn first: those are the ones seen at once
-	const order = [];
-	for ( let tj = 0; tj < TI; tj ++ ) for ( let ti = 0; ti < TI; ti ++ ) order.push( [ ti, tj, Math.hypot( ti - TI / 2, tj - TI / 2 ) ] );
-	order.sort( ( a, b ) => a[ 2 ] - b[ 2 ] );
-	// the ground: streamed (terrain-stream.js: tiles at the detail their distance needs, built as the camera moves;
-	// the workers stay for it), or (stream=0) every tile of both grids at its full detail, built now
+	// the ground, streamed (terrain-stream.js: tiles at the detail their distance needs, built as the camera moves; the
+	// workers work out the walkable world's heights themselves). First the grid's tiles and the window round the spawn
 	const SPAWN = { x: 1.5, z: 14, yaw: 0 };
-	let terrain = null;
-	if ( stream ) {
-
-		terrain = createTerrainStream( { scene, pool, fine, coarse, tile: TILE, half: HALF, ohalf: OHALF, innerMat, outerMat, pipeline, heightAt } );
-		await terrain.ready( SPAWN.x, SPAWN.z, null, ( f ) => say( 'building the ground', 0.55 + 0.45 * f ) );
-
-	} else {
-
-		for ( const [ ti, tj ] of order ) addTile( fine, ti, tj, innerMat, 16 );
-		for ( let tj = 0; tj < TO; tj ++ ) for ( let ti = 0; ti < TO; ti ++ ) if ( ! ( ti >= inner0 && ti < inner1 && tj >= inner0 && tj < inner1 ) ) addTile( coarse, ti, tj, outerMat, 80 );
-
-	}
-	const tileTotal = tileJobs.length;
-	await Promise.all( tileJobs );
-	if ( ! terrain ) pool.close();
+	await prefetch( SPAWN.x, SPAWN.z, 700 );
+	await moveNear( SPAWN.x, SPAWN.z, true );
+	const terrain = createTerrainStream( { scene, pool, fine: { spacing: cell, x0: - HALF, z0: - HALF, cols: V, half: HALF }, coarse, tile: TILE, half: HALF, ohalf: OHALF, innerMat, outerMat, pipeline, heightAt } );
+	await terrain.ready( SPAWN.x, SPAWN.z, null, ( f ) => say( 'building the ground', 0.55 + 0.45 * f ) );
 	const tTiles = performance.now() - t0 - tGrid;
 
 	// ---- water (after Breath of the Wild's): one plane at the sea level, over everything.
@@ -644,7 +676,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	const skyRef = mix( skyHorizonUniform, skyZenithUniform, pow( max( wR.y, 0 ), 0.5 ) );
 	// the lakebed through the water
 	const bp = wxz.add( wN.xz.mul( min( depth, 3 ).mul( 1.2 ) ) );
-	const bedC = select( max( abs( bp.x ), abs( bp.y ) ).lessThan( HALF - cell ), texture( fineC, uvFine( bp ) ).rgb, texture( coarseC, uvCoarse( bp ) ).rgb );
+	const bedC = select( max( abs( bp.x ), abs( bp.y ) ).lessThan( HALF - cell ), groundAt( bp ).rgb, texture( coarseC, uvCoarse( bp ) ).rgb );
 	const lit = terrainSun().mul( cloudShade() );
 	const caustic = smoothstep( 0.42, 0.75, mx_worley_noise_float( vec3( bp.mul( 0.5 ), wt.mul( 0.4 ) ) ) ).mul( 0.55 ).mul( lit ).mul( float( 1 ).sub( smoothstep( 0.5, 3, depth ) ) );
 	const bed = bedC.mul( caustic.add( 0.85 ) ).mul( vec3( - 0.65, - 0.2, - 0.12 ).mul( depth ).exp() );
@@ -678,7 +710,6 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	// ---- trees, cacti, rocks: jittered grids over the inner world, thinned by the biome weights (scanned below, after
 	// the bridges: nothing grows on them). The colliders of what's placed once (lanterns; the camp's, game.js) kept
 	// here until the scatter's index takes them
-	const noise = createNoise3( seed + 17 );
 	const statics = [];
 
 	// ---- the pack's props: stone lanterns now and then in the meadows near the forests (sometimes a pair), and
@@ -707,49 +738,13 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	};
 	if ( pack ) {
 
-		const lr = mulberry32( seed + 501 );
-		const flat = ( x, z, d ) => Math.abs( heightAt( x + d, z ) - heightAt( x - d, z ) ) + Math.abs( heightAt( x, z + d ) - heightAt( x, z - d ) );
-		for ( let gz = - HALF + 40; gz < HALF - 40; gz += 56 ) for ( let gx = - HALF + 40; gx < HALF - 40; gx += 56 ) {
+		// (found by the scan's workers, scan.js: the lanterns; each cell's best crossing, in the scan's order — a
+		// bridge where none stands within 400 m yet)
+		for ( const r of scan ) for ( let k = 0; k < r.lanterns.length; k += 5 ) lanterns.push( { x: r.lanterns[ k ], y: r.lanterns[ k + 1 ], z: r.lanterns[ k + 2 ], s: r.lanterns[ k + 3 ], rot: r.lanterns[ k + 4 ] } );
+		for ( const [ x, z, a, span, md, y ] of scan.flatMap( ( r ) => r.bridges ) ) {
 
-			const x = gx + ( lr() - 0.5 ) * 40, z = gz + ( lr() - 0.5 ) * 40, tr = bioAt( x, z, 1 ), gr = bioAt( x, z, 2 );
-			if ( lr() > 0.07 * gr * ( tr > 0.12 && tr < 0.7 ? 1.6 : 0.3 ) ) continue;
-			const y = heightAt( x, z );
-			if ( y < SEA + 2 || flat( x, z, 1 ) > 0.5 || ! kept( x, z, 3 ) || Math.hypot( x, z - 6 ) < 20 ) continue;
-			const rot = lr() * Math.PI * 2;
-			lanterns.push( { x, y, z, s: 0.9 + lr() * 0.25, rot } );
-			statics.push( [ x, z, 0.5 ] );
-			if ( lr() < 0.4 ) {
-
-				const x2 = x + Math.cos( rot ) * 3.2, z2 = z + Math.sin( rot ) * 3.2;
-				if ( flat( x2, z2, 1 ) < 0.5 ) { lanterns.push( { x: x2, y: heightAt( x2, z2 ), z: z2, s: 0.9 + lr() * 0.25, rot: rot + 0.3 } ); statics.push( [ x2, z2, 0.5 ] ); }
-
-			}
-
-		}
-
-		const br = mulberry32( seed + 733 );
-		for ( let gz = - HALF + 30; gz < HALF - 30; gz += 36 ) for ( let gx = - HALF + 30; gx < HALF - 30; gx += 36 ) {
-
-			const x = gx + ( br() - 0.5 ) * 30, z = gz + ( br() - 0.5 ) * 30;
-			if ( heightAt( x, z ) > SEA - 0.4 || ! kept( x, z, 10 ) ) continue;
-			let best = null;
-			for ( let k = 0; k < 8; k ++ ) {
-
-				const a = k / 8 * Math.PI, dx = Math.cos( a ), dz = Math.sin( a );
-				const bank = ( sg ) => { for ( let t = 0.5; t < 55; t += 0.5 ) { const h = heightAt( x + dx * t * sg, z + dz * t * sg ); if ( h > SEA + 0.35 ) return [ t, h ]; } return null; };
-				const b1 = bank( 1 ), b2 = bank( - 1 );
-				if ( ! b1 || ! b2 ) continue;
-				const span = b1[ 0 ] + b2[ 0 ];
-				if ( span < 6 || span > 90 || Math.abs( b1[ 1 ] - b2[ 1 ] ) > 3 ) continue;
-				// a neck, not a shoreline or an inlet's tip: water on both sides across the crossing, land on past both banks
-				const px = - dz, pz = dx, w = Math.max( 14, span * 0.6 );
-				if ( heightAt( x + px * w, z + pz * w ) > SEA - 0.2 || heightAt( x - px * w, z - pz * w ) > SEA - 0.2 ) continue;
-				if ( heightAt( x + dx * ( b1[ 0 ] + 8 ), z + dz * ( b1[ 0 ] + 8 ) ) < SEA + 0.3 || heightAt( x - dx * ( b2[ 0 ] + 8 ), z - dz * ( b2[ 0 ] + 8 ) ) < SEA + 0.3 ) continue;
-				if ( ! best || span < best.span ) best = { span, a, mid: ( b1[ 0 ] - b2[ 0 ] ) / 2, y: Math.min( b1[ 1 ], b2[ 1 ] ) };
-
-			}
-
-			if ( ! best || bridges.some( ( b ) => Math.hypot( b.x - x, b.z - z ) < 400 ) ) continue;
+			const best = { span, a, mid: md, y };
+			if ( bridges.some( ( b ) => Math.hypot( b.x - x, b.z - z ) < 400 ) ) continue;
 			const bx = x + Math.cos( best.a ) * best.mid, bz = z + Math.sin( best.a ) * best.mid;
 			const total = best.span + 4, n = Math.max( 1, Math.round( total / ( pack.bridgeSpan * 1.25 ) ) ), len = total / n / pack.bridgeSpan, hs = 1.3;
 			const dx = Math.cos( best.a ), dz = Math.sin( best.a ), rot = Math.PI / 2 - best.a, bd = pack.bridgeDeck;
@@ -788,45 +783,28 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	}
 
 	// what grows: each 7 m grid cell's own random numbers (cellRandom: the seed, the cell — so a chunk is the same
-	// whichever machine makes it, in whatever order), packed (scatter.js). type: 0 broadleaf, 1 conifer, 2 bush,
+	// whichever machine makes it, in whatever order), found by the scan's workers (scan.js), packed (scatter.js). type: 0 broadleaf, 1 conifer, 2 bush,
 	// 3 cactus; v: the variant (a bush's kind); fk: its kind in forest.js (255: none)
 	const nb = pack ? pack.trees.length : 4, nbush = pack ? pack.bushes.length : 0;
 	const fkOf = ( type, v ) => type === 0 ? v % nb : type === 1 ? nb + nbush + v % 2 : type === 2 && v < nbush ? nb + v : 255;
 	const PL = createPacked( { type: Uint8Array, v: Uint8Array, fk: Uint8Array, x: Float32Array, y: Float32Array, z: Float32Array, s: Float32Array, rot: Float32Array, hue: Float32Array } );
-	const cr = cellRandom( seed );
+	// (the scan's, scan.js: nothing on a bridge or its ramps; without the pack, no bushes)
 	const onDeck = ( x, z ) => decks.length && deckAt( x, z, 1.5 ) !== - Infinity;
-	const TS = 7, NTS = Math.ceil( ( 2 * HALF - 8 ) / TS );
-	for ( let j = 0; j < NTS; j ++ ) for ( let i = 0; i < NTS; i ++ ) {
+	for ( const r of scan ) {
 
-		const gx = - HALF + 4 + i * TS, gz = - HALF + 4 + j * TS, rnd = cr.at( 17, i, j );
-		const x = gx + ( rnd() - 0.5 ) * TS * 0.9, z = gz + ( rnd() - 0.5 ) * TS * 0.9, r = rnd(), r2 = rnd();
-		const tree = bioAt( x, z, 1 ), dry = bioAt( x, z, 0 );
-		if ( Math.hypot( x, z - 6 ) < 26 || ! kept( x, z, 4 ) || onDeck( x, z ) ) continue;
-		const s1 = rnd(), rot = rnd() * Math.PI * 2, hue = rnd(), v = Math.floor( rnd() * 256 );
-		if ( r < tree * 0.92 ) {
+		const a = r.plants;
+		for ( let k = 0; k < a.length; k += 9 ) {
 
-			const y = heightAt( x, z );
-			const coniferP = THREE.MathUtils.smoothstep( y, 70, 200 ) * 0.9 + ( noise( x / 260, 1.1, z / 260 ) > 0.15 ? 0.45 : 0.05 );
-			const type = r2 < coniferP ? 1 : 0;
-			PL.push( type, v, fkOf( type, v ), x, y, z, 0.75 + s1 * 0.6, rot, hue );
-
-		} else if ( pack && dry < 0.4 && r < tree * 1.12 + 0.03 * bioAt( x, z, 2 ) ) {
-
-			// bushes (the pack's): along the forests' edges and under them, a few out in the meadows
-			const y = heightAt( x, z );
-			if ( y < SEA + 1.5 ) continue;
-			const kind = r2 < 0.55 ? 0 : 1;
-			PL.push( 2, kind, fkOf( 2, kind ), x, y, z, 0.75 + s1 * 0.55, rot, hue );
-
-		} else if ( dry > 0.5 && r > 1 - dry * 0.035 ) {
-
-			const y = heightAt( x, z );
-			if ( y < SEA + 2 ) continue;
-			PL.push( 3, v, 255, x, y, z, 0.7 + s1 * 0.7, rot, hue );
+			const type = a[ k ], v = a[ k + 1 ], x = a[ k + 3 ], z = a[ k + 5 ];
+			if ( ( type === 2 && ! pack ) || onDeck( x, z ) ) continue;
+			PL.push( type, v, fkOf( type, v ), x, a[ k + 4 ], z, a[ k + 6 ], a[ k + 7 ], a[ k + 8 ] );
 
 		}
+		r.plants = null;
 
 	}
+	if ( decks.length ) { let n = 0; for ( const l of lanterns ) if ( ! onDeck( l.x, l.z ) ) lanterns[ n ++ ] = l; lanterns.length = n; }
+	for ( const l of lanterns ) statics.push( [ l.x, l.z, 0.5 ] );
 	const CH = 48; // m: the chunks (forest.js's ring: the same)
 	const C0 = Math.floor( - HALF / CH ), CN = Math.floor( HALF / CH ) - C0 + 1;
 	const chunkOf = ( x, z ) => Math.min( CN - 1, Math.max( 0, Math.floor( z / CH ) - C0 ) ) * CN + Math.min( CN - 1, Math.max( 0, Math.floor( x / CH ) - C0 ) );
@@ -976,25 +954,14 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	} else instanced( cactusGeometry(), cactusM, cactiOf( () => true ), ( t ) => at( t, - 0.2, 1 ), cactusColors );
 
 	// ---- rocks and boulders: more in the mountains and the dry country
-	// (packed as the plants: each 16 m cell its own random numbers; tile, idx: its mesh — a 1 km tile's, −1: the
-	// boulders' — and its place in it)
+	// (packed as the plants, from the scan: each 16 m cell its own random numbers; tile, idx: its mesh — a 1 km
+	// tile's, −1: the boulders' — and its place in it)
 	const RK = createPacked( { x: Float32Array, y: Float32Array, z: Float32Array, s: Float32Array, rot: Float32Array, hue: Float32Array, tile: Int16Array, idx: Int32Array } );
-	const NRS = Math.ceil( ( 2 * HALF - 8 ) / 16 );
-	for ( let j = 0; j < NRS; j ++ ) for ( let i = 0; i < NRS; i ++ ) {
-
-		const gx = - HALF + 4 + i * 16, gz = - HALF + 4 + j * 16, rnd = cr.at( 29, i, j );
-		const x = gx + ( rnd() - 0.5 ) * 15, z = gz + ( rnd() - 0.5 ) * 15, r = rnd(), rocky = bioAt( x, z, 3 ), s1 = rnd(), rot = rnd() * Math.PI * 2, hue = rnd();
-		if ( r > 0.05 + rocky * 0.45 || Math.hypot( x, z - 6 ) < 14 || ! kept( x, z, 3 ) ) continue;
-		const s = 0.4 + Math.pow( s1, 3 ) * ( 2.4 + rocky * 5 );
-		const y = heightAt( x, z );
-		if ( y < SEA - 1 ) continue;
-		RK.push( x, y, z, s, rot, hue, - 1, 0 );
-
-	}
+	for ( const r of scan ) { const a = r.rocks; for ( let k = 0; k < a.length; k += 6 ) RK.push( a[ k ], a[ k + 1 ], a[ k + 2 ], a[ k + 3 ], a[ k + 4 ], a[ k + 5 ], - 1, 0 ); r.rocks = null; }
 	RK.sortBy( CN * CN, chunkOf );
 	const rockAt = ( r ) => ( { x: RK.x[ r ], y: RK.y[ r ], z: RK.z[ r ], s: RK.s[ r ], rot: RK.rot[ r ], hue: RK.hue[ r ] } );
 
-	const rockG = blob( 1, 2, noise, 3.3, 0.32 );
+	const rockG = blob( 1, 2, createNoise3( seed + 17 ), 3.3, 0.32 );
 	const moss = smoothstep( 0.35, 0.75, normalWorld.y );
 	const rockDetail = tex ? detailMul( triplanar( tex.rock, positionWorld, normalWorld, 1 / 1.8 ), 0.8 ) : float( 1 );
 	const rockM = toon( { colorNode: snowNode( mix( color( 0x9a978c ), color( 0x7aa344 ), moss.mul( 0.8 ).mul( float( 1 ).sub( smoothstep( SNOW - 120, SNOW - 30, positionWorld.y ) ) ) ).mul( rockDetail ) ), rimStrength: 0.25 } ); // (no moss up high; snow above the snow line)
@@ -1093,7 +1060,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	// colour from the field under the blade's ROOT: the pixel's place less the wind's push (else the colour slides
 	// along the blade as it sways — the field's 2 m mottle washing over the grass)
 	const root = grassWind ? positionWorld.xz.sub( SWAY.mul( grassSway( positionWorld.xz ) ).mul( bend ) ) : positionWorld.xz;
-	const field = fieldColor( texture( fineC, uvFine( root ) ).rgb, root );
+	const field = fieldColor( groundAt( root ).rgb, root );
 	const grassColor = mix( field.mul( 0.62 ), field.mul( 1.18 ), pow( fy, 1.3 ) );
 	// (the eye as a plain uniform: the pipeline also evaluates positionNode in its culling pass, which has no camera)
 	const uEye = uniform( new THREE.Vector3() );
@@ -1305,7 +1272,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		moveCover( pos ); lap( 'cover' );
 		forest.update( pos, 68, viewHeight ); lap( 'trees' ); // (the trees' ring and impostors: every frame, it returns early)
 		// (the ground's tiles and the rocks shown: when the camera has moved 4 m, or a quarter of a second on)
-		if ( Math.abs( pos.x - terrainAt.x ) + Math.abs( pos.y - terrainAt.y ) + Math.abs( pos.z - terrainAt.z ) > 4 || now - terrainAt.t > 250 ) { terrain?.update( pos ); showRocks( pos ); scatter.sweep( pos.x, pos.z, treeRing + 3 ); terrainAt.x = pos.x; terrainAt.y = pos.y; terrainAt.z = pos.z; terrainAt.t = now; }
+		if ( Math.abs( pos.x - terrainAt.x ) + Math.abs( pos.y - terrainAt.y ) + Math.abs( pos.z - terrainAt.z ) > 4 || now - terrainAt.t > 250 ) { terrain?.update( pos ); showRocks( pos ); scatter.sweep( pos.x, pos.z, treeRing + 3 ); prefetch( pos.x, pos.z, 700 ); moveNear( pos.x, pos.z ); terrainAt.x = pos.x; terrainAt.y = pos.y; terrainAt.z = pos.z; terrainAt.t = now; }
 		lap( 'terrain' );
 		const cx = Math.floor( pos.x / GCH ), cz = Math.floor( pos.z / GCH ), key = cx + ',' + cz;
 		if ( key === lastChunk ) return;
@@ -1324,9 +1291,6 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		}
 		lap( 'grass chunks' );
 
-		// terrain shadow casters: only tiles the 70 m shadow map can reach. Every object costs the renderer and the
-		// pipeline a few µs a frame per pass (≈ 4 µs per tile: the reason the tiles are 256 m, not 128 m)
-		for ( const t of innerTiles ) t.castShadow = Math.hypot( t.position.x - pos.x, t.position.z - pos.z ) < 400;
 		// each set's chunks: those within its ring of the player's chunk. Only the slots that changed (filled with a new
 		// chunk, or in or out of the set's ring) are written and uploaded: a step across a chunk changes a row or two
 		for ( const set of grassSets ) {
@@ -1486,9 +1450,12 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		scene, sun, time, treeMeshes, forest,
 		// (for the menu's benchmark)
 		wind: { strength: windStrength, phase: windPhase },
-		parts: { rocks: rockMeshes, grass: grassSets.map( ( s ) => s.mesh ), flowers: flowerSets }, heightAt, height: heightAt, deckAt, bioAt, half: HALF, size: WORLD, outer: OUTER, cell, update,
+		parts: { rocks: rockMeshes, grass: grassSets.map( ( s ) => s.mesh ), flowers: flowerSets }, heightAt, height: heightAt, farHeightAt, deckAt, bioAt, half: HALF, size: WORLD, outer: OUTER, cell, update,
 		updateTerrainShadow, terrainShadowNode, 
 		spawn: SPAWN, terrain, updateMs,
+		/** the grid's tiles round ( x, z ) made ahead of time (another player: what the world's run there needs) */
+		prefetchAround: ( x, z, r = 300 ) => { if ( Math.abs( x ) < HALF && Math.abs( z ) < HALF ) prefetch( x, z, r ); },
+		grid: G.stats, // (the grid's tiles: made here, put from the workers, cached, dropped)
 		get tufts() { return tuftsShown; },
 		/** a clearing in the grass (i: 0–3), r m round (x, z); r 0: none */
 		clearGrass: ( i, x, z, r ) => grassClears[ i ]?.value.set( x, z, r ),
@@ -1496,9 +1463,9 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		partGrass: ( i, x0, z0, x1, z1, r ) => { const L = grassLines[ i ]; if ( L ) { L.ab.value.set( x0, z0, x1, z1 ); L.r.value = r; } },
 		/** ground covered (what's built): no grass or flowers there. rects: [ { x, z, rot, hx, hz } ] (rot: as three's rotation.y) */
 		coverGrass: ( rects ) => { cover = rects; if ( coverAt ) moveCover( { x: coverAt[ 0 ], z: coverAt[ 1 ] }, true ); },
-		maps: { fine, coarse }, // (the grids: the map, map.js)
+		maps: { fine: mid, coarse }, // (the grids: the map, map.js — the walkable world's every MID m)
 		trees: { broadleaf: treesOf( 0 ), conifer: treesOf( 1 ) }, // (where each tree stands, x, z, s: the map draws them)
-		counts: { broadleaf: typeCount[ 0 ], conifer: typeCount[ 1 ], cacti: typeCount[ 3 ], bushes: typeCount[ 2 ], rocks: RK.n, tiles: terrain ? terrain.stats.built : tileTotal, get terrainTris() { return terrain ? terrain.stats.tris : terrainTris; }, gridMs: tGrid, tilesMs: tTiles, ms: performance.now() - t0 }
+		counts: { broadleaf: typeCount[ 0 ], conifer: typeCount[ 1 ], cacti: typeCount[ 3 ], bushes: typeCount[ 2 ], rocks: RK.n, tiles: terrain.stats.built, get terrainTris() { return terrain.stats.tris; }, gridMs: tGrid, tilesMs: tTiles, ms: performance.now() - t0 }
 	};
 
 }

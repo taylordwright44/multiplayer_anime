@@ -220,7 +220,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	loading( 'generating the world', 0 );
 	await new Promise( ( r ) => setTimeout( r, 0 ) );
 	const t0 = performance.now();
-	const world = await createWorld( { seed, stream: q.get( 'stream' ) !== '0', cell: cfg.cell, grassLevel: cfg.grass, grassWind: cfg.wind, grassThin: q.has( 'thin' ) ? num( 'thin', 10 ) : null, treeRing: cfg.treeRing, treeTile: num( 'treeTile', 0 ), impostors: cfg.impostors, bushShadows: ( q.get( 'bushShadows' ) ?? ( touch ? '0' : '1' ) ) === '1', canopyGrass: num( 'canopyGrass', touch ? 0.65 : 0.45 ), viewHeight: cfg.height, pipeline, renderer, onProgress: ( t, f ) => loading( t, f == null ? null : f * 0.8 ) } );
+	const world = await createWorld( { seed, cell: cfg.cell, grassLevel: cfg.grass, grassWind: cfg.wind, grassThin: q.has( 'thin' ) ? num( 'thin', 10 ) : null, treeRing: cfg.treeRing, treeTile: num( 'treeTile', 0 ), impostors: cfg.impostors, bushShadows: ( q.get( 'bushShadows' ) ?? ( touch ? '0' : '1' ) ) === '1', canopyGrass: num( 'canopyGrass', touch ? 0.65 : 0.45 ), viewHeight: cfg.height, pipeline, renderer, onProgress: ( t, f ) => loading( t, f == null ? null : f * 0.8 ) } );
 	const buildMs = performance.now() - t0;
 	const { scene, sun } = world;
 	// the camp at the spawn: a tent, a campfire, a climbing wall (camp.js: the wall is ground — world.heightAt wraps it —
@@ -924,7 +924,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 			const x = eye.x + dx * t, z = eye.z + dz * t;
 			if ( Math.max( Math.abs( x ), Math.abs( z ) ) > world.outer / 2 ) break;
-			slope = Math.max( slope, ( world.heightAt( x, z ) - eye.y ) / t );
+			slope = Math.max( slope, ( world.farHeightAt( x, z ) - eye.y ) / t ); // (the rougher grids: no tiles made for it)
 
 		}
 
@@ -3788,6 +3788,8 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 		world.updateTerrainShadow( renderer );
 		mark( 'frame: terrain shadow' );
 		world.update( camera.position );
+		// (the ground's grid round the other players too, each second: whoever runs the world steps their physics and paths)
+		if ( ( frameNo = ( frameNo + 1 ) % 60 ) === 0 ) for ( const [ , p ] of coop?.players ?? [] ) if ( p.pose && ! p.left ) world.prefetchAround( p.pose.x, p.pose.z );
 		mark( 'frame: world.update (tiles, trees)' );
 
 		if ( heroLight && hero ) heroLight.update( hero.object.getWorldPosition( tmp ).setY( hero.object.position.y + hero.eyeHeight * 0.55 ) );
@@ -3874,6 +3876,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 
 	};
 	const gpuText = () => ( gpuTimed ? `   GPU ${ gpuMs.toFixed( 1 ) } ms` : '   GPU –' );
+	let frameNo = 0;
 	const loop = () => {
 
 		if ( window.__pauseLoop ) { requestAnimationFrame( loop ); return; } // (tests drive frame() themselves)

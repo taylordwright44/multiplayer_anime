@@ -1,12 +1,17 @@
 // Generation worker (world.js runs one per core):
-//   band  heights, ground colours and biome weights of rows j0 … j1 of a grid
-//   tile  a terrain tile's mesh (grid + skirts) and its meshlets — createMeshlets() (meshoptimizer: clusters and the
+//   band  heights, ground colours and biome weights of rows j0 … j1 of a grid (the far lands')
+//   grid  a tile of the walkable world's grid (grid.js), for the page's cache
+//   scan  what grows and stands in a band of the walkable world (scan.js), from the grid worked out here
+//   tile  given heights ( hs ), or the walkable world's own ( inner: worked out here, every step cells from x0, z0):
+//         a terrain tile's mesh (grid + skirts) and its meshlets — createMeshlets() (meshoptimizer: clusters and the
 //         chain of simplified levels) is the slow part of loading a big world; it runs here, in parallel, instead of on
 //         the page one geometry per frame. The page hands the result to the pipeline (meshlet-adopt.js)
 
 import * as THREE from 'three/webgpu';
 import { createMeshlets, ready } from 'three/addons/utils/MeshletGeometryUtils.js';
 import { createTerrain } from './terrain-gen.js';
+import { gridBlock, createGridCache, GT } from './grid.js';
+import { scanBand } from './scan.js';
 
 let T = null;
 
@@ -21,11 +26,23 @@ self.onmessage = async ( e ) => {
 
 	} else if ( msg.type === 'band' ) {
 
-		const r = band( msg );
+		const r = gridBlock( T, msg.x0, msg.z0 + msg.j0 * msg.spacing, msg.spacing, msg.cols, msg.j1 - msg.j0 + 1 );
 		self.postMessage( { type: 'band', id: msg.id, ...r }, [ r.h.buffer, r.rgba.buffer, r.bio.buffer ] );
+
+	} else if ( msg.type === 'grid' ) {
+
+		const r = gridBlock( T, - msg.half + msg.ti * GT * msg.cell, - msg.half + msg.tj * GT * msg.cell, msg.cell, GT + 1, GT + 1 );
+		self.postMessage( { type: 'grid', id: msg.id, ti: msg.ti, tj: msg.tj, ...r }, [ r.h.buffer, r.rgba.buffer, r.bio.buffer ] );
+
+	} else if ( msg.type === 'scan' ) {
+
+		const G = createGridCache( T, { half: msg.half, cell: msg.cell, max: 1200 } );
+		const r = scanBand( { G, seed: msg.seed, half: msg.half, cell: msg.cell, keepOut: msg.keepOut, pack: msg.pack, z0: msg.z0, z1: msg.z1, mid: msg.mid } );
+		self.postMessage( { type: 'scan', id: msg.id, ...r, made: G.stats.made }, [ r.plants.buffer, r.rocks.buffer, r.lanterns.buffer, r.mid.h.buffer, r.mid.rgba.buffer, r.mid.bio.buffer ] );
 
 	} else if ( msg.type === 'tile' ) {
 
+		if ( msg.inner ) msg.hs = innerHeights( msg );
 		const r = tile( msg );
 		self.postMessage( { type: 'tile', id: msg.id, ...r }, r.transfer );
 
@@ -33,38 +50,19 @@ self.onmessage = async ( e ) => {
 
 };
 
-function band( { x0, z0, spacing, cols, j0, j1 } ) {
+// an inner tile's ( n + 3 )² heights: vertices every step cells from vertex ( i0, j0 ) with a border of one, clamped at
+// the walkable world's edges (as its grid: N cells a side)
+function innerHeights( { n, i0, j0, step, half, cell } ) {
 
-	const rows = j1 - j0 + 1;
-	// heights with a one-vertex border (slopes by central differences)
-	const W = cols + 2, Hh = new Float32Array( W * ( rows + 2 ) );
-	const F = new Array( rows * cols );
-	for ( let j = - 1; j <= rows; j ++ ) for ( let i = - 1; i <= cols; i ++ ) {
+	const S = n + 3, out = new Float32Array( S * S ), N = Math.round( 2 * half / cell );
+	for ( let j = 0; j < S; j ++ ) for ( let i = 0; i < S; i ++ ) {
 
-		const x = x0 + i * spacing, z = z0 + ( j0 + j ) * spacing;
-		const f = T.fields( x, z );
-		Hh[ ( j + 1 ) * W + i + 1 ] = T.height( x, z, f );
-		if ( j >= 0 && j < rows && i >= 0 && i < cols ) F[ j * cols + i ] = f;
+		const gi = Math.min( N, Math.max( 0, i0 + ( i - 1 ) * step ) ), gj = Math.min( N, Math.max( 0, j0 + ( j - 1 ) * step ) );
+		const x = - half + gi * cell, z = - half + gj * cell;
+		out[ j * S + i ] = T.height( x, z, T.fields( x, z ) );
 
 	}
-
-	const h = new Float32Array( rows * cols ), rgba = new Uint8Array( rows * cols * 4 ), bio = new Uint8Array( rows * cols * 4 );
-	for ( let j = 0; j < rows; j ++ ) for ( let i = 0; i < cols; i ++ ) {
-
-		const k = ( j + 1 ) * W + i + 1;
-		const y = Hh[ k ];
-		const gx = ( Hh[ k + 1 ] - Hh[ k - 1 ] ) / ( 2 * spacing ), gz = ( Hh[ k + W ] - Hh[ k - W ] ) / ( 2 * spacing );
-		const o = j * cols + i;
-		h[ o ] = y;
-		const b = T.biome( x0 + i * spacing, z0 + ( j0 + j ) * spacing, y, Math.hypot( gx, gz ), F[ o ] );
-		for ( let c = 0; c < 3; c ++ ) rgba[ o * 4 + c ] = Math.max( 0, Math.min( 255, Math.round( b.c[ c ] * 255 ) ) );
-		rgba[ o * 4 + 3 ] = Math.round( 127.5 * ( 1 + b.sand - b.rock ) ); // (detail textures: > ½ sand, < ½ rock)
-		bio[ o * 4 ] = Math.round( b.dry * 255 ); bio[ o * 4 + 1 ] = Math.round( b.tree * 255 );
-		bio[ o * 4 + 2 ] = Math.round( b.grass * 255 ); bio[ o * 4 + 3 ] = Math.round( b.rocky * 255 );
-
-	}
-
-	return { h, rgba, bio };
+	return out;
 
 }
 
