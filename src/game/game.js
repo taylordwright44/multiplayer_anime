@@ -916,7 +916,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	window.env = env;
 
 	// is the sun / moon above the hills, seen from the eye? The steepest terrain slope along its compass direction
-	// (out to the map's edge, where hills ring it 30 m high) against its elevation; soft over its disc (~0.03 rad).
+	// (out to the map's edge, past the sea round the island) against its elevation; soft over its disc (~0.03 rad).
 	// The shadow map covers 70 m around the player only: without this, a sun set behind the far ridge still lit the
 	// valley, and its halo over the ridge still drew shafts ('light through the land')
 	const bodyVisible = ( dir, eye ) => {
@@ -1002,6 +1002,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		// its direction), punches (left click: s since it began, which fist), a block (right button held)
 		act: { crouch: false, crouchToggle: false, roll: 0, rollT: 0.62, rx: 0, rz: 0, punch: - 1, punchT: 0.36, side: 1, block: false, stun: 0,
 			weapon: 'fists', combo: 0, strike: - 1, hit: - 1, lastAttack: - 9, plunge: - 1, plRate: 0, plState: null, plT: null, slam: 0, climb: 0, climbPitch: 0, climbT: 0, down: 0, downT: 0, dieV: 0, sit: 0, sitT: 0, sleep: 0, aim: false, at: null, skill: '', sat: null, blink: 0, tk: 0, orb: 0 }, airT: 0, climb: null, peakY: null };
+	const EDGE_CURRENT = 150; // (m: the sea's current at the world's edge — the move step)
 	// swimming: in water deeper than this (m), she floats there (her feet this far down), not wading
 	const SWIM_DEPTH = 1.3;
 	const STUN = 1.0; // (s: after a hard landing)
@@ -1251,6 +1252,15 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		// a shove (shove.js): on top of her own moves, easing off
 		const sh = shoveStep( dt, mx, mz );
 		mx += sh.x; mz += sh.z;
+		// the sea round the world: over its last EDGE_CURRENT m a current sets back toward the island, stronger than
+		// she can swim at the edge itself — turned back, not stopped by a wall (flying: the edge as before)
+		if ( ! player.fly ) {
+
+			const from = world.half - EDGE_CURRENT, push = 6 * dt;
+			const kx = THREE.MathUtils.smoothstep( Math.abs( player.x ), from, world.half - 4 ), kz = THREE.MathUtils.smoothstep( Math.abs( player.z ), from, world.half - 4 );
+			mx -= Math.sign( player.x ) * kx * push; mz -= Math.sign( player.z ) * kz * push;
+
+		}
 		// steep ground (the terrain's own, not a bridge or a crate: the controller doesn't hold the terrain, game.js
 		// keeps her on it): slower up it past ~25°, no way up past ~50° (the uphill part of her step taken away; across
 		// it is fine), and past ~52° she slides back down. Also just after a jump, so she can't hop up a cliff

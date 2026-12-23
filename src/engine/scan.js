@@ -1,12 +1,11 @@
 // What grows and stands in a band of the walkable world (rows z0 ≤ z < z1 of each scatter grid), worked out in a
 // generation worker (gen-worker.js 'scan') from the grid there (grid.js): trees, bushes and cacti (7 m cells), rocks
-// (16 m), stone lanterns (56 m) and the places a bridge could go (36 m: world.js picks them, in order, and drops what
-// stands on one). Every cell draws its own random numbers (scatter.js cellRandom), so a band comes out the same
+// (16 m) and stone lanterns (56 m); the bridges are the rivers' (rivers.js). Every cell draws its own random numbers (scatter.js cellRandom), so a band comes out the same
 // whichever worker makes it — and every machine makes the same world.
 //
 // plants: 9 numbers each — type (0 broadleaf, 1 conifer, 2 bush, 3 cactus), v (variant; a bush's kind), fk (its kind
 // in forest.js, 255: none), x, y, z, s, rot, hue. rocks: 6 — x, y, z, s, rot, hue. lanterns: 5 — x, y, z, s, rot.
-// bridges: [ x, z, a, span, mid, y ] each (the narrowest crossing found from that cell). mid: the band's rows of
+// bridges: none now (kept for the message's shape). mid: the band's rows of
 // the coarser whole-world grid (h, rgba, bio at every `mid` m).
 
 import { cellRandom } from './scatter.js';
@@ -109,35 +108,6 @@ export function scanBand( { G, seed, half, cell, keepOut = [], pack = null, z0, 
 					if ( flat( x2, z2, 1 ) < 0.5 ) lanterns.push( x2, heightAt( x2, z2 ), z2, s2, rot + 0.3 );
 
 				}
-
-			}
-
-		}
-		{
-
-			const NB = Math.ceil( ( 2 * half - 60 ) / 36 ), [ ja, jb ] = rows( - half + 30, 36, half - 30 );
-			for ( let j = ja; j < jb; j ++ ) for ( let i = 0; i < NB; i ++ ) {
-
-				const gx = - half + 30 + i * 36, gz = - half + 30 + j * 36, br = cr.at( 733, i, j );
-				const x = gx + ( br() - 0.5 ) * 30, z = gz + ( br() - 0.5 ) * 30;
-				if ( heightAt( x, z ) > SEA - 0.4 || ! kept( x, z, 10 ) ) continue;
-				let best = null;
-				for ( let k = 0; k < 8; k ++ ) {
-
-					const a = k / 8 * Math.PI, dx = Math.cos( a ), dz = Math.sin( a );
-					const bank = ( sg ) => { for ( let t = 0.5; t < 55; t += 0.5 ) { const h = heightAt( x + dx * t * sg, z + dz * t * sg ); if ( h > SEA + 0.35 ) return [ t, h ]; } return null; };
-					const b1 = bank( 1 ), b2 = bank( - 1 );
-					if ( ! b1 || ! b2 ) continue;
-					const span = b1[ 0 ] + b2[ 0 ];
-					if ( span < 6 || span > 90 || Math.abs( b1[ 1 ] - b2[ 1 ] ) > 3 ) continue;
-					// a neck, not a shoreline or an inlet's tip: water on both sides across the crossing, land on past both banks
-					const px = - dz, pz = dx, w = Math.max( 14, span * 0.6 );
-					if ( heightAt( x + px * w, z + pz * w ) > SEA - 0.2 || heightAt( x - px * w, z - pz * w ) > SEA - 0.2 ) continue;
-					if ( heightAt( x + dx * ( b1[ 0 ] + 8 ), z + dz * ( b1[ 0 ] + 8 ) ) < SEA + 0.3 || heightAt( x - dx * ( b2[ 0 ] + 8 ), z - dz * ( b2[ 0 ] + 8 ) ) < SEA + 0.3 ) continue;
-					if ( ! best || span < best.span ) best = { span, a, mid: ( b1[ 0 ] - b2[ 0 ] ) / 2, y: Math.min( b1[ 1 ], b2[ 1 ] ) };
-
-				}
-				if ( best ) bridges.push( [ x, z, best.a, best.span, best.mid, best.y ] );
 
 			}
 

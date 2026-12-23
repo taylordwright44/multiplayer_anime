@@ -20,7 +20,7 @@ self.onmessage = async ( e ) => {
 	const msg = e.data;
 	if ( msg.type === 'init' ) {
 
-		T = createTerrain( msg.seed );
+		T = createTerrain( msg.seed, msg.half ); // (the world's size: where the land ends in the sea)
 		await ready;
 		self.postMessage( { type: 'ready' } );
 

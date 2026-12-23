@@ -10,7 +10,7 @@
 
 import * as THREE from 'three/webgpu';
 import { MeshToonNodeMaterial } from 'three/webgpu';
-import { fract, clamp, mod, normalGeometry, cameraViewMatrix, normalize, mx_noise_vec3, mx_worley_noise_float, reflect, min, varying, mrt, dFdx, dFdy, log2, vec4, Fn, texture, screenUV, length, distance, mx_noise_float, cameraPosition, diffuseColor, uv, positionWorld, uniform, positionLocal, positionGeometry, normalView, normalWorld, positionViewDirection, vec2, vec3, float, sin, cos, smoothstep, mix, max, dot, pow, color, select, abs, inverseSqrt, exp } from 'three/tsl';
+import { If, fract, clamp, mod, normalGeometry, cameraViewMatrix, normalize, mx_noise_vec3, mx_worley_noise_float, reflect, min, varying, mrt, dFdx, dFdy, log2, vec4, Fn, texture, screenUV, length, distance, mx_noise_float, cameraPosition, diffuseColor, uv, positionWorld, uniform, positionLocal, positionGeometry, normalView, normalWorld, positionViewDirection, vec2, vec3, float, sin, cos, smoothstep, mix, max, dot, pow, color, select, abs, inverseSqrt, exp } from 'three/tsl';
 import { createNoise3, fbm, mulberry32 } from './lib/noise.js';
 import { broadleafTree, coniferTree } from './trees.js';
 import { loadPack, needleMask, pineTree } from './pack.js';
@@ -357,7 +357,7 @@ function workerPool( seed, count ) {
 
 		};
 
-		w.postMessage( { type: 'init', seed } );
+		w.postMessage( { type: 'init', seed, half: HALF } );
 
 	} ) ) );
 
@@ -473,7 +473,7 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 	// near the camera and the players ahead of time: prefetch) — not one grid of the whole world. Its whole is
 	// scanned once, in bands, by the workers: what grows and stands there (scan.js), and a coarser grid of it every
 	// MID m (the map, the far ground's colours, the hills' shadows)
-	const T = createTerrain( seed );
+	const T = createTerrain( seed, HALF );
 	const G = createGridCache( T, { half: HALF, cell } );
 	const MID = Math.max( 2 * cell, WORLD / 1024 ), MSTEP = MID / cell, MV = N / MSTEP + 1;
 	const mid = { h: new Float32Array( MV * MV ), rgba: new Uint8Array( MV * MV * 4 ), bio: new Uint8Array( MV * MV * 4 ), cols: MV, x0: - HALF, z0: - HALF, spacing: MID };
@@ -670,8 +670,53 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 	const wxz = positionWorld.xz, wt = windTime;
 	const depth = max( float( SEA ).sub( hAt( wxz ) ), 0 );
 	const wDist = length( cameraPosition.sub( positionWorld ) );
-	const rip = mx_noise_vec3( vec3( wxz.mul( 0.16 ).add( vec2( wt.mul( 0.05 ), wt.mul( 0.03 ) ) ), wt.mul( 0.1 ) ) ).xy.mul( 0.6 )
+	const still = mx_noise_vec3( vec3( wxz.mul( 0.16 ).add( vec2( wt.mul( 0.05 ), wt.mul( 0.03 ) ) ), wt.mul( 0.1 ) ) ).xy.mul( 0.6 )
 		.add( mx_noise_vec3( vec3( wxz.mul( 0.5 ).sub( vec2( wt.mul( 0.08 ), wt.mul( - 0.05 ) ) ), wt.mul( 0.22 ).add( 3 ) ) ).xy.mul( 0.35 ) );
+	// rivers flow (rivers.js's flow maps): ripples and flecks of foam carried downstream, and in a channel streaks
+	// drawn out along it — faster and white over the rapids (round the rocks and the caves' mouths). Out in the sea
+	// round a river's mouth the water's drawn into it (the north coast's) or spreads out of it (the south's). Each
+	// pattern slides along the flow and fades between two copies half a cycle apart (so it never stretches out)
+	const FLOW_N = Math.min( 2048, Math.max( 512, HALF / 4 ) ), flows = T.flowMap( FLOW_N );
+	const flowTex = dataTex( flows.dir, FLOW_N, THREE.RGBAFormat, THREE.UnsignedByteType, false );
+	const alongTex = new THREE.DataTexture( flows.along, FLOW_N, FLOW_N, THREE.RGFormat, THREE.FloatType );
+	alongTex.minFilter = alongTex.magFilter = THREE.LinearFilter; alongTex.needsUpdate = true;
+	const flowUV = wxz.add( HALF ).div( 2 * HALF / FLOW_N ).div( FLOW_N );
+	const fl = texture( flowTex, flowUV ), al = texture( alongTex, flowUV );
+	const fV = fl.rg.mul( 2 ).sub( 1 ), fK = min( length( fV ), 1 ), fDir = fV.div( max( fK, 0.001 ) );
+	const inCh = fl.b, rap = fl.a;
+	const FLOW_T = 2.5; // s a cycle
+	const fSpeed = mix( 1.5, 3.4, rap ).mul( mix( 0.55, 1, inCh ) ); // m/s
+	const fP0 = fract( wt.div( FLOW_T ) ), fP1 = fract( wt.div( FLOW_T ).add( 0.5 ) ), fMix = abs( fP0.sub( 0.5 ) ).mul( 2 ); // (1: copy 1's turn)
+	const flowing = ( ph, o ) => {
+
+		const q = wxz.sub( fDir.mul( fSpeed.mul( ph ).mul( FLOW_T ) ) ).add( o );
+		return mx_noise_vec3( vec3( q.mul( 0.45 ), wt.mul( 0.15 ) ) ).xy.mul( 0.7 ).add( mx_noise_vec3( vec3( q.mul( 1.3 ), 5.5 ) ).xy.mul( 0.3 ) );
+
+	};
+	// (worked out only where there's flow, and near: off in the distance — past ~450 m — it fades out, and most of the
+	// water, the open sea, has none)
+	const FLOW_FAR = 450, fNear = float( 1 ).sub( smoothstep( FLOW_FAR - 150, FLOW_FAR, wDist ) ).mul( fK.greaterThan( 0.004 ).select( 1, 0 ) );
+	const flowDetail = Fn( () => {
+
+		const out = vec4( 0 ).toVar();
+		If( fNear.greaterThan( 0 ), () => {
+
+			const fRip = mix( flowing( fP0, vec2( 0 ) ), flowing( fP1, vec2( 17.3, 9.1 ) ), fMix );
+			const fleck = ( ph, o ) => smoothstep( mix( 0.5, 0.15, rap ), mix( 0.75, 0.45, rap ), mx_noise_float( vec3( wxz.sub( fDir.mul( fSpeed.mul( ph ).mul( FLOW_T ) ) ).add( o ).mul( 0.9 ), wt.mul( 0.2 ) ) ) );
+			const flecks = mix( fleck( fP0, vec2( 3.1, 0 ) ), fleck( fP1, vec2( 0, 7.7 ) ), fMix ).mul( fK ).mul( mix( 0.4, 0.9, rap ) );
+			// (the streaks: long along the river, thin across it, drifting down it)
+			const streak = ( ph, o ) => mx_noise_float( vec3( al.r.sub( fSpeed.mul( ph ).mul( FLOW_T ) ).mul( 0.07 ), al.g.mul( 0.55 ), o ) );
+			const streakN = mix( streak( fP0, 0.0 ), streak( fP1, 7.3 ), fMix );
+			const streaks = smoothstep( mix( 0.3, 0.12, rap ), mix( 0.52, 0.36, rap ), streakN ).mul( inCh ).mul( mix( 0.7, 1, rap ) );
+			const sheen = smoothstep( - 0.1, 0.3, streakN ).mul( inCh ).mul( 0.45 ); // (lighter bands between them)
+			out.assign( vec4( fRip, max( flecks, streaks ), sheen ).mul( fNear ) );
+
+		} );
+		return out;
+
+	} )();
+	const fRip = flowDetail.xy, flecks = flowDetail.z, sheen = flowDetail.w;
+	const rip = mix( still, fRip.mul( mix( 1.4, 2.6, rap ) ), fK.mul( fNear ) );
 	const ripAmt = float( 0.32 ).mul( float( 1 ).sub( smoothstep( 40, 450, wDist ) ) );
 	const wN = normalize( vec3( rip.x.mul( ripAmt ), 1, rip.y.mul( ripAmt ) ) );
 	const wV = normalize( cameraPosition.sub( positionWorld ) );
@@ -689,8 +734,8 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 	// foam
 	const fNoise = mx_noise_vec3( vec3( wxz.mul( 0.7 ), wt.mul( 0.15 ) ) ).x;
 	const bands = smoothstep( 0.72, 0.9, sin( depth.mul( 8 ).sub( wt.mul( 1.7 ) ).add( fNoise.mul( 3 ) ) ) ).mul( float( 1 ).sub( smoothstep( 0.25, 1.2, depth ) ) ).mul( smoothstep( - 0.2, 0.25, fNoise ) );
-	const foam = max( float( 1 ).sub( smoothstep( 0.04, 0.14, depth ) ), bands.mul( 0.85 ) ).mul( float( 1 ).sub( smoothstep( 200, 800, wDist ) ) );
-	const waterM = toon( { colorNode: mix( mix( body, bed, clear ).mul( float( 1 ).sub( fres ) ), color( 0xf2fbff ), foam ), rimStrength: 0.0 } );
+	const foam = max( max( float( 1 ).sub( smoothstep( 0.04, 0.14, depth ) ), bands.mul( 0.85 ) ), flecks ).mul( float( 1 ).sub( smoothstep( 200, 800, wDist ) ) );
+	const waterM = toon( { colorNode: mix( mix( mix( body, bed, clear ), color( 0x9fe6dc ), sheen ).mul( float( 1 ).sub( fres ) ), color( 0xf2fbff ), foam ), rimStrength: 0.0 } );
 	const sd = max( dot( wR, sunDirUniform ), 0 );
 	const glint = smoothstep( 0.9965, 0.998, sd ).mul( 2.2 ).add( pow( sd, 90 ).mul( 0.3 ) );
 	waterM.emissiveNode = skyRef.mul( fres ).add( sunColorUniform.mul( glint ).mul( lit ) ).mul( float( 1 ).sub( foam ) );
@@ -717,7 +762,7 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 	const statics = [];
 
 	// ---- the pack's props: stone lanterns now and then in the meadows near the forests (sometimes a pair), and
-	// bridges over the narrowest water — a lake's neck (water on both sides of the crossing), up to 90 m, between banks of about one height: a row of the
+	// bridges across the rivers now and then (rivers.js: where the banks either side are ground): a row of the
 	// pack's arch, each ~10–13 m (an arcade, as old stone bridges), set ~2 m into the banks
 	const q = new THREE.Quaternion(), qx = new THREE.Quaternion(), v = new THREE.Vector3(), up = new THREE.Vector3( 0, 1, 0 ), xAxis = new THREE.Vector3( 1, 0, 0 );
 	const lanterns = [], bridges = [];
@@ -742,10 +787,9 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 	};
 	if ( pack ) {
 
-		// (found by the scan's workers, scan.js: the lanterns; each cell's best crossing, in the scan's order — a
-		// bridge where none stands within 400 m yet)
+		// (the lanterns: found by the scan's workers, scan.js; the bridges: across the rivers, rivers.js)
 		for ( const r of scan ) for ( let k = 0; k < r.lanterns.length; k += 5 ) lanterns.push( { x: r.lanterns[ k ], y: r.lanterns[ k + 1 ], z: r.lanterns[ k + 2 ], s: r.lanterns[ k + 3 ], rot: r.lanterns[ k + 4 ] } );
-		for ( const [ x, z, a, span, md, y ] of scan.flatMap( ( r ) => r.bridges ) ) {
+		for ( const [ x, z, a, span, md, y ] of T.bridges ) {
 
 			const best = { span, a, mid: md, y };
 			if ( bridges.some( ( b ) => Math.hypot( b.x - x, b.z - z ) < 400 ) ) continue;
@@ -1030,6 +1074,44 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 	};
 	const rockSwitch = { get visible() { return rocksOn; }, set visible( v ) { rocksOn = v; showRocks( shownAt ); } };
 	showRocks( shownAt );
+	// ---- cave mouths, where rivers run into the mountains and out of them on the far side (rivers.js: the water goes
+	// on ~10 m into the mountain's face, in a slot, under a wall): an arch of rocks over the water, a roof of slabs over the slot, boulders either side, and dark
+	// inside — the river gone into the mountain. Solid across, a few metres in
+	const caves = T.caves;
+	if ( caves.length || T.rocks.length ) {
+
+		const cr = mulberry32( seed + 911 ), parts = [];
+		const darkM = new THREE.MeshBasicNodeMaterial( { color: 0x07090a, side: THREE.DoubleSide } );
+		for ( const c of caves ) {
+
+			const nx = - c.dz, nz = c.dx, R = c.w + 6;
+			const put = ( t, u, y, s ) => {
+
+				const x = c.x + c.dx * t + nx * u, z = c.z + c.dz * t + nz * u;
+				parts.push( { x, y, z, s, rot: cr() * Math.PI * 2, hue: cr() } );
+				if ( y - s < heightAt( x, z ) + 2 ) statics.push( [ x, z, s * 0.8 ] ); // (the ones down at the ground: solid)
+
+			};
+			for ( let i = 0; i <= 8; i ++ ) { const a = i / 8 * Math.PI; put( 2 + cr() * 2, Math.cos( a ) * R, SEA - 1 + Math.sin( a ) * R * 0.85, 3.2 + cr() * 1.6 ); }
+			for ( const t of [ 7, 12, 17 ] ) for ( const u of [ - 0.55, 0, 0.55 ] ) put( t, u * R, SEA + R * 0.85 + 1 + t * 0.25, 4.5 + cr() * 1.5 );
+			for ( const sd of [ - 1, 1 ] ) for ( const t of [ - 3, 2, 7 ] ) { const u = sd * ( R + 2 + cr() * 3 ); put( t, u, heightAt( c.x + c.dx * t + nx * u, c.z + c.dz * t + nz * u ) + 1, 3 + cr() * 2.5 ); }
+			// the dark inside: across the slot, a few metres in
+			const portal = new THREE.Mesh( new THREE.PlaneGeometry( 2 * R - 3, R * 0.85 + 2 ), darkM );
+			portal.position.set( c.x + c.dx * 5.5, SEA - 2 + ( R * 0.85 + 2 ) / 2, c.z + c.dz * 5.5 );
+			portal.rotation.y = Math.atan2( c.dx, c.dz );
+			portal.matrixAutoUpdate = false; portal.updateMatrix();
+			portal.name = 'cave';
+			scene.add( portal );
+			// solid across the whole cut a couple of metres short of the arch: no one goes in under it (in there the walls
+			// are steep and close — the camera would be in the rock)
+			for ( let u = - R - 12; u <= R + 12; u += 2 ) statics.push( [ c.x - c.dx * 2.5 + nx * u, c.z - c.dz * 2.5 + nz * u, 1.6 ] );
+
+		}
+		// the rocks in the rivers (rivers.js: each on a mound of the riverbed, just out of the water), solid
+		for ( const k of T.rocks ) { parts.push( { x: k.x, y: SEA + 0.35 - 0.25 * k.r, z: k.z, s: k.r, rot: cr() * Math.PI * 2, hue: cr() } ); statics.push( [ k.x, k.z, k.r * 0.9 ] ); }
+		instanced( rockG, rockM, parts, placeRock ).name = 'caves';
+
+	}
 	// every rock collides as its own shape: the convex hull of its points as drawn (mover.js, physics.js make it when
 	// it's near), round its middle — not an upright cylinder (a wall up to 5 m, nothing to jump over, and small rocks
 	// had none). The entry's circle (x, z, r) is only for the coarse checks
