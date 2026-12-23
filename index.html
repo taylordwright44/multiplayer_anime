@@ -397,6 +397,10 @@ body.touch #chat .chat-btn { display: block; position: fixed; top: calc(8px + en
 			<input type="text" id="wname" maxlength="40" autocomplete="off" placeholder="World name">
 			<label class="field" for="seed">World seed</label>
 			<div class="seed-row"><input type="text" id="seed" maxlength="40" autocomplete="off" spellcheck="false" title="a number or any words: the same seed, the same world"><button class="dice" id="reroll" title="another random seed">🎲</button></div>
+			<span class="field">World size</span>
+			<div class="segmented" id="wsize">
+				<button data-s="4096" title="4 × 4 km: quicker to load, lighter on memory, everything near">Small · 4 km</button><button data-s="8192" title="8 × 8 km">Medium · 8 km</button><button data-s="16384" title="16 × 16 km: four times the land; slower to load">Large · 16 km</button>
+			</div>
 			<div class="opts-slot"></div>
 			<button id="world-go">Start</button>
 			<button class="quiet" data-go="main">Back</button>

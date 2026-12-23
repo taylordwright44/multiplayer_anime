@@ -16,6 +16,7 @@ const $ = ( s ) => document.querySelector( s ), $$ = ( s ) => document.querySele
 import { GAME_NAME, saved, save } from './game/name.js';
 import { parseSeed, randomSeed } from './game/seed.js';
 import { createSaves, newSlot } from './game/save.js';
+import { WORLD_SIZES, DEFAULT_WORLD } from './engine/terrain-gen.js';
 
 document.title = GAME_NAME;
 document.querySelector( '#title h1' ).textContent = GAME_NAME;
@@ -101,11 +102,11 @@ function drawSaves() {
 		const nm = document.createElement( 'b' );
 		nm.textContent = w.name;
 		const sm = document.createElement( 'small' );
-		sm.textContent = `seed ${ w.seed } · day ${ w.day }${ w.pieces ? ` · ${ w.pieces } pieces` : '' } · ${ ago( w.savedAt ) }`;
+		sm.textContent = `seed ${ w.seed } · ${ ( w.size ?? 8192 ) / 1024 } km · day ${ w.day }${ w.pieces ? ` · ${ w.pieces } pieces` : '' } · ${ ago( w.savedAt ) }`;
 		info.append( nm, sm );
 		const go = document.createElement( 'button' );
 		go.textContent = online() ? 'Host' : 'Play';
-		go.onclick = () => start( w.seed, w.slot, w.name );
+		go.onclick = () => start( w.seed, w.slot, w.name, w.size ?? 8192 );
 		const ren = document.createElement( 'button' );
 		ren.className = 'icon'; ren.textContent = '✏️'; ren.title = 'rename';
 		ren.onclick = () => {
@@ -146,7 +147,9 @@ function drawSaves() {
 }
 saves.list().then( ( l ) => { worlds = l; drawSaves(); } ).catch( () => {} );
 const prefs = ( () => { try { return JSON.parse( saved( 'world' ) ) ?? {}; } catch { return {}; } } )();
-const keepPrefs = () => save( 'world', JSON.stringify( { voice: voiceMode, cheats: $( '#cheats' ).checked, pvp: $( '#pvp' ).checked, auto: $( '#auto' ).checked, open: $( '#open' ).checked } ) );
+// a new world's size (terrain-gen.js WORLD_SIZES): as last chosen, else 8 km
+let worldSize = WORLD_SIZES.includes( prefs.size ) ? prefs.size : DEFAULT_WORLD;
+const keepPrefs = () => save( 'world', JSON.stringify( { voice: voiceMode, cheats: $( '#cheats' ).checked, pvp: $( '#pvp' ).checked, auto: $( '#auto' ).checked, open: $( '#open' ).checked, size: worldSize } ) );
 // open to friends (hosted, with a code) or not: as last chosen
 const online = () => $( '#open' ).checked;
 const showOnline = () => { $( '#play-opts .online' ).hidden = ! online(); drawSaves(); };
@@ -154,6 +157,9 @@ let voiceMode = [ 'none', 'proximity', 'global' ].includes( prefs.voice ) ? pref
 const showVoice = () => { for ( const b of $( '#voice' ).children ) b.classList.toggle( 'on', b.dataset.v === voiceMode ); };
 for ( const b of $( '#voice' ).children ) b.addEventListener( 'click', () => { voiceMode = b.dataset.v; showVoice(); keepPrefs(); } );
 showVoice();
+const showSize = () => { for ( const b of $( '#wsize' ).children ) b.classList.toggle( 'on', + b.dataset.s === worldSize ); };
+for ( const b of $( '#wsize' ).children ) b.addEventListener( 'click', () => { worldSize = + b.dataset.s; showSize(); keepPrefs(); } );
+showSize();
 $( '#cheats' ).checked = !! prefs.cheats;
 $( '#pvp' ).checked = !! prefs.pvp; // (off unless the host turns it on)
 $( '#auto' ).checked = prefs.auto ?? true; // (on unless turned off: whoever has the code was invited)
@@ -166,32 +172,32 @@ const status = ( sel, text ) => { ( sel ? $( sel ) : statusEl() ).textContent = 
 // the background's GPU device, for the game (none: it makes its own)
 const device = async () => ( stage ? stage.handoff() : null );
 
-async function play( seed, slot, worldName ) {
+async function play( seed, slot, worldName, size ) {
 
 	const dev = await device();
 	title.hidden = true;
-	await startGame( { seed, name: myName(), cheats: $( '#cheats' ).checked, slot, worldName, device: dev } );
+	await startGame( { seed, size, name: myName(), cheats: $( '#cheats' ).checked, slot, worldName, device: dev } );
 
 }
 
-async function host( seed, slot, worldName ) {
+async function host( seed, slot, worldName, size ) {
 
 	status( null, 'connecting…' );
-	const session = await Session.host( { transport: transport(), name: myName(), look: loadLook(), seed, config: { physics: true, cheats: $( '#cheats' ).checked, pvp: $( '#pvp' ).checked, voice: voiceMode }, autoAccept: $( '#auto' ).checked } );
+	const session = await Session.host( { transport: transport(), name: myName(), look: loadLook(), seed, config: { physics: true, cheats: $( '#cheats' ).checked, pvp: $( '#pvp' ).checked, voice: voiceMode, size }, autoAccept: $( '#auto' ).checked } );
 	const dev = await device();
 	title.hidden = true;
-	await startGame( { seed, session, name: myName(), slot, worldName, device: dev } );
+	await startGame( { seed, size, session, name: myName(), slot, worldName, device: dev } );
 
 }
 // a saved world (its slot), or a new one (a new slot)
 let starting = false;
-async function start( seed, slot, worldName ) {
+async function start( seed, slot, worldName, size ) {
 
 	if ( starting ) return;
 	starting = true;
 	const buttons = $$( '.screen.new button, .screen.load button' );
 	for ( const b of buttons ) b.disabled = true;
-	try { await ( online() ? host( seed, slot, worldName ) : play( seed, slot, worldName ) ); } catch ( err ) {
+	try { await ( online() ? host( seed, slot, worldName, size ) : play( seed, slot, worldName, size ) ); } catch ( err ) {
 
 		console.error( err ); title.hidden = false; status( null, 'Could not start: ' + ( err.message ?? err ) );
 		for ( const b of buttons ) b.disabled = false;
@@ -200,7 +206,7 @@ async function start( seed, slot, worldName ) {
 	}
 
 }
-$( '#world-go' ).addEventListener( 'click', () => { const seed = seedOf(); start( seed, newSlot(), $( '#wname' ).value.trim() || `World ${ seed }` ); } );
+$( '#world-go' ).addEventListener( 'click', () => { const seed = seedOf(); start( seed, newSlot(), $( '#wname' ).value.trim() || `World ${ seed }`, worldSize ); } );
 $( '#wname' ).addEventListener( 'keydown', ( e ) => { if ( e.key === 'Enter' ) $( '#world-go' ).click(); } );
 
 async function join( code ) {

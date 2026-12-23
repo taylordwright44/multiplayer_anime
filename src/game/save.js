@@ -11,7 +11,7 @@
 //
 //   const saves = createSaves()
 //   await saves.read( name ) → object | null      await saves.write( name, object )      await saves.remove( name )
-//   await saves.list() → [ { slot, name, seed, savedAt, day, pieces } ]  (the worlds saved here, newest first)
+//   await saves.list() → [ { slot, name, seed, size, savedAt, day, pieces } ]  (size: m, 8192 for saves made before sizes)  (the worlds saved here, newest first)
 //   await saves.rename( slot, name )    await saves.removeWorld( slot ) (its world and player files)
 //   newSlot() → a slot for a new world
 
@@ -110,7 +110,7 @@ export function createSaves() {
 			const w = await read( 'world-' + slot );
 			if ( ! w ) continue;
 			const seed = Number.isFinite( w.seed ) ? w.seed : + slot;
-			worlds.push( { slot, seed, name: w.name || `World ${ seed }`, savedAt: w.savedAt ?? 0, day: ( w.clock?.day ?? 0 ) + 1, pieces: w.ws?.pieces?.length ?? 0 } );
+			worlds.push( { slot, seed, size: Number.isFinite( w.size ) ? w.size : 8192, name: w.name || `World ${ seed }`, savedAt: w.savedAt ?? 0, day: ( w.clock?.day ?? 0 ) + 1, pieces: w.ws?.pieces?.length ?? 0 } );
 
 		}
 		return worlds.sort( ( a, b ) => b.savedAt - a.savedAt );

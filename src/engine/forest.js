@@ -349,7 +349,8 @@ export function createForest( { renderer, pipeline = null, scene, kinds, source,
 	quad.setAttribute( 'position', new THREE.Float32BufferAttribute( [ - 0.5, 0, 0, 0.5, 0, 0, - 0.5, 1, 0, 0.5, 1, 0 ], 3 ) );
 	quad.setIndex( [ 0, 1, 2, 2, 1, 3 ] );
 
-	const TILE = 1024;
+	// (2 km tiles: every tile costs the renderer per view, all drawn to the horizon — 64 at 16 km, not 256)
+	const TILE = 2048;
 	const tiles = new Map();
 	imp.forEach( ( kind, k ) => {
 
@@ -434,6 +435,7 @@ export function createForest( { renderer, pipeline = null, scene, kinds, source,
 		const mesh = new THREE.Mesh( g, material );
 		mesh.receiveShadow = true; mesh.castShadow = false;
 		mesh.name = 'impostors';
+		mesh.matrixAutoUpdate = false; // (they never move: no matrix each frame)
 		scene.add( mesh );
 		cards.push( mesh );
 

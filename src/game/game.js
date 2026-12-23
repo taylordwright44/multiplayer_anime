@@ -69,7 +69,7 @@ import { createPathfinder } from '../sim/pathfind.js';
 import { createSlimes } from './slimes.js';
 import { createCamp } from './camp.js';
 import { createVitals, COST, DOWN_TIME } from './vitals.js';
-import { SNOW } from '../engine/terrain-gen.js';
+import { SNOW, DEFAULT_WORLD } from '../engine/terrain-gen.js';
 import { createShoves } from './shove.js';
 import { createSessionUI } from '../ui/session-ui.js';
 import { createChat } from '../ui/chat.js';
@@ -173,7 +173,7 @@ const START_HOUR = 15.5; // (the moon's phase counts days from here: the same on
  * @param {string} [o.name] — my name (to open a solo world to friends)
  * @param {boolean} [o.cheats] — solo: cheats allowed from the start (a session: its config.cheats)
  */
-export async function startGame( { seed, session = null, welcomeSnap = null, name = 'player', cheats = false, slot = null, worldName = null, device: given = null } ) {
+export async function startGame( { seed, size = null, session = null, welcomeSnap = null, name = 'player', cheats = false, slot = null, worldName = null, device: given = null } ) {
 
 	start.classList.remove( 'hidden' );
 	start.classList.add( 'sky' ); // (the loading screen: the title's waiting sky behind it, index.html; off once it draws)
@@ -219,9 +219,14 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	};
 	loading( 'generating the world', 0 );
 	await new Promise( ( r ) => setTimeout( r, 0 ) );
+	// the world's size (terrain-gen.js WORLD_SIZES): a guest's, the host's (its session's settings); a saved world's,
+	// as it was made; a new one's, as chosen on the title screen (or size= in km: 4, 8, 16); else 8 km
+	const savedSize = ! session || session.isOwner ? await ( async () => { const sl = slot ?? q.get( 'slot' ); return sl && SLOT_RE.test( sl ) ? ( await createSaves().read( 'world-' + sl ) )?.size : null; } )().catch( () => null ) : null;
+	const worldSize = ( session && ! session.isOwner ? session.config?.size : null ) ?? savedSize ?? size ?? ( q.has( 'size' ) ? num( 'size', 8 ) * 1024 : null ) ?? DEFAULT_WORLD;
 	const t0 = performance.now();
-	const world = await createWorld( { seed, cell: cfg.cell, grassLevel: cfg.grass, grassWind: cfg.wind, grassThin: q.has( 'thin' ) ? num( 'thin', 10 ) : null, treeRing: cfg.treeRing, treeTile: num( 'treeTile', 0 ), impostors: cfg.impostors, bushShadows: ( q.get( 'bushShadows' ) ?? ( touch ? '0' : '1' ) ) === '1', canopyGrass: num( 'canopyGrass', touch ? 0.65 : 0.45 ), viewHeight: cfg.height, pipeline, renderer, onProgress: ( t, f ) => loading( t, f == null ? null : f * 0.8 ) } );
+	const world = await createWorld( { seed, size: worldSize, cell: cfg.cell, grassLevel: cfg.grass, grassWind: cfg.wind, grassThin: q.has( 'thin' ) ? num( 'thin', 10 ) : null, treeRing: cfg.treeRing, treeTile: num( 'treeTile', 0 ), impostors: cfg.impostors, bushShadows: ( q.get( 'bushShadows' ) ?? ( touch ? '0' : '1' ) ) === '1', canopyGrass: num( 'canopyGrass', touch ? 0.65 : 0.45 ), viewHeight: cfg.height, pipeline, renderer, onProgress: ( t, f ) => loading( t, f == null ? null : f * 0.8 ) } );
 	const buildMs = performance.now() - t0;
+	if ( session?.isOwner && session.config ) session.config.size = world.size; // (what a guest's world is built to)
 	const { scene, sun } = world;
 	// the camp at the spawn: a tent, a campfire, a climbing wall (camp.js: the wall is ground — world.heightAt wraps it —
 	// so it comes before anything reads the ground)
@@ -703,7 +708,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const hostVoice = () => { try { return JSON.parse( saved( 'world' ) )?.voice ?? 'proximity'; } catch { return 'proximity'; } };
 	const openToFriends = async () => {
 
-		const s = await Session.host( { transport: new NetlibTransport(), name, look: loadLook(), seed, config: { physics: true, cheats: soloCheats, pvp: false, voice: hostVoice() } } );
+		const s = await Session.host( { transport: new NetlibTransport(), name, look: loadLook(), seed, config: { physics: true, cheats: soloCheats, pvp: false, voice: hostVoice(), size: world.size } } );
 		sim.stop(); // (the session decides who runs it: me, as soon as I'm ready — at once)
 		attach( s );
 		s.setReady();
@@ -1055,7 +1060,7 @@ export async function startGame( { seed, session = null, welcomeSnap = null, nam
 	const saveNow = async () => {
 
 		const now = Date.now(), jobs = [ saves.write( 'player-' + slot, { v: 1, savedAt: now, inv: inv.toJSON(), progress: progress.toJSON(), skills: skills.toJSON(), pos: { x: + player.x.toFixed( 2 ), y: + player.y.toFixed( 2 ), z: + player.z.toFixed( 2 ), yaw: + player.yaw.toFixed( 3 ) } } ) ];
-		if ( owner() ) jobs.push( saves.write( 'world-' + slot, { v: 1, name: worldName || `World ${ seed }`, seed, savedAt: now, clock: { hour: sim.clock.hour, day: sim.clock.day }, ws: ws.save( sim.tick ) } ) );
+		if ( owner() ) jobs.push( saves.write( 'world-' + slot, { v: 1, name: worldName || `World ${ seed }`, seed, size: world.size, savedAt: now, clock: { hour: sim.clock.hour, day: sim.clock.day }, ws: ws.save( sim.tick ) } ) );
 		playerDirty = false;
 		return ( await Promise.all( jobs ) ).every( Boolean );
 

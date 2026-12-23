@@ -16,7 +16,7 @@ import { broadleafTree, coniferTree } from './trees.js';
 import { loadPack, needleMask, pineTree } from './pack.js';
 import { createRockGeometry } from './lib/rock.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { WORLD, HALF, OUTER, OHALF, OCELL, ON, TILE, SEA, SNOW } from './terrain-gen.js';
+import { WORLD, HALF, OUTER, OHALF, OCELL, ON, TILE, SEA, SNOW, setWorldSize, DEFAULT_WORLD } from './terrain-gen.js';
 import { adoptClusters, setClusters } from './meshlet-adopt.js';
 import { createTerrainStream } from './terrain-stream.js';
 import { createForest } from './forest.js';
@@ -28,7 +28,6 @@ import { createMeshlets, ready as meshletsReady } from 'three/addons/utils/Meshl
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { BASE as here, DECODERS } from './paths.js';
 
-export const SIZE = WORLD;
 export { HALF, SEA };
 
 // ------------------------------------------------------------------ toon materials
@@ -65,7 +64,7 @@ export const sunColorUniform = uniform( new THREE.Color( 1, 0.92, 0.78 ) );
 // Recomputed each time the light has moved ~0.25° (about once a second at the normal time speed), into the older of
 // two maps: shading cross-fades from the one before to the newest over the time until the next (uTerrainMix: the
 // second map's weight), so the hills' shadows creep rather than jump.
-const TSN = 1024;
+let TSN = 1024; // (at the default world's 8 km: 8 m texels; createWorld scales it with the world's size)
 const terrainShadowRTs = [ 0, 1 ].map( () => new THREE.RenderTarget( TSN, TSN, { type: THREE.HalfFloatType, depthBuffer: false } ) );
 const uTerrainMix = uniform( 0 );
 const terrainSun = () => {
@@ -449,7 +448,7 @@ const triplanar = ( tex, p, n, scale ) => {
 
 };
 
-export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline = null, renderer = null, grassLevel = 'full', grassWind = true, grassThin = null, treeRing = 3, treeTile = 0, impostors = true, bushShadows = true, canopyGrass = 0.45, viewHeight = 1080, onProgress = () => {} } = {} ) {
+export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, keepOut = [], pipeline = null, renderer = null, grassLevel = 'full', grassWind = true, grassThin = null, treeRing = 3, treeTile = 0, impostors = true, bushShadows = true, canopyGrass = 0.45, viewHeight = 1080, onProgress = () => {} } = {} ) {
 
 	// (never waits more than 20 s: a transcoder that fails to start leaves the loader's promise pending — the world
 	// then comes untextured)
@@ -458,6 +457,11 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		new Promise( ( _, no ) => setTimeout( () => no( new Error( 'timed out' ) ), 20000 ) )
 	] ).catch( ( e ) => { console.warn( 'forest: textures not loaded —', e.message ); return null; } ) : Promise.resolve( null );
 
+	// the world's size, before anything is built from it (terrain-gen.js; its HALF, WORLD, … read live from here on);
+	// the hills' shadow map as fine per metre as at the default size
+	setWorldSize( size );
+	TSN = Math.round( 1024 * WORLD / DEFAULT_WORLD );
+	for ( const rt of terrainShadowRTs ) rt.setSize( TSN, TSN );
 	const t0 = performance.now();
 	const N = Math.round( WORLD / cell ), V = N + 1, OV = ON + 1;
 	if ( N % TILE !== 0 ) throw new Error( `cell ${ cell }: ${ WORLD } / cell must be a multiple of ${ TILE }` );
@@ -865,6 +869,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 
 		} );
 		mesh.castShadow = cast; mesh.receiveShadow = true;
+		mesh.matrixAutoUpdate = false; // (the instances are placed in the world's frame: the mesh itself never moves)
 		if ( shadowOnly ) mesh.layers.set( 1 );
 		if ( capacity === 0 ) mesh.count = 0; // (an empty list: no stray instance at the origin)
 		mesh.computeBoundingSphere();
@@ -875,6 +880,37 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 
 	const forestKinds = []; // (the trees and bushes, for forest.js)
 	// (the cacti: drawn everywhere, one instanced mesh a kind — these lists only while it's made)
+	// what's spread over the whole world and never cut — cacti, boulders — in FAR_TILE tiles, each drawn only within
+	// its distance (where it's still ~2 px tall) and casting shadows within ROCK_CAST: every instance drawn costs each
+	// view of the meshlet pipeline (the main one, each shadow cascade) its share, and at 16 km there are ~80 000
+	// boulders. tiledSets: { m, x0, z0, size, show, rock } (rock: hidden with the rocks — game.js's benchmark)
+	const FAR_TILE = 2048, CACTUS_SHOW = 2000, BOULDER_SHOW = 4000, ROCK_CAST = 400;
+	const tiledSets = [];
+	const tiled = ( name, show, list, make, { size = FAR_TILE, rock = false, out = null } = {} ) => {
+
+		const by = new Map();
+		for ( const t of list ) {
+
+			const k = Math.floor( t.x / size ) + ',' + Math.floor( t.z / size );
+			let l = by.get( k );
+			if ( ! l ) { by.set( k, l = [] ); l.index = by.size - 1; }
+			if ( out ) out( t, l.index, l.length );
+			l.push( t );
+
+		}
+		const meshes = [];
+		for ( const [ k, l ] of by ) {
+
+			const m = make( l );
+			m.name = name;
+			const [ tx, tz ] = k.split( ',' ).map( Number );
+			tiledSets.push( { m, x0: tx * size, z0: tz * size, size, show, rock } );
+			meshes.push( m );
+
+		}
+		return meshes;
+
+	};
 	const cactiOf = ( pick ) => { const out = []; for ( let r = 0; r < PL.n; r ++ ) if ( PL.type[ r ] === 3 && pick( PL.v[ r ] ) ) out.push( { x: PL.x[ r ], y: PL.y[ r ], z: PL.z[ r ], s: PL.s[ r ], rot: PL.rot[ r ], hue: PL.hue[ r ] } ); return out; };
 	const at = ( t, dy, scale ) => { q.setFromAxisAngle( up, t.rot ); m4.compose( v.set( t.x, t.y + dy * t.s, t.z ), q, sv.setScalar( scale * t.s ) ); };
 	if ( pack ) {
@@ -949,9 +985,9 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 
 		};
 		const ribM = cactusMat( false ), padM = cactusMat( true );
-		cactusKinds().forEach( ( kind, k, all ) => { instanced( kind.g, kind.pad ? padM : ribM, cactiOf( ( v ) => v % all.length === k ), ( t ) => at( t, - 0.2, 1 ) ).name = 'cactus'; } );
+		cactusKinds().forEach( ( kind, k, all ) => { tiled( 'cactus', CACTUS_SHOW, cactiOf( ( v ) => v % all.length === k ), ( list ) => instanced( kind.g, kind.pad ? padM : ribM, list, ( t ) => at( t, - 0.2, 1 ) ) ); } );
 
-	} else instanced( cactusGeometry(), cactusM, cactiOf( () => true ), ( t ) => at( t, - 0.2, 1 ), cactusColors );
+	} else tiled( 'cactus', CACTUS_SHOW, cactiOf( () => true ), ( list ) => instanced( cactusGeometry(), cactusM, list, ( t ) => at( t, - 0.2, 1 ), cactusColors ) );
 
 	// ---- rocks and boulders: more in the mountains and the dry country
 	// (packed as the plants, from the scan: each 16 m cell its own random numbers; tile, idx: its mesh — a 1 km
@@ -969,48 +1005,31 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	// the boulders and outcrops (scenery: never smashed) in one mesh; the smaller rocks, which players smash, in one a
 	// 1 km tile — the meshlet pipeline copies a mesh's every instance again when one changes (a rock smashed or grown
 	// back): a tile's few hundred, not every rock in the world (~40 ms)
-	const ROCK_TILE = 1024, SMASHABLE = 2.2;
-	const boulders = [], rockTiles = new Map();
-	for ( let r = 0; r < RK.n; r ++ ) {
-
-		if ( RK.s[ r ] > SMASHABLE ) { boulders.push( rockAt( r ) ); continue; }
-		const k = Math.floor( RK.x[ r ] / ROCK_TILE ) + ',' + Math.floor( RK.z[ r ] / ROCK_TILE );
-		if ( ! rockTiles.has( k ) ) rockTiles.set( k, [] );
-		const list = rockTiles.get( k );
-		RK.tile[ r ] = [ ...rockTiles.keys() ].indexOf( k ); RK.idx[ r ] = list.length;
-		list.push( rockAt( r ) );
-
-	}
-	const rockMesh = instanced( rockG, rockM, boulders, placeRock );
-	const rockMeshes = [ rockMesh ];
-	for ( const [ k, list ] of rockTiles ) {
-
-		const m = instanced( rockG, rockM, list, placeRock );
-		const [ tx, tz ] = k.split( ',' ).map( Number );
-		m.userData.tile = [ tx * ROCK_TILE, tz * ROCK_TILE ];
-		rockMeshes.push( m );
-
-	}
-	// the smaller rocks drawn only within ROCK_SHOW of the camera (by tile: under ~2 px past it), casting shadows within
-	// ROCK_CAST (the sun's shadow map reaches 300 m). Each drawn rock costs every view of the meshlet pipeline its
-	// object (the main view and each shadow cascade): ~54 000 of them, all drawn, a share of every pass and buffer.
-	// The boulders stay (seen from far off); the colliders don't depend on this
-	const ROCK_SHOW = 1200, ROCK_CAST = 400;
+	const ROCK_TILE = 1024, SMASHABLE = 2.2, ROCK_SHOW = 1200;
+	const boulders = [], smashable = [];
+	for ( let r = 0; r < RK.n; r ++ ) ( RK.s[ r ] > SMASHABLE ? boulders : smashable ).push( r );
+	tiled( 'boulders', BOULDER_SHOW, boulders.map( rockAt ), ( list ) => instanced( rockG, rockM, list, placeRock ), { rock: true } );
+	const rockMeshes = tiled( 'rocks', ROCK_SHOW, smashable.map( ( r ) => Object.assign( rockAt( r ), { r } ) ), ( list ) => instanced( rockG, rockM, list, placeRock ),
+		{ size: ROCK_TILE, rock: true, out: ( t, tile, idx ) => { RK.tile[ t.r ] = tile; RK.idx[ t.r ] = idx; } } );
+	// the smaller rocks drawn only within ROCK_SHOW of the camera (by tile: under ~2 px past it), the boulders within
+	// BOULDER_SHOW, the cacti within CACTUS_SHOW; all casting shadows within ROCK_CAST (the sun's shadow map reaches
+	// 300 m). The colliders don't depend on this. rocksOn: the benchmark's switch (game.js: parts.rocks)
+	let rocksOn = true, shownAt = { x: 1.5, z: 14 };
 	const showRocks = ( pos ) => {
 
-		const all = rockMeshes[ 0 ].visible; // (the boulders hidden: the rocks all hidden — game.js's benchmark)
-		for ( let i = 1; i < rockMeshes.length; i ++ ) {
+		shownAt = { x: pos.x, z: pos.z };
+		for ( const { m, x0, z0, size, show, rock } of tiledSets ) {
 
-			const m = rockMeshes[ i ], [ x0, z0 ] = m.userData.tile;
-			const d = Math.hypot( Math.max( x0 - pos.x, 0, pos.x - x0 - ROCK_TILE ), Math.max( z0 - pos.z, 0, pos.z - z0 - ROCK_TILE ) );
-			m.visible = all && d < ROCK_SHOW;
+			const d = Math.hypot( Math.max( x0 - pos.x, 0, pos.x - x0 - size ), Math.max( z0 - pos.z, 0, pos.z - z0 - size ) );
+			m.visible = ( rocksOn || ! rock ) && d < show;
 			const cast = d < ROCK_CAST;
 			if ( m.castShadow !== cast ) m.castShadow = cast;
 
 		}
 
 	};
-	showRocks( { x: 1.5, z: 14 } );
+	const rockSwitch = { get visible() { return rocksOn; }, set visible( v ) { rocksOn = v; showRocks( shownAt ); } };
+	showRocks( shownAt );
 	// every rock collides as its own shape: the convex hull of its points as drawn (mover.js, physics.js make it when
 	// it's near), round its middle — not an upright cylinder (a wall up to 5 m, nothing to jump over, and small rocks
 	// had none). The entry's circle (x, z, r) is only for the coarse checks
@@ -1432,7 +1451,7 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 		if ( n.kind === 'tree' ) forest.setGone( n.t, !! g );
 		else {
 
-			const mesh = rockMeshes[ n.t.tile + 1 ];
+			const mesh = rockMeshes[ n.t.tile ];
 			if ( ! g ) placeRock( n.t );
 			mesh.setMatrixAt( n.t.index, g ? zeroMatrix : rockMatrix.copy( m4 ) );
 			mesh.instanceMatrix.needsUpdate = true;
@@ -1445,12 +1464,12 @@ export async function createWorld( { seed = 7, cell = 4, keepOut = [], pipeline 
 	return {
 		// what can be cut (nodes.get( key ); nodesIn( x0, z0, x1, z1 ): those in a rectangle), and what's in the way
 		// (obstacles: scatter.js — inRect, near, add); scatter: its chunks' stats
-		nodes: { get: scatter.node }, nodesIn: scatter.nodesIn, obstacles: scatter.obstacles, scatter, setNodeGone, rockMesh, tex, // (tex: the textures, loadTextures's, or null)
+		nodes: { get: scatter.node }, nodesIn: scatter.nodesIn, obstacles: scatter.obstacles, scatter, setNodeGone, rockTiles: rockMeshes, tex, // (tex: the textures, loadTextures's, or null)
 		treeKinds: forestKinds.filter( ( k ) => k.name !== 'bush' ), // (the trees' kinds: their parts, harvest.js's felled trees)
 		scene, sun, time, treeMeshes, forest,
 		// (for the menu's benchmark)
 		wind: { strength: windStrength, phase: windPhase },
-		parts: { rocks: rockMeshes, grass: grassSets.map( ( s ) => s.mesh ), flowers: flowerSets }, heightAt, height: heightAt, farHeightAt, deckAt, bioAt, half: HALF, size: WORLD, outer: OUTER, cell, update,
+		parts: { rocks: [ rockSwitch ], grass: grassSets.map( ( s ) => s.mesh ), flowers: flowerSets }, heightAt, height: heightAt, farHeightAt, deckAt, bioAt, half: HALF, size: WORLD, outer: OUTER, cell, update,
 		updateTerrainShadow, terrainShadowNode, 
 		spawn: SPAWN, terrain, updateMs,
 		/** the grid's tiles round ( x, z ) made ahead of time (another player: what the world's run there needs) */

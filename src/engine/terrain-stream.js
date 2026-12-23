@@ -39,7 +39,13 @@ export function createTerrainStream( { scene, pool, fine, coarse, tile, half, oh
 	const top = Math.round( Math.log2( coarse.spacing / fine.spacing ) );
 	if ( 2 ** top * fine.spacing !== coarse.spacing ) throw new Error( `terrain stream: the outer cell (${ coarse.spacing } m) isn't the inner one (${ fine.spacing } m) × a power of two` );
 	const width = ( level ) => tile * fine.spacing * 2 ** level;
-	const roots = Math.round( 2 * ohalf / width( top ) );
+	// above the top level, up to two more (4 km, 8 km tiles at the default sizes): the far ground in fewer, bigger
+	// tiles — the same OCELL vertex spacing (res: vertices a side), so it looks the same and the meshlets' levels
+	// thin it as before, but each tile costs the renderer per pass and per view whatever its size
+	let up = 2;
+	while ( up > 0 && Math.abs( 2 * ohalf / width( top + up ) % 1 ) > 1e-9 ) up --;
+	const rootLevel = top + up, roots = Math.round( 2 * ohalf / width( rootLevel ) );
+	const res = ( n ) => tile * 2 ** Math.max( 0, n.level - top );
 	const nodes = new Map(); // key → node
 	const meshes = new Set(); // the built nodes' meshes
 	let pending = 0, built = 0, dropped = 0, tris = 0, adoptMs = 0, updateMs = 0;
@@ -51,7 +57,9 @@ export function createTerrainStream( { scene, pool, fine, coarse, tile, half, oh
 		if ( n ) return n;
 		const w = width( level ), x0 = - ohalf + i * w, z0 = - ohalf + j * w;
 		const inner = x0 >= - half - 1e-6 && x0 + w <= half + 1e-6 && z0 >= - half - 1e-6 && z0 + w <= half + 1e-6;
-		n = { key, level, i, j, x0, z0, w, inner, mesh: null, job: false, seen: 0, children: null };
+		// (mixed: part walkable world, part outer ring — split, whatever its distance)
+		const mixed = ! inner && x0 < half - 1e-6 && x0 + w > - half + 1e-6 && z0 < half - 1e-6 && z0 + w > - half + 1e-6;
+		n = { key, level, i, j, x0, z0, w, inner, mixed, mesh: null, job: false, seen: 0, children: null };
 		nodes.set( key, n );
 		return n;
 
@@ -63,7 +71,7 @@ export function createTerrainStream( { scene, pool, fine, coarse, tile, half, oh
 
 		const g = n.inner ? fine : coarse, step = n.inner ? 2 ** n.level : 1;
 		const i0 = Math.round( ( n.x0 - g.x0 ) / g.spacing ), j0 = Math.round( ( n.z0 - g.z0 ) / g.spacing );
-		const S = tile + 3, out = new Float32Array( S * S ), c = g.cols;
+		const S = res( n ) + 3, out = new Float32Array( S * S ), c = g.cols;
 		for ( let j = 0; j < S; j ++ ) for ( let i = 0; i < S; i ++ ) {
 
 			const gi = Math.min( c - 1, Math.max( 0, i0 + ( i - 1 ) * step ) ), gj = Math.min( c - 1, Math.max( 0, j0 + ( j - 1 ) * step ) );
@@ -78,14 +86,14 @@ export function createTerrainStream( { scene, pool, fine, coarse, tile, half, oh
 	const build = ( n ) => {
 
 		n.job = true; pending ++;
-		const spacing = n.w / tile;
+		const r0 = res( n ), spacing = n.w / r0;
 		// skirts deep enough for the step to a neighbour a level or two coarser
 		const skirt = n.inner ? Math.min( 80, 16 * 2 ** n.level ) : 80;
 		// (the walkable world's heights: the worker's own, from the seed — no grid of it here; the far lands': theirs)
 		const hs = n.inner ? null : heights( n );
 		const msg = n.inner
-			? { type: 'tile', n: tile, spacing, skirt, inner: true, i0: Math.round( ( n.x0 - fine.x0 ) / fine.spacing ), j0: Math.round( ( n.z0 - fine.z0 ) / fine.spacing ), step: 2 ** n.level, half: fine.half, cell: fine.spacing }
-			: { type: 'tile', n: tile, spacing, hs, skirt };
+			? { type: 'tile', n: r0, spacing, skirt, inner: true, i0: Math.round( ( n.x0 - fine.x0 ) / fine.spacing ), j0: Math.round( ( n.z0 - fine.z0 ) / fine.spacing ), step: 2 ** Math.min( n.level, top ), half: fine.half, cell: fine.spacing }
+			: { type: 'tile', n: r0, spacing, hs, skirt };
 		return pool.run( msg, hs ? [ hs.buffer ] : [] ).then( ( r ) => {
 
 			pending --; n.job = false;
@@ -132,7 +140,7 @@ export function createTerrainStream( { scene, pool, fine, coarse, tile, half, oh
 		return Math.hypot( dx, dz, Math.max( 0, cy - ground ) );
 
 	};
-	const split = ( n ) => n.level > 0 && n.inner && distance( n ) < SPLIT * n.w;
+	const split = ( n ) => n.level > top ? n.mixed || distance( n ) < SPLIT * n.w : n.level > 0 && n.inner && distance( n ) < SPLIT * n.w;
 
 	// the leaves wanted (want), and what's shown: a cover of the ground by built nodes, the wanted ones where built
 	const want = [];
@@ -168,7 +176,7 @@ export function createTerrainStream( { scene, pool, fine, coarse, tile, half, oh
 		ground = heightAt( THREE.MathUtils.clamp( cx, - half, half ), THREE.MathUtils.clamp( cz, - half, half ) );
 
 		want.length = 0;
-		for ( let j = 0; j < roots; j ++ ) for ( let i = 0; i < roots; i ++ ) wanted( node( top, i, j ) );
+		for ( let j = 0; j < roots; j ++ ) for ( let i = 0; i < roots; i ++ ) wanted( node( rootLevel, i, j ) );
 
 		// build the wanted leaves not built, nearest first
 		if ( pending < jobs ) {
@@ -185,7 +193,7 @@ export function createTerrainStream( { scene, pool, fine, coarse, tile, half, oh
 
 		// what's shown
 		const show = [];
-		for ( let j = 0; j < roots; j ++ ) for ( let i = 0; i < roots; i ++ ) if ( ! cover( node( top, i, j ), show ) ) {
+		for ( let j = 0; j < roots; j ++ ) for ( let i = 0; i < roots; i ++ ) if ( ! cover( node( rootLevel, i, j ), show ) ) {
 
 			// (a root not built yet: only before the first tiles are in — ready() waits for them)
 

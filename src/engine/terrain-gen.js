@@ -4,15 +4,33 @@
 //   inner world  WORLD m square (walkable), a CELL m grid, cut into tiles of TILE cells
 //   outer ring   OUTER m square around it, an OCELL m grid (the far view: mountains past the world's edge)
 //
+// The world's size is chosen when it's made (WORLD_SIZES: 4, 8 or 16 km; setWorldSize, before anything is built —
+// world.js createWorld): the terrain itself doesn't depend on it (the same seed, the same land; a bigger world shows
+// more of it), only how much of it is the walkable world. The outer ring is at least twice the world's width.
+//
 // Landscape, from large to small: a domain-warped continent field (lowlands, lakes where it dips under the sea level),
 // ridged mountain ranges in a mask that keeps them 0.4–1 km away from the spawn, rolling hills, fine detail; dry
 // regions are terraced into mesas (striped red rock and sand). Biomes come from moisture, dryness, height and slope.
 
 import { createNoise3, fbm, ridged } from './lib/noise.js';
 
-export const WORLD = 8192, HALF = WORLD / 2;
-export const OUTER = 24576, OHALF = OUTER / 2, OCELL = 32, ON = OUTER / OCELL;
 export const TILE = 64; // cells per tile (inner and outer)
+export const OCELL = 32;
+// (what grows, the ground's grid and its tiles are made in pieces as the players move — world.js, grid.js — so a
+// bigger world costs little more memory: ~4.7 GB of Chrome's at 16 km, ~4.1 GB at 8 km; it takes longer to load)
+export const WORLD_SIZES = [ 4096, 8192, 16384 ], DEFAULT_WORLD = 8192;
+export let WORLD = DEFAULT_WORLD, HALF = WORLD / 2;
+export let OUTER = 24576, OHALF = OUTER / 2, ON = OUTER / OCELL;
+/** the walkable world's width (m): one of WORLD_SIZES (anything else: the nearest) */
+export function setWorldSize( size ) {
+
+	const s = WORLD_SIZES.reduce( ( a, b ) => ( Math.abs( b - size ) < Math.abs( a - size ) ? b : a ) );
+	WORLD = s; HALF = s / 2;
+	// (the ring: its inner edge on its own tile grid — (OHALF − HALF) a whole number of OCELL × TILE)
+	OUTER = Math.max( 24576, 2 * s ); OHALF = OUTER / 2; ON = OUTER / OCELL;
+	return s;
+
+}
 export const SEA = 0;
 export const SNOW = 330; // m: the snow line (± its noise)
 
