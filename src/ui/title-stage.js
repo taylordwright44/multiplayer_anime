@@ -19,6 +19,7 @@ import { GodRays } from '../engine/lib/godrays.js';
 import { toon, sunDirUniform, sunColorUniform, windPhase, windTime, cloudsOn, cloudShadows, cloudCover, fieldColor, bladePatch, grassSway, SWAY, cardMaterial, paintedMaterial, loadTextures, clearTerrainShadow, terrainShadowNode, cardShadow } from '../engine/world.js';
 import { loadPack, needleMask, pineTree } from '../engine/pack.js';
 import { mulberry32 } from '../engine/lib/noise.js';
+import { obstacleIndex } from '../engine/scatter.js';
 import { outlineEdge, ink, finalGrade, cloudLayer } from '../engine/celpost.js';
 import { createCamp } from '../game/camp.js';
 import { sunAt } from '../game/game.js';
@@ -287,7 +288,7 @@ export function createTitleStage( { onReady = () => {}, onEditClosed = () => {},
 		// the camp (camp.js): the fire at the origin, the tent behind on the left (the climbing wall it makes too:
 		// taken away)
 		const before = new Set( scene.children );
-		const world = { scene, spawn: { x: 5, z: 1.5, yaw: 0 }, heightAt, colliders: [], bioAt: ( x, z, c ) => ( c === 2 ? 1 : 0 ) };
+		const world = { scene, spawn: { x: 5, z: 1.5, yaw: 0 }, heightAt, obstacles: obstacleIndex(), bioAt: ( x, z, c ) => ( c === 2 ? 1 : 0 ) };
 		camp = createCamp( world );
 		const box = new THREE.Box3(), c = new THREE.Vector3();
 		let fireLight = null;
