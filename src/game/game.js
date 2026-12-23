@@ -126,9 +126,12 @@ export const goldenOf = ( y ) => ( 1 - THREE.MathUtils.smoothstep( y, 0.2, 0.5 )
 // sun path: rises in the east at 6, sets in the west at 19, never overhead
 export function sunAt( h ) {
 
-	const t = ( h - 6 ) / 13; // 0 … 1 over the day
-	const el = Math.sin( Math.PI * THREE.MathUtils.clamp( t, 0, 1 ) ) * 0.95 - 0.06;
-	const az = Math.PI * t;
+	// over the day (6:00 → 19:00) up and over; over the night (19:00 → 6:00) on round under the land, as deep at
+	// midnight as it was high at noon — not held just under the horizon all night (its glow over the land, the sky
+	// never quite dark)
+	const day = h >= 6 && h <= 19, t = day ? ( h - 6 ) / 13 : ( ( h - 19 + 24 ) % 24 ) / 11;
+	const el = day ? Math.sin( Math.PI * t ) * 0.95 - 0.06 : - Math.sin( Math.PI * t ) * 0.95 - 0.06;
+	const az = Math.PI * t + ( day ? 0 : Math.PI );
 	const dir = new THREE.Vector3( Math.cos( az ) * Math.cos( el ), Math.sin( el ), - 0.45 * Math.cos( el ) ).normalize();
 	const low = THREE.MathUtils.smoothstep( dir.y, - 0.05, 0.35 ); // low sun: warmer, dimmer
 	const col = new THREE.Color( 1, 0.62 + 0.33 * low, 0.38 + 0.5 * low );
@@ -155,9 +158,11 @@ const phaseName = ( age ) => PHASES[ Math.round( age * 8 ) % 8 ];
 function moonAt( h, age = 0.5 ) {
 
 	const rise = 18.3 + ( age - 0.5 ) * 24;
-	const t = ( ( ( h - rise ) % 24 + 48 ) % 24 ) / 12.75;
-	const el = Math.sin( Math.PI * THREE.MathUtils.clamp( t, 0, 1 ) ) * 0.8 - 0.06;
-	const az = Math.PI * THREE.MathUtils.clamp( t, 0, 1 );
+	// up for 12.75 h, then round under the land for the rest (as the sun: not held just under the horizon, where its
+	// glow lit the sky over the land where it had set)
+	const t = ( ( ( h - rise ) % 24 + 48 ) % 24 ) / 12.75, up = t <= 1, u = up ? t : ( t - 1 ) / ( 24 / 12.75 - 1 );
+	const el = up ? Math.sin( Math.PI * u ) * 0.8 - 0.06 : - Math.sin( Math.PI * u ) * 0.8 - 0.06;
+	const az = Math.PI * u + ( up ? 0 : Math.PI );
 	const dir = new THREE.Vector3( Math.cos( az ) * Math.cos( el ), Math.sin( el ), 0.35 * Math.cos( el ) ).normalize();
 	return { dir, col: new THREE.Color( 0.6, 0.7, 1.0 ), strength: 0.6 * horizonFade( dir.y ) * moonLight( age ) };
 
@@ -417,7 +422,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		const side = max( dot( normalize( vec3( dir.x, 0, dir.z ).add( vec3( 0, 1e-4, 0 ) ) ), normalize( vec3( uSunDir.x, 0, uSunDir.z ).add( vec3( 0, 1e-4, 0 ) ) ) ), 0 );
 		c = mix( c, c.mul( vec3( 1.3, 0.92, 0.66 ) ).add( vec3( 0.14, 0.05, 0 ) ), uGolden.mul( pow( float( 1 ).sub( up ), 2.5 ) ).mul( side.mul( 0.6 ).add( 0.4 ) ).mul( 0.85 ) );
 		const m = max( dot( dir, uMoonDir ), 0 );
-		c = c.add( color( 0x8ea4d6 ).mul( pow( m, 24 ).mul( 0.22 ).add( pow( m, 400 ).mul( 0.5 ) ) ).mul( uNight ).mul( uMoonLit ) );
+		c = c.add( color( 0x8ea4d6 ).mul( pow( m, 24 ).mul( 0.22 ).add( pow( m, 400 ).mul( 0.5 ) ) ).mul( uNight ).mul( uMoonLit ).mul( smoothstep( - 0.05, 0.03, uMoonDir.y ) ) ); // (gone as it sets)
 		// bad weather: the sky (and with it the haze over the land) greyed and dimmed; lightning lights it all
 		c = mix( c, vec3( dot( c, vec3( 0.3, 0.55, 0.15 ) ) ).mul( vec3( 0.86, 0.9, 0.98 ) ).mul( 0.55 ), uDark );
 		return c.add( vec3( 0.55, 0.6, 0.78 ).mul( uFlash ) );
