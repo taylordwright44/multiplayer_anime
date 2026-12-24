@@ -170,6 +170,8 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 
 			sim.npcs?.step( 1 / HZ, players );
 			sim.tick ++;
+			// (what lasts a while — a felled tree, a smashed rock's pieces: game.js — gone at its time)
+			if ( sim.tick % 30 === 0 ) for ( const b of [ ...bodies.values() ] ) if ( b.desc.die && sim.tick >= b.desc.die ) removeBody( b.id );
 			if ( sim.world ) { sim.world.step( sim.tick ); if ( sim.world.takeDirty() ) sim.structureChanged = true; }
 			steps ++;
 			for ( let i = respawns.length - 1; i >= 0; i -- ) if ( respawns[ i ].tick <= sim.tick ) { addBody( respawns[ i ].d, respawns[ i ].s ); respawns.splice( i, 1 ); }
@@ -519,8 +521,8 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 					const v = act.fling;
 					if ( Array.isArray( v ) && v.length === 3 && v.every( Number.isFinite ) ) {
 
-						// (thrown: at most 26 m/s, slower the heavier)
-						const cap = Math.min( 26, 1400 / ( b.desc.mass ?? 20 ) ), l = Math.hypot( ...v ), k = l > cap ? cap / l : 1;
+						// (thrown: at most 26 m/s, slower the heavier — a felled tree ~15)
+						const cap = Math.min( 26, 2400 / ( b.desc.mass ?? 20 ) ), l = Math.hypot( ...v ), k = l > cap ? cap / l : 1;
 						physics.throwBody( act.id, v.map( ( c ) => c * k ) );
 
 					}

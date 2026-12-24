@@ -10,6 +10,11 @@
 //   hv.near( x, z, r )                   the trees and rocks within r m (their trunk's or rock's edge)
 //   hv.update( dt )
 //   hv.onGrow( key )                     (set by the game) a node back: what I'd cut off it is forgotten
+//   hv.onLanded( { key, p, q, size, mass } ) (set by the game) a felled tree come to rest: where its physics body goes
+//                                        (whoever runs the world makes it: kind 'tree', src its key) — then drawn
+//                                        where that body is, till it's gone
+//   hv.onSmash( n )                      (set by the game) a rock smashed: its pieces (whoever runs the world makes them)
+//   hv.kindOf( key )                     a tree's kind (felled trees are drawn from a few slots of each)
 
 import * as THREE from 'three/webgpu';
 import { toon } from '../engine/world.js';
@@ -19,7 +24,7 @@ const GRAVITY = 16;
 const ZERO = new THREE.Matrix4().makeScale( 0, 0, 0 );
 const CELL = 8;
 
-export function createHarvest( { scene, world, ws, onObstacle = () => {} } ) {
+export function createHarvest( { scene, world, ws, onObstacle = () => {}, sim = null } ) {
 
 	// ---- what can be cut near a place (for a blow's target): the world's, by chunk (scatter.js: made when asked for)
 	const nodesAround = ( x, z, R ) => world.nodesIn( x - R, z - R, x + R, z + R );
@@ -62,8 +67,8 @@ export function createHarvest( { scene, world, ws, onObstacle = () => {} } ) {
 	// ---- felled trees: the tree's own parts, toppling about its foot away from the blow, then sinking into the ground.
 	// Drawn from a few slots per kind of tree, made now and kept (shrunk to nothing when not in use): a mesh joining
 	// or leaving the scene makes the meshlet pipeline rebuild its culling buffers — a frame of a quarter second
-	const FALL_SLOTS = 3;
-	const fallKinds = new Map(); // kind → { meshes, free: [ slot ] }
+	const FALL_SLOTS = 5;
+	const fallKinds = new Map(); // kind → { meshes, free: [ slot ], top, half } (top, half: its height and half its width, in its own units)
 	for ( const kind of world.treeKinds ) {
 
 		if ( fallKinds.has( kind ) ) continue;
@@ -79,7 +84,9 @@ export function createHarvest( { scene, world, ws, onObstacle = () => {} } ) {
 			return m;
 
 		} );
-		fallKinds.set( kind, { meshes, free: [ ...Array( FALL_SLOTS ).keys() ] } );
+		const box = new THREE.Box3();
+		for ( const part of kind.parts ) { if ( ! part.geo.boundingBox ) part.geo.computeBoundingBox(); box.union( part.geo.boundingBox ); }
+		fallKinds.set( kind, { meshes, free: [ ...Array( FALL_SLOTS ).keys() ], top: box.max.y, half: Math.max( box.max.x - box.min.x, box.max.z - box.min.z ) / 2 } );
 
 	}
 	const falling = [];
@@ -91,7 +98,7 @@ export function createHarvest( { scene, world, ws, onObstacle = () => {} } ) {
 		const slot = F.free.shift();
 		for ( const m of F.meshes ) if ( m.userData.part.colors && t.tint ) { m.setColorAt( slot, t.tint ); m.instanceColor.needsUpdate = true; }
 		const l = Math.hypot( dir[ 0 ], dir[ 1 ] ) || 1;
-		falling.push( { F, slot, t, pos: new THREE.Vector3( t.x, t.y + t.fk.dy * t.s, t.z ), local: new THREE.Matrix4().compose( new THREE.Vector3(), new THREE.Quaternion().setFromAxisAngle( new THREE.Vector3( 0, 1, 0 ), t.rot ), new THREE.Vector3().setScalar( t.fk.scale * t.s ) ),
+		falling.push( { key: n.key, body: null, F, slot, t, pos: new THREE.Vector3( t.x, t.y + t.fk.dy * t.s, t.z ), local: new THREE.Matrix4().compose( new THREE.Vector3(), new THREE.Quaternion().setFromAxisAngle( new THREE.Vector3( 0, 1, 0 ), t.rot ), new THREE.Vector3().setScalar( t.fk.scale * t.s ) ),
 			axis: new THREE.Vector3( dir[ 1 ] / l, 0, - dir[ 0 ] / l ), dir: [ dir[ 0 ] / l, dir[ 1 ] / l ], a: 0, w: 0.15, age: 0, landed: - 1, n, sink: 0, shrink: 1 } );
 
 	};
@@ -102,6 +109,21 @@ export function createHarvest( { scene, world, ws, onObstacle = () => {} } ) {
 		falling.splice( falling.indexOf( F ), 1 );
 
 	};
+
+	hv.FALL_SLOTS = FALL_SLOTS;
+	hv.felled = () => falling.map( ( F ) => ( { key: F.key, body: F.body } ) ); // (what's drawn felled: tests)
+	hv.kindOf = ( key ) => world.nodes.get( key )?.t.fk ?? null;
+	// (a felled tree as a body: trunk radius, trunk length, crown radius; its middle up the trunk — where the body is)
+	const treeShape = ( F ) => {
+
+		const k = F.t.fk.scale * F.t.s, H = F.F.top * k;
+		return { r: Math.max( 0.15, F.n.r ), L: H * 0.9, cr: Math.max( 0.6, F.F.half * k * 0.55 ), mid: H * 0.45 };
+
+	};
+	const qa = new THREE.Quaternion(), va = new THREE.Vector3(), down = new THREE.Matrix4();
+	const bodyFor = ( key ) => { if ( ! sim ) return null; for ( const b of sim.bodies.values() ) if ( b.desc.kind === 'tree' && b.desc.src === key ) return b; return null; };
+	const pose = new Array( 7 );
+	let adoptT = 0;
 
 	// ---- following the shared state
 	hv.sync = () => {
@@ -127,7 +149,7 @@ export function createHarvest( { scene, world, ws, onObstacle = () => {} } ) {
 			seenEvent = e.n;
 			const n = e.key ? world.nodes.get( e.key ) : null;
 			if ( e.k === 'fell' && n ) fell( n, e.dir ?? [ 0, 1 ] );
-			if ( e.k === 'smash' && n ) { hv.chips( n.x, n.y + n.s * 0.4, n.z, 'stone', 14, 0.18 * Math.max( 0.8, n.s ), 4 ); hv.chips( n.x, n.y + n.s * 0.3, n.z, 'stone', 6, 0.3 * n.s, 2.5 ); }
+			if ( e.k === 'smash' && n ) { hv.chips( n.x, n.y + n.s * 0.4, n.z, 'stone', 14, 0.18 * Math.max( 0.8, n.s ), 4 ); hv.chips( n.x, n.y + n.s * 0.3, n.z, 'stone', 6, 0.3 * n.s, 2.5 ); hv.onSmash?.( n ); }
 			if ( e.k === 'wreck' ) for ( const [ x, y, z ] of e.at3 ?? [] ) hv.chips( x, y + 1, z, 'wood', 8, 0.2, 3.5 );
 
 		}
@@ -177,12 +199,30 @@ export function createHarvest( { scene, world, ws, onObstacle = () => {} } ) {
 				if ( F.a >= 1.45 ) {
 
 					F.a = 1.45; F.landed = F.age;
+					// (its body, where it lies: whoever runs the world makes it)
+					const S = treeShape( F ), qq = qa.setFromAxisAngle( F.axis, F.a ), o = va.set( 0, S.mid, 0 ).applyQuaternion( qq ).add( at );
+					hv.onLanded?.( { key: F.key, p: [ o.x, o.y + 0.15, o.z ], q: [ qq.x, qq.y, qq.z, qq.w ], size: [ S.r, S.L, S.cr ], mass: Math.min( 160, Math.max( 50, 40 * S.L * S.r ) ) } );
 					const h = ( F.n.s ?? 1 ) * 9;
 					for ( let k = 1; k <= 3; k ++ ) hv.chips( at.x + F.dir[ 0 ] * h * k / 4, at.y + 0.3, at.z + F.dir[ 1 ] * h * k / 4, 'bark', 4, 0.16, 2.5 );
 
 				}
 
-			} else if ( F.age - F.landed > 1.2 ) {
+			} else if ( F.body === null && sim && ( F.body = bodyFor( F.key )?.id ?? null ) !== null ) {
+
+				// (now a body: below)
+
+			} else if ( F.body !== null ) {
+
+				const b = sim.bodies.get( F.body );
+				if ( ! b ) { endFall( F ); continue; }
+				// (where its body is, its middle; shrinking away at the end of its time)
+				sim.pose( F.body, pose );
+				const k = b.desc.die ? Math.min( 1, Math.max( 0.001, ( b.desc.die - sim.drawTick() ) / 90 ) ) : 1, S = treeShape( F );
+				m4.compose( v.set( pose[ 0 ], pose[ 1 ], pose[ 2 ] ), q.set( pose[ 3 ], pose[ 4 ], pose[ 5 ], pose[ 6 ] ), sc.setScalar( k ) ).multiply( down.makeTranslation( 0, - S.mid, 0 ) ).multiply( F.local );
+				for ( const m of F.F.meshes ) { m.setMatrixAt( F.slot, m4 ); m.instanceMatrix.needsUpdate = true; }
+				continue;
+
+			} else if ( F.age - F.landed > ( sim?.physics ? 2.5 : 1.2 ) ) { // (no body come: as before, sinking away)
 
 				// lying a moment, then sinking into the ground and shrinking away
 				const k = Math.min( 1, ( F.age - F.landed - 1.2 ) / 1.3 );
@@ -190,9 +230,27 @@ export function createHarvest( { scene, world, ws, onObstacle = () => {} } ) {
 				if ( k >= 1 ) { endFall( F ); continue; }
 
 			}
+			if ( F.body !== null ) continue; // (its first frame as a body: drawn from the next)
 			// (toppled about its foot, sunk, shrunk — then the tree in its own frame)
 			m4.compose( v.set( at.x, at.y - F.sink, at.z ), q.setFromAxisAngle( F.axis, F.a ), sc.setScalar( F.shrink ) ).multiply( F.local );
 			for ( const m of F.F.meshes ) { m.setMatrixAt( F.slot, m4 ); m.instanceMatrix.needsUpdate = true; }
+
+		}
+
+		// (felled trees lying about that I didn't see fall — joined since: drawn too, a slot free)
+		if ( sim && ( adoptT += dt ) > 0.5 ) {
+
+			adoptT = 0;
+			for ( const b of sim.bodies.values() ) {
+
+				if ( b.desc.kind !== 'tree' || falling.some( ( F ) => F.body === b.id || ( F.body === null && F.key === b.desc.src ) ) ) continue;
+				const n = world.nodes.get( b.desc.src ), F = n && fallKinds.get( n.t.fk );
+				if ( ! F?.free.length ) continue;
+				fell( n, [ 0, 1 ] );
+				const e = falling[ falling.length - 1 ];
+				e.body = b.id; e.landed = 0; e.a = 1.45;
+
+			}
 
 		}
 

@@ -29,7 +29,7 @@ const CHUNK = 16, WIN = 96; // (m: a chunk; the search window's side, around the
 const SQ2 = Math.SQRT2;
 const STEP = 0.8; // m: the most a creature steps up or down onto or off a building's foundation
 
-export function createPathfinder( { heightAt, colliders = [], sea = 0, maxSlope = 0.75, clearance = 0.45, maxChunks = 600, nav = null, cross = null } ) {
+export function createPathfinder( { heightAt, colliders = [], sea = 0, ice = null, maxSlope = 0.75, clearance = 0.45, maxChunks = 600, nav = null, cross = null } ) {
 
 	// the trunks and rocks: the world's index (scatter.js) or, a plain list, one of its own. A chunk's walkable cells
 	// are worked out against those reaching it (asked for once a chunk)
@@ -60,7 +60,7 @@ export function createPathfinder( { heightAt, colliders = [], sea = 0, maxSlope 
 
 			const k = j * ( CHUNK + 1 ) + i, h00 = H[ k ], h10 = H[ k + 1 ], h01 = H[ k + CHUNK + 1 ], h11 = H[ k + CHUNK + 2 ];
 			const gx = ( h10 + h11 - h00 - h01 ) / 2, gz = ( h01 + h11 - h00 - h10 ) / 2;
-			const dry = Math.min( h00, h10, h01, h11 ) > sea + 0.15;
+			const dry = Math.min( h00, h10, h01, h11 ) > sea + 0.15 || !! ice?.( x0 + i + 0.5, z0 + j + 0.5 ); // (a frozen lake: ground)
 			c[ j * CHUNK + i ] = dry && Math.hypot( gx, gz ) < maxSlope && ! blockedByThing( near, x0 + i + 0.5, z0 + j + 0.5 ) ? 1 : 0;
 			const b = nav?.( x0 + i + 0.5, z0 + j + 0.5, ( h00 + h10 + h01 + h11 ) / 4 );
 			if ( b?.wall ) ( c.w ??= new Uint8Array( CHUNK * CHUNK ) )[ j * CHUNK + i ] = 1;

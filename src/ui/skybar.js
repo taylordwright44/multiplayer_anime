@@ -29,11 +29,12 @@ const sun = ( dx = 0, dy = 0, s = 1 ) => {
 };
 const stars = `<g fill="${ MOON }"><path d="M -3 -3 l .9 2.1 2.1 .9 -2.1 .9 -.9 2.1 -.9 -2.1 -2.1 -.9 2.1 -.9 Z"/><circle cx="4" cy="-5" r=".9"/><circle cx="5" cy="3" r="1.1"/><circle cx="-5" cy="5" r=".7"/></g>`;
 const drops = `<g stroke="${ RAIN }" stroke-width="1.3" stroke-linecap="round"><line x1="-3" y1="5" x2="-4" y2="7.6"/><line x1="0.5" y1="5" x2="-0.5" y2="7.6"/><line x1="4" y1="5" x2="3" y2="7.6"/></g>`;
+const flakes = `<g fill="#ffffff"><circle cx="-3.6" cy="5.4" r="1"/><circle cx="0.2" cy="7.4" r="1"/><circle cx="3.6" cy="5.4" r="1"/></g>`;
 const bolt = `<path fill="${ BOLT }" d="M 0.8 3.2 L -2.2 7.4 L 0 7.4 L -1.2 10 L 2.6 5.6 L 0.4 5.6 L 1.8 3.2 Z"/>`;
 const fogLines = `<g stroke="${ CLOUD }" stroke-width="1.4" stroke-linecap="round" opacity=".9"><line x1="-7" y1="-2" x2="5" y2="-2"/><line x1="-5" y1="1.5" x2="7" y2="1.5"/><line x1="-7" y1="5" x2="4" y2="5"/></g>`;
 
 // the weather's icon: clear (the sun by day, stars by night), cloudy (the sun or stars behind a cloud), overcast,
-// rain, storm, fog
+// rain, snow (rain where it's cold), storm, fog
 export function weatherSvg( weather, night, foggy ) {
 
 	const body = foggy && ( weather === 'clear' || weather === 'cloudy' ) ? `${ night ? '' : sun( 2, -3, 0.6 ) }${ fogLines }`
@@ -41,12 +42,13 @@ export function weatherSvg( weather, night, foggy ) {
 		: weather === 'cloudy' ? `${ night ? `<g transform="translate(2 -3) scale(.8)">${ stars }</g>` : sun( 2.5, - 2.5, 0.75 ) }${ cloud( CLOUD, - 0.5, 1.5, 0.9 ) }`
 		: weather === 'overcast' ? `${ cloud( CLOUD_DARK, 2, - 2.5, 0.75 ) }${ cloud( CLOUD, - 0.5, 1.2 ) }`
 		: weather === 'rain' ? `${ cloud( CLOUD_DARK, 0, - 1.5 ) }${ drops }`
+		: weather === 'snow' ? `${ cloud( CLOUD_DARK, 0, - 1.5 ) }${ flakes }`
 		: `${ cloud( '#6f7b8a', 0, - 2 ) }${ bolt }`;
 	return `<svg viewBox="-9 -9 18 18" width="18" height="18">${ body }</svg>`;
 
 }
 
-const NAMES = { clear: 'Clear', cloudy: 'Cloudy', overcast: 'Overcast', rain: 'Rain', storm: 'Thunderstorm' };
+const NAMES = { clear: 'Clear', cloudy: 'Cloudy', overcast: 'Overcast', rain: 'Rain', snow: 'Snow', storm: 'Thunderstorm' };
 
 export function createSkybar( parent ) {
 

@@ -12,6 +12,9 @@
 // Landscape, from large to small: a domain-warped continent field (lowlands, lakes where it dips under the sea level),
 // ridged mountain ranges in a mask that keeps them 0.4–1 km away from the spawn, rolling hills, fine detail; dry
 // regions are terraced into mesas (striped red rock and sand). Biomes come from moisture, dryness, height and slope.
+// The climate runs one way across the map (climate, coldSite): snow in the north (−z), whatever the height, desert only in
+// the south, temperate country between — so the two never meet, and each comes on gradually. Only looks: the heights don't
+// know of it (dry land out of the hot side is still terraced, but green, or under snow).
 
 import { createNoise3, fbm, ridged } from './lib/noise.js';
 import { createRivers } from './rivers.js';
@@ -42,7 +45,8 @@ const hex = ( h ) => [ ( ( h >> 16 ) & 255 ) / 255, ( ( h >> 8 ) & 255 ) / 255, 
 const mixc = ( a, b, t ) => [ mix( a[ 0 ], b[ 0 ], t ), mix( a[ 1 ], b[ 1 ], t ), mix( a[ 2 ], b[ 2 ], t ) ];
 
 const C = {
-	meadow: hex( 0x8cc04a ), grass: hex( 0x62a23a ), forest: hex( 0x3b6b2c ), alpine: hex( 0x8b9a62 ), rock: hex( 0x8b887e ),
+	meadow: hex( 0x8cc04a ), grass: hex( 0x62a23a ), forest: hex( 0x3b6b2c ), alpine: hex( 0x8b9a62 ), rock: hex( 0x8b887e ), snow: hex( 0xf0f5fa ),
+	savanna: hex( 0xc2b352 ), heath: hex( 0x8c9468 ), frost: hex( 0xd3ded6 ),
 	sand: hex( 0xdcc78e ), flat: hex( 0xe0bf85 ), silt: hex( 0x7d8a6e ), deep: hex( 0x3f5358 ), strata: [ hex( 0xd9a066 ), hex( 0xc0693d ), hex( 0xe6c58f ), hex( 0xb0522e ), hex( 0xcf8a52 ) ]
 };
 
@@ -51,7 +55,8 @@ export function createTerrain( seed = 7, half = HALF ) {
 
 	const n = createNoise3( seed ), m = createNoise3( seed * 7 + 3 );
 
-	const fields = ( x, z ) => {
+	let dryAt = 0; // (where the dry country's noise is read from: below)
+	const warm = ( x, z ) => {
 
 		const wx = x + 240 * fbm( m, x / 1100, 1.7, z / 1100, { octaves: 3 } );
 		const wz = z + 240 * fbm( m, x / 1100, 8.3, z / 1100, { octaves: 3 } );
@@ -66,14 +71,14 @@ export function createTerrain( seed = 7, half = HALF ) {
 		const seaward = coastIn - edge;
 		const inland = 1 - sm( - 900, - 250, seaward ); // (mountains and deserts end short of it)
 		const mtn = sm( - 0.08, 0.22, fbm( n, wx / 1800 + 7, 4.4, wz / 1800, { octaves: 2 } ) ) * sm( 400, 1000, r ) * inland;
-		const dry = sm( 0.05, 0.22, fbm( m, x / 2200, 2.2, z / 2200 + 5, { octaves: 2 } ) ) * sm( 600, 1300, r ) * ( 0.4 + 0.6 * inland );
+		const dry = sm( 0.05, 0.22, fbm( m, x / 2200 + dryAt, 2.2, z / 2200 + 5, { octaves: 2 } ) ) * sm( 600, 1300, r ) * ( 0.4 + 0.6 * inland );
 		const moist = fbm( m, x / 650, 5.5, z / 650, { octaves: 3 } );
 		return { wx, wz, r, home, cont, mtn, dry, moist, seaward };
 
 	};
 
 	// the land without rivers and their lakes (rivers.js traces them over it)
-	const base = ( x, z, f = fields( x, z ) ) => {
+	const base = ( x, z, f = warm( x, z ) ) => {
 
 		const { wx, wz, home, cont, mtn, dry } = f;
 		// lowlands; lakes where the continent dips deepest (never at the spawn): a few, not big
@@ -105,47 +110,126 @@ export function createTerrain( seed = 7, half = HALF ) {
 		return h;
 
 	};
-	const R = createRivers( { base, fields, half, noise: m, seed } );
+	// (the dry country has to have a good piece in the south, where the desert is: its noise read a way along until it has)
+	{
+
+		let most = - 1, at = 0;
+		for ( let k = 0; k < 12 && most < 30; k ++ ) {
+
+			dryAt = k * 7.3;
+			let hot = 0;
+			for ( let i = - 9; i <= 9; i ++ ) for ( let j = 2; j <= 9; j ++ ) { const f = warm( i / 10 * half, j / 10 * half ); if ( f.dry > 0.5 && f.seaward < - 100 ) hot ++; }
+			if ( hot > most ) { most = hot; at = dryAt; }
+
+		}
+		dryAt = at;
+
+	}
+	const R = createRivers( { base, fields: warm, half, noise: m, seed } );
+
+	// ---- the climate: the cold lies north (−z), always; its middle, east or west, where there's the most gentle, low land for
+	// snow to lie on
+	const COLD_AT = 0.36, HOT_AT = 0.02; // (of the world's half width, along that way: snow past the one, desert short of the other)
+	let site = null;
+	const coldSite = () => {
+
+		if ( site ) return site;
+		const r = 0.2 * half, z0 = - 0.58 * half;
+		let best = - 1;
+		for ( const k of [ 0, - 1, 1, - 2, 2, - 3, 3, - 4, 4 ] ) {
+
+			const x0 = k * 0.1 * half;
+			let ok = 0;
+			for ( let i = 0; i < 40; i ++ ) {
+
+				const q = r * Math.sqrt( ( i + 0.5 ) / 40 ), b = i * 2.4, x = x0 + Math.cos( b ) * q, z = z0 + Math.sin( b ) * q, f = warm( x, z ), h = base( x, z, f );
+				if ( h > SEA + 3 && h < 200 && f.mtn < 0.3 && Math.hypot( base( x + 6, z ) - h, base( x, z + 6 ) - h ) < 1.2 ) ok ++;
+
+			}
+			if ( ok > best ) { best = ok; site = { x: x0, z: z0, r, ux: 0, uz: - 1 }; }
+
+		}
+		return site;
+
+	};
+	// how far along the cold's way (in half widths), its lines wandering in bays and tongues, ragged close to
+	const BEND = 0.55;
+	const climate = ( x, z ) => {
+
+		const S = coldSite(), w = 0.42 * half;
+		return ( x * S.ux + z * S.uz + 70 * fbm( m, x / 330 + 40, 27.7, z / 330, { octaves: 3 } ) ) / half + BEND * fbm( m, x / w + 31, 33.3, z / w, { octaves: 2 } );
+
+	};
+	const chillAt = ( s, x, z ) => sm( COLD_AT - 0.11, COLD_AT + 0.11, s ) * sm( 420, 620, Math.hypot( x, z ) ); // (never the spawn's meadow)
+	const fields = ( x, z ) => {
+
+		const f = warm( x, z ), s = climate( x, z );
+		f.cold = chillAt( s, x, z );
+		f.heat = 1 - sm( - 0.3, 0.12, s ); // (the meadows' yellowing toward the hot side)
+		f.arid = f.dry * ( 1 - sm( HOT_AT - 0.06, HOT_AT + 0.06, s ) );
+		return f;
+
+	};
+	/** how cold it is there, 0 … 1 ( > ½: under snow) */
+	const cold = ( x, z ) => {
+
+		const S = coldSite();
+		if ( ( x * S.ux + z * S.uz + 70 ) / half + BEND < COLD_AT - 0.11 ) return 0; // (nowhere near)
+		return chillAt( climate( x, z ), x, z );
+
+	};
 	const height = ( x, z, f = fields( x, z ) ) => R.carve( x, z, base( x, z, f ) );
 	let bridges = null;
 
 	/** ground colour (linear 0..1, sRGB-encoded values) and biome weights at a point, given its height and slope (rise / run) */
 	const biome = ( x, z, h, slope, f ) => {
 
-		const lush = sm( - 0.15, 0.35, f.moist ) * ( 1 - f.dry );
+		const lush = sm( - 0.15, 0.35, f.moist ) * ( 1 - f.arid );
 		const coast = sm( - 400, - 100, f.seaward ); // (the sea's beaches: wider than a lake's)
 		const shore = 1 - sm( SEA + 1, SEA + 3.5 + 2 * coast, h );
 		const steep = sm( 0.55, 0.95, slope );
 		const high = sm( 170, 300, h );
 		let tree = sm( - 0.05, 0.3, f.moist ) * ( 1 - f.dry ) * ( 1 - sm( 0.45, 0.7, slope ) ) * ( 1 - sm( SNOW - 60, SNOW - 10, h ) ) * sm( SEA + 2.5, SEA + 5, h );
 		tree *= sm( 60, 160, f.r ) * 0.95 + 0.05; // the spawn meadow: a few trees
-		const grass = ( 1 - f.dry ) * ( 1 - shore ) * ( 1 - steep ) * ( 1 - sm( SNOW - 40, SNOW, h ) );
+		const grass = ( 1 - f.arid ) * ( 1 - shore ) * ( 1 - steep ) * ( 1 - sm( SNOW - 40, SNOW, h ) );
 		const rocky = Math.max( steep, f.mtn * high * 0.6, f.dry * 0.5 );
 
 		let c = mixc( C.meadow, C.grass, lush );
 		c = mixc( c, C.forest, tree * 0.75 ); // forests read as dark masses from afar (where the trees themselves are culled)
 		c = mixc( c, C.alpine, high * 0.7 );
-		if ( f.dry > 0 ) {
+		// (toward the desert the meadows turn to gold; toward the snow they dull, then frost over, paler and paler, before the snow itself: the grass takes its colour from here)
+		c = mixc( c, C.savanna, 0.5 * f.heat * ( 1 - 0.7 * tree ) );
+		c = mixc( c, C.heath, 0.5 * sm( 0, 0.15, f.cold ) );
+		c = mixc( c, C.frost, 0.92 * sm( 0.03, 0.42, f.cold + 0.05 * n( x / 45, 3.9, z / 45 ) * sm( 0, 0.1, f.cold ) ) );
+		if ( f.arid > 0 ) {
 
 			const band = C.strata[ ( ( Math.floor( h / 7 ) % 5 ) + 5 ) % 5 ];
-			c = mixc( c, slope < 0.25 ? C.flat : band, f.dry );
+			c = mixc( c, slope < 0.25 ? C.flat : band, f.arid );
 
 		}
 
 		c = mixc( c, C.sand, shore );
 		// the sea floor (and a lake's): sand by the shore, silt and weed further down, dark in the deep
 		if ( h < SEA ) { c = mixc( c, C.silt, sm( 3, 18, SEA - h ) * 0.8 ); c = mixc( c, C.deep, sm( 25, 90, SEA - h ) ); }
-		c = mixc( c, C.rock, steep * ( 1 - f.dry * 0.6 ) );
-		const v = 0.93 + 0.14 * n( x / 37, 2.2, z / 37 ); // painterly brightness patches
+		c = mixc( c, C.rock, steep * ( 1 - f.arid * 0.6 ) );
+		// snow over it all but the cliffs, down to the water's edge, thin and patchy where the cold country begins
+		// (by the sea a strip of beach is left bare; a lake's or a river's bank is white down to the water)
+		const bare = 1 - sm( - 120, - 220, f.seaward );
+		const snow = f.cold > 0 ? sm( 0.32, 0.62, f.cold + 0.14 * n( x / 21, 5.2, z / 21 ) + 0.12 * n( x / 90, 7.7, z / 90 ) ) * sm( SEA - 1.1 + 1.7 * bare, SEA - 0.5 + 2.3 * bare, h ) * ( 1 - 0.85 * steep ) : 0;
+		if ( snow > 0 ) c = mixc( c, C.snow, snow );
+		const v = 0.93 + 0.14 * n( x / 37, 2.2, z / 37 ) * ( 1 - 0.75 * snow ) + 0.05 * snow; // painterly brightness patches
 		c = [ c[ 0 ] * v, c[ 1 ] * v, c[ 2 ] * v ];
 		// surface for the detail textures: sand (beaches, dry flats) and rock (cliffs, high mountain ground)
-		const sand = Math.max( shore, f.dry * ( 1 - steep ) );
-		const rock = Math.max( steep * ( 1 - f.dry * 0.4 ), f.mtn * high * 0.6 );
-		return { c, tree, grass, rocky, dry: f.dry, sand, rock };
+		const sand = Math.max( shore, f.arid * ( 1 - steep ) ) * ( 1 - snow );
+		const rock = Math.max( steep * ( 1 - f.arid * 0.4 ), f.mtn * high * 0.6 ) * ( 1 - snow );
+		return { c, tree, grass, rocky, dry: f.arid, sand, rock };
 
 	};
 
-	return { fields, height, biome, noise: n, rivers: R.rivers, lakes: R.lakes, caves: R.caves, rocks: R.rocks, flowAt: R.flowAt, flowMap: R.flowMap,
+	return { fields, height, biome, cold, coldSite,
+		/** the land without its rivers (its lakes in it), and how far out to sea (m; < 0 inland): ice.js */
+		still: ( x, z ) => R.land( x, z ), seawardAt: ( x, z ) => warm( x, z ).seaward,
+	 noise: n, rivers: R.rivers, lakes: R.lakes, caves: R.caves, rocks: R.rocks, flowAt: R.flowAt, flowMap: R.flowMap,
 		get bridges() { return bridges ??= R.bridgesFor( height ); } };
 
 }

@@ -133,9 +133,9 @@ export function poseOf( player, hero, aim, power = null ) {
 		x: + player.x.toFixed( 3 ), y: + player.y.toFixed( 3 ), z: + player.z.toFixed( 3 ),
 		yaw: + ( hero ? hero.yaw : player.yaw + Math.PI ).toFixed( 3 ),
 		g: player.onGround ? 1 : 0, fly: player.fly ? 1 : 0, swim: player.swim ? 1 : 0, ck: + player.crouchK.toFixed( 2 ), aim: aim ? 1 : 0,
-		act: { crouch: a.crouch, roll: + a.roll.toFixed( 3 ), rollT: a.rollT, punch: + a.punch.toFixed( 3 ), punchT: + a.punchT.toFixed( 3 ), side: a.side, block: a.block,
+		act: { crouch: a.crouch, ice: a.ice ? [ + a.ice[ 0 ].toFixed( 2 ), + a.ice[ 1 ].toFixed( 2 ) ] : null, roll: + a.roll.toFixed( 3 ), rollT: a.rollT, punch: + a.punch.toFixed( 3 ), punchT: + a.punchT.toFixed( 3 ), side: a.side, block: a.block,
 			weapon: a.weapon, combo: a.combo, hit: + a.hit.toFixed( 3 ), plunge: + a.plunge.toFixed( 3 ), plRate: + a.plRate.toFixed( 2 ), slam: a.slam,
-			climb: a.climb, climbPitch: + a.climbPitch.toFixed( 3 ), climbT: + a.climbT.toFixed( 3 ), down: + ( a.down ?? 0 ).toFixed( 2 ), downT: + ( a.downT ?? 0 ).toFixed( 2 ), dieV: a.dieV ?? 0, sit: a.sit ?? 0, sitT: + ( a.sitT ?? 0 ).toFixed( 2 ), sleep: a.sleep ?? 0, at: a.at ?? null, skill: a.skill || '', sat: a.sat ?? null, blink: a.blink ?? 0, tk: a.tk ?? 0, orb: a.orb ?? 0, pw: + ( power?.melee ?? 1 ).toFixed( 2 ), sp: + ( power?.spell ?? 1 ).toFixed( 2 ) }
+			climb: a.climb, climbPitch: + a.climbPitch.toFixed( 3 ), climbT: + a.climbT.toFixed( 3 ), down: + ( a.down ?? 0 ).toFixed( 2 ), downT: + ( a.downT ?? 0 ).toFixed( 2 ), dieV: a.dieV ?? 0, sit: a.sit ?? 0, sitT: + ( a.sitT ?? 0 ).toFixed( 2 ), sleep: a.sleep ?? 0, at: a.at ?? null, skill: a.skill || '', sat: a.sat ?? null, blink: a.blink ?? 0, tk: a.tk ?? 0, tkTo: a.tkTo ?? null, tkFn: a.tkFn ?? 0, tkFid: a.tkFid ?? null, tkFv: a.tkFv ?? null, orb: a.orb ?? 0, pw: + ( power?.melee ?? 1 ).toFixed( 2 ), sp: + ( power?.spell ?? 1 ).toFixed( 2 ) }
 	};
 
 }

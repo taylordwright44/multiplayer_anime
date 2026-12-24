@@ -9,13 +9,18 @@
 //   ws.pack( full, tick )          into snapshots (full: everything; else only after a change, and the events)
 //   ws.apply( p, takeover )        from snapshots
 //   ws.save( tick ) / ws.load( data, tick )   the save file's part (save.js)
+//   ws.setBase( pieces )           what stands there from the seed (houses.js: the villages), the same on every machine:
+//                                  snapshots carry only what differs from it. A world saved before there were any
+//                                  (or under other rules) keeps its own: ws.load, ws.apply
 //   ws.pieces (Map id → piece), ws.cut (Map key → the tick it grows back), ws.version (changes when either does),
 //   ws.events: [ { n, k: 'fell' | 'smash' | 'wreck' | 'refund', … } ] (everyone sees each once, by n: game.js)
 
 import { PIECES, PIECE_TYPES, MATS, MAT_TYPES, matOf, costOf as pieceCost, hpOf } from '../game/building.js';
 import { ITEMS } from '../game/inventory.js';
+import { VILLAGE_ID } from '../game/houses.js';
 
 const HZ = 60;
+const BASE_V = 6; // (the villages' making, houses.js: one more whenever it changes — a world saved under another keeps its pieces as its own)
 export const REGROW = { tree: 180 * HZ, rock: 240 * HZ }; // ticks: a tree back after 3 minutes, a rock after 4
 const LATER = 30 * HZ; // (built over, or someone standing there: tried again this much later)
 const EVENT_KEEP = 3 * HZ;
@@ -34,6 +39,20 @@ const unpackPiece = ( a ) => {
 export function createWorldState( { layout, node } ) {
 
 	const ws = { pieces: new Map(), cut: new Map(), version: 0, events: [], nextId: 1 };
+	let base = new Map(), baseOn = false; // (the seed's pieces, by id — an unchanged one is the very object in ws.pieces; whether this world has them)
+	const NONE = new Map();
+	const theBase = () => ( baseOn ? base : NONE );
+	ws.setBase = ( list ) => {
+
+		base = new Map( list.map( ( p ) => [ p.id, { ...p, hp: hpOf( p.type, matOf( p ) ) } ] ) );
+		baseOn = base.size > 0;
+		for ( const p of base.values() ) ws.pieces.set( p.id, p );
+		ws.version ++;
+		layout.set( ws.pieces );
+
+	};
+	Object.defineProperty( ws, 'hasBase', { get: () => baseOn } );
+	const nextFree = () => { let n = ws.nextId; for ( const i of ws.pieces.keys() ) if ( i < VILLAGE_ID && i >= n ) n = i + 1; return n; };
 	const hp = new Map(); // (the authority) trees and rocks being cut: key → hit points left
 	let seq = 0, changedTick = - Infinity, tickNow = 0, dirty = false;
 	const changed = ( tick ) => { ws.version ++; changedTick = tick; dirty = true; layout.set( ws.pieces ); };
@@ -148,8 +167,8 @@ export function createWorldState( { layout, node } ) {
 
 		const p = ws.pieces.get( id );
 		if ( ! p || ! Number.isFinite( dmg ) ) return false;
-		p.hp -= Math.max( 0, dmg );
-		if ( p.hp > 0 ) { changed( tick ); return true; }
+		const left = p.hp - Math.max( 0, dmg );
+		if ( left > 0 ) { ws.pieces.set( id, { ...p, hp: left } ); changed( tick ); return true; }
 		wreck( removeFalling( id, tick ), tick );
 		return true;
 
@@ -182,7 +201,11 @@ export function createWorldState( { layout, node } ) {
 		if ( ws.events.length ) out.ev = ws.events;
 		if ( full || tick - changedTick < CHANGED_KEEP ) {
 
-			out.p = [ ...ws.pieces.values() ].map( packPiece );
+			// (b: this world has the seed's pieces — those as they were aren't sent; g: the ones gone)
+			const from = theBase();
+			out.p = [];
+			for ( const p of ws.pieces.values() ) if ( from.get( p.id ) !== p ) out.p.push( packPiece( p ) );
+			if ( baseOn ) { out.b = BASE_V; out.g = [ ...from.keys() ].filter( ( id ) => ! ws.pieces.has( id ) ); }
 			out.c = [ ...ws.cut ];
 
 		} else if ( ! out.ev ) return null;
@@ -197,7 +220,9 @@ export function createWorldState( { layout, node } ) {
 		seq = Math.max( seq, s.seq ?? 0 );
 		ws.events = Array.isArray( s.ev ) ? s.ev : [];
 		if ( ! Array.isArray( s.p ) || ! Array.isArray( s.c ) || ( s.v === ws.version && ! takeover ) ) return;
-		ws.pieces = new Map();
+		baseOn = s.b === BASE_V && base.size > 0;
+		ws.pieces = new Map( theBase() );
+		if ( Array.isArray( s.g ) ) for ( const id of s.g ) ws.pieces.delete( id );
 		for ( const a of s.p ) { const p = unpackPiece( a ); if ( p ) ws.pieces.set( p.id, p ); }
 		ws.cut = new Map( s.c.filter( ( e ) => Array.isArray( e ) && typeof e[ 0 ] === 'string' && Number.isFinite( e[ 1 ] ) ) );
 		ws.version = s.v ?? ws.version + 1;
@@ -207,14 +232,18 @@ export function createWorldState( { layout, node } ) {
 	};
 
 	// ---------------------------------------------------------------- the save file
-	ws.save = ( tick ) => ( { pieces: [ ...ws.pieces.values() ].map( packPiece ), cut: [ ...ws.cut ].map( ( [ k, at ] ) => [ k, Math.max( 0, at - tick ) ] ), nextId: ws.nextId } );
+	// (every piece, the seed's too: a save stands on its own, should the villages be made differently one day)
+	ws.save = ( tick ) => ( { ...( baseOn ? { base: BASE_V } : {} ), pieces: [ ...ws.pieces.values() ].map( packPiece ), cut: [ ...ws.cut ].map( ( [ k, at ] ) => [ k, Math.max( 0, at - tick ) ] ), nextId: ws.nextId } );
 	ws.load = ( data, tick ) => {
 
 		if ( ! data ) return;
+		baseOn = data.base === BASE_V && base.size > 0;
+		const from = theBase(), same = ( p, q ) => q && JSON.stringify( packPiece( p ) ) === JSON.stringify( packPiece( q ) );
 		ws.pieces = new Map();
-		for ( const a of data.pieces ?? [] ) { const p = Array.isArray( a ) ? unpackPiece( a ) : null; if ( p ) ws.pieces.set( p.id, p ); }
+		for ( const a of data.pieces ?? [] ) { const p = Array.isArray( a ) ? unpackPiece( a ) : null; if ( p ) ws.pieces.set( p.id, same( p, from.get( p.id ) ) ? from.get( p.id ) : p ); }
 		ws.cut = new Map( ( data.cut ?? [] ).filter( ( e ) => Array.isArray( e ) && typeof e[ 0 ] === 'string' && Number.isFinite( e[ 1 ] ) ).map( ( [ k, left ] ) => [ k, tick + left ] ) );
-		ws.nextId = Math.max( ws.nextId, data.nextId ?? 1, ...[ ...ws.pieces.keys() ].map( ( i ) => i + 1 ) );
+		ws.nextId = Math.max( ws.nextId, data.nextId ?? 1 );
+		ws.nextId = nextFree();
 		changed( tick );
 
 	};

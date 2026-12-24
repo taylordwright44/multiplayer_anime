@@ -524,6 +524,6 @@ export function createRivers( { base, fields, half, noise, seed } ) {
 
 	};
 
-	return { carve, flowAt, flowMap, bridgesFor, rivers, lakes, caves, rocks };
+	return { land, carve, flowAt, flowMap, bridgesFor, rivers, lakes, caves, rocks };
 
 }

@@ -10,7 +10,7 @@
 
 import * as THREE from 'three/webgpu';
 import { MeshToonNodeMaterial } from 'three/webgpu';
-import { If, fract, clamp, mod, normalGeometry, cameraViewMatrix, normalize, mx_noise_vec3, mx_worley_noise_float, reflect, min, varying, mrt, dFdx, dFdy, log2, vec4, Fn, texture, screenUV, length, distance, mx_noise_float, cameraPosition, diffuseColor, uv, positionWorld, uniform, positionLocal, positionGeometry, normalView, normalWorld, positionViewDirection, vec2, vec3, float, sin, cos, smoothstep, mix, max, dot, pow, color, select, abs, inverseSqrt, exp } from 'three/tsl';
+import { If, fract, clamp, mod, normalGeometry, cameraViewMatrix, normalize, mx_noise_vec3, mx_worley_noise_float, mx_worley_noise_vec2, reflect, min, varying, mrt, dFdx, dFdy, log2, vec4, Fn, texture, screenUV, length, distance, mx_noise_float, cameraPosition, diffuseColor, uv, positionWorld, uniform, positionLocal, positionGeometry, normalView, normalWorld, positionViewDirection, vec2, vec3, float, sin, cos, smoothstep, mix, max, dot, pow, color, select, abs, inverseSqrt, exp } from 'three/tsl';
 import { createNoise3, fbm, mulberry32 } from './lib/noise.js';
 import { broadleafTree, coniferTree } from './trees.js';
 import { loadPack, needleMask, pineTree } from './pack.js';
@@ -20,9 +20,12 @@ import { WORLD, HALF, OUTER, OHALF, OCELL, ON, TILE, SEA, SNOW, setWorldSize, DE
 import { adoptClusters, setClusters } from './meshlet-adopt.js';
 import { createTerrainStream } from './terrain-stream.js';
 import { createForest } from './forest.js';
+import { createIce } from './ice.js';
+import { placeAurora, auroraLight } from './aurora.js';
 import { createScatter, createPacked } from './scatter.js';
 import { createGridCache, GT } from './grid.js';
 import { createTerrain } from './terrain-gen.js';
+import { streetTexture, STREETS, STREET_M } from './streets.js';
 import { rankCards, cardFade } from './card-lod.js';
 import { createMeshlets, ready as meshletsReady } from 'three/addons/utils/MeshletGeometryUtils.js';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
@@ -64,6 +67,7 @@ export const sunColorUniform = uniform( new THREE.Color( 1, 0.92, 0.78 ) );
 // Recomputed each time the light has moved ~0.25° (about once a second at the normal time speed), into the older of
 // two maps: shading cross-fades from the one before to the newest over the time until the next (uTerrainMix: the
 // second map's weight), so the hills' shadows creep rather than jump.
+const COVER_N = 1024, COVER_M = 0.5; // (the covered ground's window: texels a side, m a texel)
 let TSN = 1024; // (at the default world's 8 km: 8 m texels; createWorld scales it with the world's size)
 const terrainShadowRTs = [ 0, 1 ].map( () => new THREE.RenderTarget( TSN, TSN, { type: THREE.HalfFloatType, depthBuffer: false } ) );
 const uTerrainMix = uniform( 0 );
@@ -123,14 +127,17 @@ export function clearTerrainShadow( renderer, v = 1 ) {
 
 }
 
+// how frosted a ground colour is (0 … 1): as near white as blue comes to red and green
+const frostOf = ( c ) => smoothstep( 0.42, 0.88, c.b.div( max( max( c.r, c.g ), 0.01 ) ) );
 // the stylized-grass demo's field texture: a mottle of yellow-green highlights and dark blue-green spots ~0.5–3 m
 // across, made procedural over a base colour (and the demo shader's contrast ×1.2 and lift)
 export const fieldColor = ( base, p = positionWorld.xz ) => {
 
 	const m1 = mx_noise_float( vec3( p.mul( 0.55 ), 0.5 ) ), m2 = mx_noise_float( vec3( p.mul( 0.17 ), 2.5 ) );
-	let c = base.mul( 1.2 ).add( 0.025 );
-	c = mix( c, c.mul( vec3( 1.18, 1.14, 0.55 ) ).add( vec3( 0.05, 0.05, 0 ) ), smoothstep( 0.05, 0.45, m1.add( m2.mul( 0.6 ) ) ).mul( 0.8 ) );
-	return mix( c, c.mul( vec3( 0.5, 0.72, 0.78 ) ), smoothstep( - 0.15, - 0.5, m1.mul( 0.5 ).add( m2 ) ).mul( 0.75 ) );
+	const hoar = float( 1 ).sub( frostOf( base ) ); // (frosted: the mottle fades out)
+	let c = base.mul( hoar.mul( 0.2 ).add( 1 ) ).add( 0.025 );
+	c = mix( c, c.mul( vec3( 1.18, 1.14, 0.55 ) ).add( vec3( 0.05, 0.05, 0 ) ), smoothstep( 0.05, 0.45, m1.add( m2.mul( 0.6 ) ) ).mul( 0.8 ).mul( hoar ) );
+	return mix( c, c.mul( vec3( 0.5, 0.72, 0.78 ) ), smoothstep( - 0.15, - 0.5, m1.mul( 0.5 ).add( m2 ) ).mul( 0.75 ).mul( hoar ) );
 
 };
 
@@ -258,7 +265,7 @@ function cactusGeometry() {
 // - no outline around every card (the outline pass skips normal.w = 1); the wood keeps its outlines
 // - a sway, more up high, and a flutter
 export const cardShadow = new WeakMap(); // (not in userData: that's serialized)
-export const cardMaterial = ( mask, height, { light = 1, flutterAmp = 0.03, rimStrength = 0.3, cards = false } = {} ) => {
+export const cardMaterial = ( mask, height, { light = 1, flutterAmp = 0.03, rimStrength = 0.3, cards = false, snow = false } = {} ) => {
 
 	// (the slow terms per vertex: cards overlap many deep, so per pixel the noises and the cloud and hill
 	// shadows cost several ms)
@@ -268,7 +275,9 @@ export const cardMaterial = ( mask, height, { light = 1, flutterAmp = 0.03, rimS
 	const lod = max( log2( max( length( dFdx( uv().mul( 512 ) ) ), length( dFdy( uv().mul( 512 ) ) ) ) ), 0 );
 	const shade = mix( float( 0.66 ), float( 1.12 ), smoothstep( height * 0.3, height, positionGeometry.y ) );
 	const sunSide = smoothstep( - 0.35, 0.45, dot( normalWorld, sunDirUniform ) );
-	const col = color( 0xffffff ).mul( shade ).mul( leafNoise.mul( 0.14 ).add( 1 ) ).mul( mix( vec3( 0.8, 0.95, 1.1 ), vec3( 1.07, 1.03, 0.88 ), sunSide ) );
+	// (snow: lying on the boughs that face up, more toward the top)
+	const under = snow ? mix( color( 0x3d6f56 ), color( 0xf4f8fc ), smoothstep( 0.1, 0.55, normalWorld.y.add( leafNoise.mul( 0.35 ) ).add( smoothstep( 0, height, positionGeometry.y ).mul( 0.25 ) ) ) ) : color( 0xffffff );
+	const col = under.mul( shade ).mul( leafNoise.mul( 0.14 ).add( 1 ) ).mul( mix( vec3( 0.8, 0.95, 1.1 ), vec3( 1.07, 1.03, 0.88 ), sunSide ) );
 	// cards: levels of whole cards (card-lod.js): this card fades out before the level that drops it; the kept cards'
 	// cut widens as fewer are kept (coverage ~ count × size)
 	const fade = cardFade( cards );
@@ -645,7 +654,28 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 
 	};
 
-	const innerMat = toon( { colorNode: snowNode( mix( groundC, fieldColor( groundC ).mul( 0.92 ), green ).mul( surface( groundAt( positionWorld.xz ).a ) ) ), rimStrength: 0.1 } );
+	// covered ground, a window round the eye (coverGrass, below): x where nothing grows, y a village's streets
+	const uCoverAt = uniform( new THREE.Vector2( 1e7, 1e7 ) ); // (the window's corner, world x z)
+	const coverData = new Uint8Array( COVER_N * COVER_N * 2 );
+	const coverTex = new THREE.DataTexture( coverData, COVER_N, COVER_N, THREE.RGFormat, THREE.UnsignedByteType );
+	coverTex.magFilter = coverTex.minFilter = THREE.LinearFilter;
+	coverTex.needsUpdate = true;
+	const coverUV = ( p ) => p.sub( uCoverAt ).div( COVER_N * COVER_M );
+	const coveredAt = ( p ) => texture( coverTex, coverUV( p ) ).level( 0 ).r;
+	// the streets: painted on the ground (streets.js: the stones or the dirt), their edges ragged; what they're made of
+	// is the nearest village's. They fade out before the window's edge
+	const street = { which: uniform( new THREE.Vector3( 1, 0, 0 ) ), low: uniform( new THREE.Color() ), high: uniform( new THREE.Color() ) };
+	const streetTex = streetTexture();
+	const paved = ( c ) => {
+
+		const p = positionWorld.xz, t = texture( streetTex, p.div( STREET_M ) ).rgb, ragged = texture( streetTex, p.div( STREET_M * 2.7 ) ).b.sub( 0.5 ).mul( 0.5 );
+		const on = smoothstep( 0.4, 0.6, texture( coverTex, coverUV( p ) ).level( 0 ).g.add( ragged ) ).mul( float( 1 ).sub( smoothstep( 170, 230, distance( p, cameraPosition.xz ) ) ) );
+		// (big slow patches of wear, so the pattern doesn't show its repeat)
+		const worn = texture( streetTex, p.div( STREET_M * 7.3 ) ).b.mul( 0.3 ).add( 0.85 );
+		return mix( c, mix( street.low, street.high, dot( t, street.which ) ).mul( worn ), on );
+
+	};
+	const innerMat = toon( { colorNode: snowNode( paved( mix( groundC, fieldColor( groundC ).mul( 0.92 ), green ).mul( surface( groundAt( positionWorld.xz ).a ) ) ) ), rimStrength: 0.1 } );
 	const outerMat = toon( { colorNode: snowNode( texture( coarseC, uvCoarse( positionWorld.xz ) ).rgb.mul( surface( texture( coarseC, uvCoarse( positionWorld.xz ) ).a ) ) ), rimStrength: 0.1 } );
 	// the ground, streamed (terrain-stream.js: tiles at the detail their distance needs, built as the camera moves; the
 	// workers work out the walkable world's heights themselves). First the grid's tiles and the window round the spawn
@@ -669,6 +699,12 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 	tidy( waterGeo );
 	const wxz = positionWorld.xz, wt = windTime;
 	const depth = max( float( SEA ).sub( hAt( wxz ) ), 0 );
+	// - ice over the cold country's small lakes (ice.js): the same plane, but still, drawn below
+	const iceT0 = performance.now();
+	const ice = createIce( { T, half: HALF, wet: farHeightAt } );
+	console.log( `[ice] ${ ice.lakes.length } frozen lakes ${ ice.lakes.map( ( l ) => `${ ( l.area / 1e4 ).toFixed( 1 ) } ha at ${ l.x.toFixed( 0 ) } ${ l.z.toFixed( 0 ) }` ).join( ', ' ) } — ${ ( performance.now() - iceT0 ).toFixed( 0 ) } ms` );
+	const iceTex = dataTex( ice.mask, ice.N, THREE.RedFormat, THREE.UnsignedByteType, false );
+	const iced = smoothstep( 0.46, 0.54, texture( iceTex, wxz.add( HALF ).div( 2 * HALF ) ).r );
 	const wDist = length( cameraPosition.sub( positionWorld ) );
 	const still = mx_noise_vec3( vec3( wxz.mul( 0.16 ).add( vec2( wt.mul( 0.05 ), wt.mul( 0.03 ) ) ), wt.mul( 0.1 ) ) ).xy.mul( 0.6 )
 		.add( mx_noise_vec3( vec3( wxz.mul( 0.5 ).sub( vec2( wt.mul( 0.08 ), wt.mul( - 0.05 ) ) ), wt.mul( 0.22 ).add( 3 ) ) ).xy.mul( 0.35 ) );
@@ -717,12 +753,14 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 	} )();
 	const fRip = flowDetail.xy, flecks = flowDetail.z, sheen = flowDetail.w;
 	const rip = mix( still, fRip.mul( mix( 1.4, 2.6, rap ) ), fK.mul( fNear ) );
-	const ripAmt = float( 0.32 ).mul( float( 1 ).sub( smoothstep( 40, 450, wDist ) ) );
+	const ripAmt = mix( 0.32, 0.012, iced ).mul( float( 1 ).sub( smoothstep( 40, 450, wDist ) ) );
 	const wN = normalize( vec3( rip.x.mul( ripAmt ), 1, rip.y.mul( ripAmt ) ) );
 	const wV = normalize( cameraPosition.sub( positionWorld ) );
 	const wR = reflect( wV.negate(), wN );
 	const fres = min( float( 0.03 ).add( pow( float( 1 ).sub( max( dot( wN, wV ), 0 ) ), 5 ).mul( 0.97 ) ), 0.85 );
-	const skyRef = mix( skyHorizonUniform, skyZenithUniform, pow( max( wR.y, 0 ), 0.5 ) );
+	// (and the northern lights in it: aurora.js, a few layers of them)
+	placeAurora( T.coldSite(), HALF );
+	const skyRef = mix( skyHorizonUniform, skyZenithUniform, pow( max( wR.y, 0 ), 0.5 ) ), lightsRef = auroraLight( positionWorld, wR, 10 );
 	// the lakebed through the water
 	const bp = wxz.add( wN.xz.mul( min( depth, 3 ).mul( 1.2 ) ) );
 	const bedC = select( max( abs( bp.x ), abs( bp.y ) ).lessThan( HALF - cell ), groundAt( bp ).rgb, texture( coarseC, uvCoarse( bp ) ).rgb );
@@ -734,11 +772,47 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 	// foam
 	const fNoise = mx_noise_vec3( vec3( wxz.mul( 0.7 ), wt.mul( 0.15 ) ) ).x;
 	const bands = smoothstep( 0.72, 0.9, sin( depth.mul( 8 ).sub( wt.mul( 1.7 ) ).add( fNoise.mul( 3 ) ) ) ).mul( float( 1 ).sub( smoothstep( 0.25, 1.2, depth ) ) ).mul( smoothstep( - 0.2, 0.25, fNoise ) );
-	const foam = max( max( float( 1 ).sub( smoothstep( 0.04, 0.14, depth ) ), bands.mul( 0.85 ) ), flecks ).mul( float( 1 ).sub( smoothstep( 200, 800, wDist ) ) );
-	const waterM = toon( { colorNode: mix( mix( mix( body, bed, clear ), color( 0x9fe6dc ), sheen ).mul( float( 1 ).sub( fres ) ), color( 0xf2fbff ), foam ), rimStrength: 0.0 } );
+	const foam = max( max( float( 1 ).sub( smoothstep( 0.04, 0.14, depth ) ), bands.mul( 0.85 ) ), flecks ).mul( float( 1 ).sub( smoothstep( 200, 800, wDist ) ) ).mul( float( 1 ).sub( iced ) );
+	// the ice: pale over the shallows, deep blue-green in the middle; white cracks in it — wide plates, finer ones
+	// between, and a blurred set further down that slides under them as the eye moves — frozen bubbles, and snow blown
+	// over it, thicker by the shore. rgb, a: how bare it is (what reflects)
+	const iceLook = Fn( () => {
+
+		const out = vec4( 0, 0, 0, 1 ).toVar();
+		If( iced.greaterThan( 0 ), () => {
+
+			const near = float( 1 ).sub( smoothstep( 60, 260, wDist ) );
+			const bend = mx_noise_vec3( vec3( wxz.mul( 0.22 ), 3.3 ) ).xy.mul( 1.1 );
+			const crack = ( p, w ) => { const f = mx_worley_noise_vec2( p ); return float( 1 ).sub( smoothstep( 0, w, f.y.sub( f.x ) ) ); };
+			const under = wxz.sub( wV.xz.div( max( wV.y, 0.25 ) ).mul( 0.35 ) ); // (~35 cm down)
+			// (jagged, not a tile's straight edges; a crack runs, thins and gives out: `run`)
+			const jag = mx_noise_vec3( vec3( wxz.mul( 1.7 ), 8.1 ) ).xy.mul( 0.16 ).add( mx_noise_vec3( vec3( wxz.mul( 6 ), 1.9 ) ).xy.mul( 0.035 ) );
+			const run = mx_noise_float( vec3( wxz.mul( 0.19 ), 4.4 ) ), hair = mx_noise_float( vec3( wxz.mul( 0.47 ), 6.6 ) );
+			const plates = crack( wxz.add( bend.mul( 1.6 ) ).add( jag ).mul( 0.085 ), run.mul( 0.008 ).add( 0.0085 ) ).mul( smoothstep( - 0.32, 0.05, run ) );
+			const fine = crack( wxz.add( bend ).add( jag.mul( 1.5 ) ).mul( 0.33 ), 0.014 ).mul( smoothstep( 0.02, 0.4, hair ) );
+			const halo = crack( wxz.add( bend.mul( 1.6 ) ).add( jag ).mul( 0.085 ), 0.07 ).mul( smoothstep( - 0.2, 0.25, run ) );
+			const low = crack( under.add( bend.mul( 1.4 ) ).mul( 0.16 ).add( 9.7 ), 0.09 ).mul( smoothstep( - 0.1, 0.35, hair ) );
+			const bubbles = float( 1 ).sub( smoothstep( 0.05, 0.13, mx_worley_noise_float( under.mul( 2.2 ) ) ) ).mul( smoothstep( 0.1, 0.45, mx_noise_float( vec3( wxz.mul( 0.13 ), 7.7 ) ) ) );
+			const cloudy = mx_noise_float( vec3( wxz.mul( 0.09 ), 1.1 ) ).mul( 0.5 ).add( 0.5 );
+			const c = mix( color( 0xbfe9ee ), color( 0x3f95b5 ), smoothstep( 0.1, 3.2, depth ) ).toVar();
+			c.assign( mix( c, color( 0xa5dbe6 ), cloudy.mul( 0.4 ) ) );
+			c.assign( mix( c, color( 0xd4f3f6 ), max( max( low.mul( 0.3 ), halo.mul( 0.28 ) ), bubbles.mul( 0.5 ) ).mul( near ) ) );
+			c.assign( mix( c, vec3( 1.15, 1.22, 1.26 ), max( plates.mul( 0.9 ), fine.mul( 0.55 ) ).mul( near ) ) );
+			const drift = mx_noise_float( vec3( wxz.x.mul( 0.05 ).add( wxz.y.mul( 0.03 ) ), wxz.y.mul( 0.13 ).sub( wxz.x.mul( 0.05 ) ), 5.1 ) ).add( mx_noise_float( vec3( wxz.mul( 0.6 ), 2.2 ) ).mul( 0.25 ) ).add( mx_noise_float( vec3( wxz.mul( 3.1 ), 6.2 ) ).mul( 0.1 ) );
+			const snow = max( smoothstep( 0.2, 0.36, drift ).mul( 0.88 ), float( 1 ).sub( smoothstep( 0.05, 0.5, depth.add( drift.mul( 0.3 ) ) ) ) );
+			out.assign( vec4( mix( c, vec3( 1.12, 1.18, 1.24 ), snow ), float( 1 ).sub( snow ) ) );
+
+		} );
+		return out;
+
+	} )();
+	const mirror = mix( float( 1 ), iceLook.a.mul( 0.7 ), iced ); // (snow doesn't)
+	const openWater = mix( mix( mix( body, bed, clear ), color( 0x9fe6dc ), sheen ).mul( float( 1 ).sub( fres ) ), color( 0xf2fbff ), foam );
+	const waterM = toon( { colorNode: mix( openWater, iceLook.rgb.mul( float( 1 ).sub( fres.mul( mirror ) ) ), iced ), rimStrength: 0.0 } );
 	const sd = max( dot( wR, sunDirUniform ), 0 );
 	const glint = smoothstep( 0.9965, 0.998, sd ).mul( 2.2 ).add( pow( sd, 90 ).mul( 0.3 ) );
-	waterM.emissiveNode = skyRef.mul( fres ).add( sunColorUniform.mul( glint ).mul( lit ) ).mul( float( 1 ).sub( foam ) );
+	// (the northern lights in the ice: more than a mirror's share, for the look)
+	waterM.emissiveNode = skyRef.mul( fres ).add( lightsRef.mul( max( fres, iced.mul( 0.3 ) ) ) ).add( sunColorUniform.mul( glint ).mul( lit ) ).mul( float( 1 ).sub( foam ) ).mul( mirror );
 	const water = new THREE.Mesh( waterGeo, waterM );
 	water.position.y = SEA;
 	water.receiveShadow = true;
@@ -834,8 +908,12 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 	// whichever machine makes it, in whatever order), found by the scan's workers (scan.js), packed (scatter.js). type: 0 broadleaf, 1 conifer, 2 bush,
 	// 3 cactus; v: the variant (a bush's kind); fk: its kind in forest.js (255: none)
 	const nb = pack ? pack.trees.length : 4, nbush = pack ? pack.bushes.length : 0;
+	const smoothT = ( a, b, x ) => { const t = Math.min( 1, Math.max( 0, ( x - a ) / ( b - a ) ) ); return t * t * ( 3 - 2 * t ); };
 	const fkOf = ( type, v ) => type === 0 ? v % nb : type === 1 ? nb + nbush + v % 2 : type === 2 && v < nbush ? nb + v : 255;
 	const PL = createPacked( { type: Uint8Array, v: Uint8Array, fk: Uint8Array, x: Float32Array, y: Float32Array, z: Float32Array, s: Float32Array, rot: Float32Array, hue: Float32Array } );
+	// (toward the cold country, and up by the snow line, more and more of the trees are pines, then all, then under snow;
+	// no bushes in the snow. Only their kinds: where they stand, and their keys, stay)
+	const snowPine = ( v ) => nb + nbush + ( pack ? 2 : 0 ) + v % 2;
 	// (the scan's, scan.js: nothing on a bridge or its ramps; without the pack, no bushes)
 	const onDeck = ( x, z ) => decks.length && deckAt( x, z, 1.5 ) !== - Infinity;
 	for ( const r of scan ) {
@@ -845,7 +923,9 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 
 			const type = a[ k ], v = a[ k + 1 ], x = a[ k + 3 ], z = a[ k + 5 ];
 			if ( ( type === 2 && ! pack ) || onDeck( x, z ) ) continue;
-			PL.push( type, v, fkOf( type, v ), x, a[ k + 4 ], z, a[ k + 6 ], a[ k + 7 ], a[ k + 8 ] );
+			const y = a[ k + 4 ], c = Math.max( T.cold( x, z ), 0.5 * smoothT( SNOW - 110, SNOW - 45, y ) ), u = ( v * 0.618 ) % 1, icy = c > 0.34 + 0.12 * u;
+			const kind = type < 2 && c > 0.03 + 0.2 * u ? 1 : type, bare = type > 1 && c > 0.3; // (bare: nothing there)
+			PL.push( kind, bare ? 255 : v, bare ? 255 : icy ? snowPine( v ) : fkOf( kind, v ), x, y, z, a[ k + 6 ], a[ k + 7 ], a[ k + 8 ] );
 
 		}
 		r.plants = null;
@@ -999,6 +1079,15 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 				{ geo: kind.shadow, mat: shadowM, shadowOnly: true }
 			]
 		} ) );
+		// (and the same two under snow: white where they face up, green below)
+		pines.forEach( ( kind ) => forestKinds.push( {
+			name: 'conifer',
+			parts: [
+				{ geo: kind.wood, mat: woodM.bark },
+				{ geo: kind.leaves, mat: cardMaterial( needles, kind.height, { light: 0.3, flutterAmp: 0.01, rimStrength: 0.08, snow: true } ), colors: [ new THREE.Color( 0xffffff ) ], leaf: true, cutout: true, cast: false },
+				{ geo: kind.shadow, mat: shadowM, shadowOnly: true }
+			]
+		} ) );
 		instanced( pack.lantern, paintedM( tex.sgLantern, 0.3 ), lanterns, ( t ) => at( t, - 0.05, 1 ) ).name = 'lantern';
 		instanced( pack.bridge, paintedM( tex.sgBridge, 0.3 ), bridges, ( t ) => { q.setFromAxisAngle( up, t.rot ).multiply( qx.setFromAxisAngle( xAxis, t.pitch ) ); m4.compose( v.set( t.x, t.y, t.z ), q, sv.set( t.hs, t.hs, t.len ) ); } ).name = 'bridge';
 
@@ -1044,7 +1133,10 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 	const rockG = blob( 1, 2, createNoise3( seed + 17 ), 3.3, 0.32 );
 	const moss = smoothstep( 0.35, 0.75, normalWorld.y );
 	const rockDetail = tex ? detailMul( triplanar( tex.rock, positionWorld, normalWorld, 1 / 1.8 ), 0.8 ) : float( 1 );
-	const rockM = toon( { colorNode: snowNode( mix( color( 0x9a978c ), color( 0x7aa344 ), moss.mul( 0.8 ).mul( float( 1 ).sub( smoothstep( SNOW - 120, SNOW - 30, positionWorld.y ) ) ) ).mul( rockDetail ) ), rimStrength: 0.25 } ); // (no moss up high; snow above the snow line)
+	// (in the cold country the ground's own colour is snow — the only ground that pale: snow on the rocks there, no moss)
+	// (and it comes on with the grass's frost; pale enough, too: bare rock is as grey, but darker)
+	const underC = groundAt( positionWorld.xz ).rgb, icyGround = frostOf( underC ).mul( smoothstep( 0.27, 0.6, underC.b ) );
+	const rockM = toon( { colorNode: snowNode( mix( mix( color( 0x9a978c ), color( 0x7aa344 ), moss.mul( 0.8 ).mul( float( 1 ).sub( smoothstep( SNOW - 120, SNOW - 30, positionWorld.y ) ) ).mul( float( 1 ).sub( icyGround ) ) ).mul( rockDetail ), color( 0xf2f6fa ), icyGround.mul( smoothstep( 0.35, 0.65, normalWorld.y ) ) ) ), rimStrength: 0.25 } ); // (no moss up high; snow above the snow line)
 	const placeRock = ( t ) => { q.setFromEuler( new THREE.Euler( t.hue, t.rot, t.hue * 0.7 ) ); m4.compose( v.set( t.x, t.y - 0.25 * t.s, t.z ), q, sv.set( t.s * 1.3, t.s * 0.8, t.s ) ); };
 	// the boulders and outcrops (scenery: never smashed) in one mesh; the smaller rocks, which players smash, in one a
 	// 1 km tile — the meshlet pipeline copies a mesh's every instance again when one changes (a rock smashed or grown
@@ -1161,8 +1253,9 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 	// colour from the field under the blade's ROOT: the pixel's place less the wind's push (else the colour slides
 	// along the blade as it sways — the field's 2 m mottle washing over the grass)
 	const root = grassWind ? positionWorld.xz.sub( SWAY.mul( grassSway( positionWorld.xz ) ).mul( bend ) ) : positionWorld.xz;
-	const field = fieldColor( groundAt( root ).rgb, root );
-	const grassColor = mix( field.mul( 0.62 ), field.mul( 1.18 ), pow( fy, 1.3 ) );
+	const rootC = groundAt( root ).rgb, frosted = frostOf( rootC ), field = fieldColor( rootC, root );
+	// (frosted blades: less dark at the root, near the snow's own white)
+	const grassColor = mix( field.mul( mix( 0.62, 0.86, frosted ) ), field.mul( mix( 1.18, 1.06, frosted ) ), pow( fy, 1.3 ) );
 	// (the eye as a plain uniform: the pipeline also evaluates positionNode in its culling pass, which has no camera)
 	const uEye = uniform( new THREE.Vector3() );
 	const wp = positionLocal; // (an instanced mesh's positionLocal includes the instance transform: ~world here)
@@ -1202,14 +1295,9 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 
 	}, vec2( 0 ) );
 	const segDist = ( p, L ) => { const a = L.ab.xy, ba = L.ab.zw.sub( a ), pa = p.sub( a ); return length( pa.sub( ba.mul( clamp( dot( pa, ba ).div( max( dot( ba, ba ), 1e-4 ) ), 0, 1 ) ) ) ); };
-	// covered ground (coverGrass: what's built — foundations): a mask, 0.5 m a texel, over a 256 m window kept around
-	// the eye (redrawn as it moves 32 m, or the cover changes); a blade rooted under it shrinks away
-	const COVER_N = 512, COVER_M = 0.5, COVER_STEP = 32;
-	const coverData = new Uint8Array( COVER_N * COVER_N );
-	const coverTex = new THREE.DataTexture( coverData, COVER_N, COVER_N, THREE.RedFormat, THREE.UnsignedByteType );
-	coverTex.magFilter = coverTex.minFilter = THREE.LinearFilter;
-	coverTex.needsUpdate = true;
-	const uCoverAt = uniform( new THREE.Vector2( 1e7, 1e7 ) ); // (the window's corner, world x z)
+	// covered ground (coverGrass: what's built — foundations — and the villages' streets): a mask, COVER_M a texel, over a
+	// window kept around the eye (redrawn as it moves 32 m, or the cover changes); a blade rooted under it shrinks away
+	const COVER_STEP = 32;
 	let cover = [], coverAt = null;
 	const drawCover = () => {
 
@@ -1217,7 +1305,7 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 		const ox = uCoverAt.value.x, oz = uCoverAt.value.y;
 		for ( const c of cover ) {
 
-			const cs = Math.cos( c.rot ), sn = Math.sin( c.rot ), hx = c.hx + 0.1, hz = c.hz + 0.1, R = Math.hypot( hx, hz );
+			const cs = Math.cos( c.rot ), sn = Math.sin( c.rot ), hx = c.hx + 0.1, hz = c.hz + 0.1, R = Math.hypot( hx, hz ) + ( c.street ? 0.8 : 0 );
 			// (texels inside the window's edge only: the edge stays clear, and the clamped lookup beyond it too)
 			const i0 = Math.max( 1, Math.floor( ( c.x - R - ox ) / COVER_M ) ), i1 = Math.min( COVER_N - 2, Math.ceil( ( c.x + R - ox ) / COVER_M ) );
 			const j0 = Math.max( 1, Math.floor( ( c.z - R - oz ) / COVER_M ) ), j1 = Math.min( COVER_N - 2, Math.ceil( ( c.z + R - oz ) / COVER_M ) );
@@ -1225,7 +1313,10 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 
 				const dx = ox + ( i + 0.5 ) * COVER_M - c.x, dz = oz + ( j + 0.5 ) * COVER_M - c.z;
 				// (into the piece's frame: three's rotation.y)
-				if ( Math.abs( dx * cs - dz * sn ) <= hx && Math.abs( dx * sn + dz * cs ) <= hz ) coverData[ j * COVER_N + i ] = 255;
+				const lx = Math.abs( dx * cs - dz * sn ), lz = Math.abs( dx * sn + dz * cs ), o = ( j * COVER_N + i ) * 2;
+				if ( lx <= hx && lz <= hz ) coverData[ o ] = 255;
+				// (a street's edge soft: how far in or out of it, over 1.6 m)
+				if ( c.street ) coverData[ o + 1 ] = Math.max( coverData[ o + 1 ], 255 * Math.min( 1, Math.max( 0, 0.5 + Math.min( hx - lx, hz - lz ) / 1.6 ) ) );
 
 			}
 
@@ -1239,11 +1330,14 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 		if ( ! force && coverAt && coverAt[ 0 ] === cx && coverAt[ 1 ] === cz ) return;
 		coverAt = [ cx, cz ];
 		uCoverAt.value.set( cx - COVER_N * COVER_M / 2, cz - COVER_N * COVER_M / 2 );
+		// (the streets' looks: the nearest village's — no two are in one window)
+		let near = null, nd = Infinity;
+		for ( const c of cover ) if ( c.street ) { const d = Math.hypot( c.x - cx, c.z - cz ); if ( d < nd ) { nd = d; near = c.street; } }
+		const S = STREETS[ near ];
+		if ( S ) { street.which.value.set( ...S.which ); street.low.value.set( S.low ); street.high.value.set( S.high ); }
 		drawCover();
 
 	};
-	const coverUV = ( p ) => p.sub( uCoverAt ).div( COVER_N * COVER_M );
-	const coveredAt = ( p ) => texture( coverTex, coverUV( p ) ).level( 0 ).r;
 	const cleared = grassClears.reduce( ( a, c ) => a.mul( smoothstep( c.z.mul( 0.6 ), c.z.add( 0.001 ), distance( rootW, c.xy ) ) ), float( 1 ) )
 		.mul( float( 1 ).sub( smoothstep( 0.3, 0.7, coveredAt( rootW ) ) ) )
 		.mul( grassLines.reduce( ( a, L ) => a.mul( smoothstep( L.r.mul( 0.5 ), L.r.add( 0.001 ), segDist( rootW, L ) ) ), float( 1 ) ) );
@@ -1302,7 +1396,7 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 
 		} )
 		.map( ( g ) => instanced( g, flowerM, [], null, null, { cast: false, capacity: GN * GN * FCAP } ) );
-	const flowers = flowerSets[ 0 ];
+	const flowers = flowerSets[ 0 ], WHITE = 2; // (WHITE: the pack's white kind, pack.js)
 	const flowerColors = [ new THREE.Color( 0xfff7e0 ), new THREE.Color( 0xffd84a ), new THREE.Color( 0xb48cff ), new THREE.Color( 0xff8fb0 ) ];
 	const zero = new THREE.Matrix4().makeScale( 0, 0, 0 );
 	for ( const fl of flowerSets ) for ( let i = 0; i < fl.count; i ++ ) { fl.setMatrixAt( i, zero ); if ( ! pack ) fl.setColorAt( i, flowerColors[ 0 ] ); }
@@ -1324,18 +1418,24 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 			const g = bioAt( x, z, 2 ) * ( 1 - bioAt( x, z, 1 ) * canopyGrass );
 			const y = heightAt( x, z );
 			if ( g < 0.25 + r() * 0.2 || y < SEA + 0.3 || ! kept( x, z, 1 ) || Math.abs( x ) > HALF - 2 || Math.abs( z ) > HALF - 2 ) continue;
+			// (the grass, frosted white by then — its colour's the ground's — sinks into the snow as it deepens: shorter and
+			// shorter, till there's none)
+			const chill = Math.max( T.cold( x, z ), 0.6 * smoothT( SNOW - 70, SNOW - 20, y ) ), deep = smoothT( 0.32, 0.74, chill ), bare = chill > 0.72;
 			// shear onto the slope: blades stay upright, roots follow the ground; shorter where the grass is sparse
 			const dx = ( heightAt( x + 0.5, z ) - heightAt( x - 0.5, z ) ), dz = ( heightAt( x, z + 0.5 ) - heightAt( x, z - 0.5 ) );
-			const sy = 0.7 + 0.35 * Math.min( 1, g );
+			const sy = ( 0.7 + 0.35 * Math.min( 1, g ) ) * ( 1 - 0.85 * deep );
 			m4.set( 1, 0, 0, x, dx, sy, dz, y - 0.03, 0, 0, 1, z, 0, 0, 0, 1 );
-			m4.toArray( cache, 16 * k ++ );
-			if ( f < FCAP && r() < 0.18 * ( 1 - bioAt( x, z, 1 ) ) ) {
+			if ( ! bare ) m4.toArray( cache, 16 * k ++ );
+			if ( f < FCAP && r() < ( 0.18 - 0.13 * deep ) * ( 1 - bioAt( x, z, 1 ) ) ) {
+
+				// (white ones only in the snow, and more of them toward it)
+				const white = chill > 0 && r() < chill / 0.28;
 
 				const fx = x + ( r() - 0.5 ) * PATCH, fz = z + ( r() - 0.5 ) * PATCH;
 				if ( pack ) {
 
 					// a little clump of one kind, standing a bit over the grass
-					const kind = Math.floor( r() * flowerSets.length ), s = 1.7 + r() * 0.7;
+					const any = Math.floor( r() * flowerSets.length ), kind = white ? WHITE : any, s = 1.7 - 0.9 * deep + r() * 0.7;
 					q.setFromAxisAngle( up, r() * Math.PI * 2 ); m4.compose( v.set( fx, heightAt( fx, fz ) - 0.03, fz ), q, sv.setScalar( s ) );
 					flowerSets[ kind ].setMatrixAt( slot * FCAP + fk[ kind ] ++, m4 ); f ++;
 
@@ -1344,7 +1444,7 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 					const s = 0.45 + r() * 0.35;
 					q.identity(); m4.compose( v.set( fx, heightAt( fx, fz ) + 0.55 + r() * 0.25, fz ), q, sv.setScalar( s ) );
 					flowers.setMatrixAt( slot * FCAP + f, m4 );
-					flowers.setColorAt( slot * FCAP + f ++, pick( flowerColors, r() ) );
+					flowers.setColorAt( slot * FCAP + f ++, white ? flowerColors[ 0 ] : pick( flowerColors, r() ) );
 
 				}
 
@@ -1551,7 +1651,7 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 		scene, sun, time, treeMeshes, forest,
 		// (for the menu's benchmark)
 		wind: { strength: windStrength, phase: windPhase },
-		parts: { rocks: [ rockSwitch ], grass: grassSets.map( ( s ) => s.mesh ), flowers: flowerSets }, heightAt, height: heightAt, farHeightAt, deckAt, bioAt, half: HALF, size: WORLD, outer: OUTER, cell, update,
+		parts: { rocks: [ rockSwitch ], grass: grassSets.map( ( s ) => s.mesh ), flowers: flowerSets }, heightAt, height: heightAt, farHeightAt, deckAt, bioAt, coldAt: T.cold, coldSite: T.coldSite(), ice, iceAt: ice.at, half: HALF, size: WORLD, outer: OUTER, cell, update,
 		updateTerrainShadow, terrainShadowNode, 
 		spawn: SPAWN, terrain, updateMs,
 		/** the grid's tiles round ( x, z ) made ahead of time (another player: what the world's run there needs) */
@@ -1562,7 +1662,7 @@ export async function createWorld( { seed = 7, size = DEFAULT_WORLD, cell = 4, k
 		clearGrass: ( i, x, z, r ) => grassClears[ i ]?.value.set( x, z, r ),
 		gust: ( x, z, strength = 1, reach = 6.5 ) => { const G = gusts[ gustNext ]; gustNext = ( gustNext + 1 ) % gusts.length; G.t0 = performance.now(); G.c.value.set( x, z, 0, strength ); G.r.value = reach; },
 		partGrass: ( i, x0, z0, x1, z1, r ) => { const L = grassLines[ i ]; if ( L ) { L.ab.value.set( x0, z0, x1, z1 ); L.r.value = r; } },
-		/** ground covered (what's built): no grass or flowers there. rects: [ { x, z, rot, hx, hz } ] (rot: as three's rotation.y) */
+		/** ground covered (what's built): no grass or flowers there. rects: [ { x, z, rot, hx, hz, street } ] (rot: as three's rotation.y; street: what a street there is made of, streets.js) */
 		coverGrass: ( rects ) => { cover = rects; if ( coverAt ) moveCover( { x: coverAt[ 0 ], z: coverAt[ 1 ] }, true ); },
 		maps: { fine: mid, coarse }, // (the grids: the map, map.js — the walkable world's every MID m)
 		trees: { broadleaf: treesOf( 0 ), conifer: treesOf( 1 ) }, // (where each tree stands, x, z, s: the map draws them)

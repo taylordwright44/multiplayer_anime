@@ -43,6 +43,8 @@ import { createHeroLight, HERO_LAYER, HERO_SHADOW_LAYER } from '../engine/heroli
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
 import { createWorld, sunDirUniform, sunColorUniform, skyZenithUniform, skyHorizonUniform, SEA, cloudsOn, cloudCover, leafLight, cloudField, CLOUD_ALT, CLOUD_EDGE, windStrength, windPhase } from '../engine/world.js';
+import { auroraLight, setAurora } from '../engine/aurora.js';
+import { auroraAt } from '../engine/aurora-night.js';
 import { createSim, startingBodies, SLEEP } from '../sim/sim.js';
 import { connect } from '../net/coop.js';
 import { createVoice } from '../net/voice.js';
@@ -65,6 +67,10 @@ import { createDummies } from './dummy.js';
 import { createLockOn } from './lockon.js';
 import { createMover } from './mover.js';
 import { createNpcs, ST } from '../sim/npcs.js';
+import { createFolk } from './villagers.js';
+import { createVillagerView } from './villager-view.js';
+import { createTalk, linesFor } from './talk.js';
+import { slip } from './slip.js';
 import { createPathfinder } from '../sim/pathfind.js';
 import { createSlimes } from './slimes.js';
 import { createCamp } from './camp.js';
@@ -86,6 +92,8 @@ import { createSkillFx, FISSURE, CRESCENT } from './skillfx.js';
 import { shortId } from '../net/shortid.js';
 import { createHarvest } from './harvest.js';
 import { createBuildView } from './build-view.js';
+import { createLamps } from './decor.js';
+import { findVillages, villageAt } from './houses.js';
 import { createSaves, SLOT_RE } from './save.js';
 
 const q = loadParams(); // (the saved settings, then the URL's: settings.js)
@@ -123,7 +131,7 @@ const horizonFade = ( y ) => THREE.MathUtils.smoothstep( y, 0.02, 0.22 );
 // light still reaches the land before the sun drops behind the ranges
 export const goldenOf = ( y ) => ( 1 - THREE.MathUtils.smoothstep( y, 0.2, 0.5 ) ) * THREE.MathUtils.smoothstep( y, - 0.02, 0.08 );
 
-// sun path: rises in the east at 6, sets in the west at 19, never overhead
+// sun path: rises in the east at 6, stands in the south (+z) at noon, sets in the west at 19, never overhead
 export function sunAt( h ) {
 
 	// over the day (6:00 → 19:00) up and over; over the night (19:00 → 6:00) on round under the land, as deep at
@@ -132,7 +140,7 @@ export function sunAt( h ) {
 	const day = h >= 6 && h <= 19, t = day ? ( h - 6 ) / 13 : ( ( h - 19 + 24 ) % 24 ) / 11;
 	const el = day ? Math.sin( Math.PI * t ) * 0.95 - 0.06 : - Math.sin( Math.PI * t ) * 0.95 - 0.06;
 	const az = Math.PI * t + ( day ? 0 : Math.PI );
-	const dir = new THREE.Vector3( Math.cos( az ) * Math.cos( el ), Math.sin( el ), - 0.45 * Math.cos( el ) ).normalize();
+	const dir = new THREE.Vector3( Math.cos( az ) * Math.cos( el ), Math.sin( el ), 0.45 * Math.cos( el ) ).normalize();
 	const low = THREE.MathUtils.smoothstep( dir.y, - 0.05, 0.35 ); // low sun: warmer, dimmer
 	const col = new THREE.Color( 1, 0.62 + 0.33 * low, 0.38 + 0.5 * low );
 	// golden hour: while the sun is up but low (under ~30°, ~16:30 on), its light deepens to gold
@@ -152,7 +160,7 @@ const moonLight = ( age ) => Math.pow( moonLitFraction( age ), 1.5 );
 const PHASES = [ 'new moon', 'waxing crescent', 'first quarter', 'waxing gibbous', 'full moon', 'waning gibbous', 'last quarter', 'waning crescent' ];
 const phaseName = ( age ) => PHASES[ Math.round( age * 8 ) % 8 ];
 
-// moon path: on a lower arc than the sun's, tilted the other way. It rises ~50 min later each day, as the real one
+// moon path: on a lower arc than the sun's, through the south too. It rises ~50 min later each day, as the real one
 // does: the full moon rises at sunset (~18:20) and sets at dawn, the new moon rises and sets with the sun (unseen in
 // its glare), a waxing crescent hangs in the west after sunset, the last quarter rises around midnight
 function moonAt( h, age = 0.5 ) {
@@ -471,7 +479,9 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		// (stars a little brighter on dark-moon nights)
 		const night = vec3( 0.9, 0.95, 1.1 ).mul( star ).mul( smoothstep( 0.03, 0.25, dir.y ) ).mul( float( 1 ).sub( disc ) ).mul( mix( 1.35, 0.85, uMoonLit ) ).add( moon )
 			.add( meteors.node( dir ).mul( smoothstep( 0.02, 0.1, dir.y ) ).mul( float( 1 ).sub( disc ) ) ).mul( uNight );
-		let sky = skyColor( dir ).add( uSunCol.mul( 9 ).mul( smoothstep( 0.99955, 0.9997, dot( dir, uSunDir ) ) ).mul( uSkyDay ) ).add( night );
+		// (the northern lights: behind the clouds and the moon, the stars through them)
+		const lights = auroraLight( uCamPos, dir ).mul( float( 1 ).sub( disc ) );
+		let sky = skyColor( dir ).add( lights ).add( uSunCol.mul( 9 ).mul( smoothstep( 0.99955, 0.9997, dot( dir, uSunDir ) ) ).mul( uSkyDay ) ).add( night );
 		// by day, a pale moon: its lit side only, washed into the blue
 		sky = mix( sky, vec3( 0.93, 0.95, 1.0 ), disc.mul( litSide ).mul( float( 1 ).sub( uNight ) ).mul( 0.4 ).mul( smoothstep( 0.0, 0.08, uMoonDir.y ) ) );
 
@@ -611,7 +621,9 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	// others apply its snapshots. Solo: mine, always. Its ground: the world's terrain, trunks and rocks
 	loading( 'loading physics', 0.9 );
 	// (grassAt: the meadows' grass, from the seed — the same on every machine: it slows a rolling ball)
-	const ground = { heightAt: world.heightAt, trunks: world.obstacles, sea: SEA, grassAt: ( x, z ) => world.bioAt( x, z, 2 ) };
+	// what things stand on: the land, or a frozen lake's ice (engine/ice.js)
+	const standAt = ( x, z ) => { const h = world.heightAt( x, z ); return h < SEA && world.iceAt( x, z ) ? SEA : h; };
+	const ground = { heightAt: standAt, iceAt: ( x, z ) => world.heightAt( x, z ) < SEA && world.iceAt( x, z ), trunks: world.obstacles, sea: SEA, grassAt: ( x, z ) => world.bioAt( x, z, 2 ) };
 	// (the clock carries the fog and the cloud cover too: cheats change them for everyone; cover null: the weather's)
 	const sim = await createSim( { physics: true, ground, clock: { hour: cfg.time, day: 0, rate: SPEEDS[ speed ].rate, scrub: 0, fog: q.has( 'fog' ) ? fogIndex : null, cover: q.has( 'cover' ) ? num( 'cover', 0.5 ) : null } } );
 	sim.prediction = q.get( 'predict' ) !== '0'; // (predict=0: my pushes wait for whoever runs the world — to compare)
@@ -619,7 +631,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	// coloured by where they came from: snowy heights, desert, rock, forest, meadow. URL mobs=0: none
 	const kindAt = ( x, z ) => {
 
-		if ( world.heightAt( x, z ) > SNOW - 40 ) return 4;
+		if ( world.heightAt( x, z ) > SNOW - 40 || world.coldAt( x, z ) > 0.5 ) return 4;
 		const dry = world.bioAt( x, z, 0 ), tree = world.bioAt( x, z, 1 ), grass = world.bioAt( x, z, 2 ), rock = world.bioAt( x, z, 3 );
 		return dry > 0.5 ? 2 : rock > Math.max( tree, grass ) ? 3 : tree > grass ? 1 : 0;
 
@@ -627,12 +639,22 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	// what players change in the world (worldstate.js): buildings (building.js: the rules), trees and rocks cut down
 	// (world.nodes). Trees, rocks, bushes and lanterns stand in a building's way unless cut (their collider off)
 	const obstaclesNear = ( x, z, r ) => world.obstacles.near( x, z, r );
-	const layout = createLayout( { heightAt: world.heightAt, sea: SEA, spawn: world.spawn, obstaclesNear } );
+	const layout = createLayout( { heightAt: standAt, sea: SEA, spawn: world.spawn, obstaclesNear } );
 	const ws = sim.world = createWorldState( { layout, node: ( key ) => world.nodes.get( key ) ?? null } );
-	const pf = createPathfinder( { heightAt: world.heightAt, colliders: world.obstacles, sea: SEA, nav: ( x, z, h ) => layout.navAt( x, z, h ), cross: ( x0, z0, x1, z1, y ) => layout.crosses( x0, z0, x1, z1, y ) } );
+	// the villages (houses.js), from the seed: every machine builds the same, before a save or the host's state says what
+	// became of them (a world from before there were villages has none). URL villages=0: none
+	loading( 'raising the villages', 0.92 );
+	const villageT0 = performance.now();
+	const villages = q.get( 'villages' ) === '0' ? [] : findVillages( { seed, half: world.half, sea: SEA, spawn: world.spawn, heightAt: world.farHeightAt, coldAt: world.coldAt, env: layout.env,
+		bioAt: ( x, z, c ) => { const F = world.maps.fine, i = Math.round( ( x - F.x0 ) / F.spacing ), j = Math.round( ( z - F.z0 ) / F.spacing ); return i < 0 || j < 0 || i >= F.cols || j >= F.cols ? 0 : F.bio[ ( j * F.cols + i ) * 4 + c ] / 255; } } );
+	ws.setBase( villages.flatMap( ( v ) => v.pieces ) );
+	const villageMs = performance.now() - villageT0;
+	const villagesHere = () => ( ws.hasBase ? villages : [] );
+	console.log( `[villages] ${ villages.map( ( v ) => `${ v.name } (${ v.look }, ${ v.houses.length } houses) at ${ v.x.toFixed( 0 ) } ${ v.z.toFixed( 0 ) }` ).join( ', ' ) || 'none' } — ${ villageMs.toFixed( 0 ) } ms` );
+	const pf = createPathfinder( { heightAt: standAt, ice: ground.iceAt, colliders: world.obstacles, sea: SEA, nav: ( x, z, h ) => layout.navAt( x, z, h ), cross: ( x0, z0, x1, z1, y ) => layout.crosses( x0, z0, x1, z1, y ) } );
 	// (the creatures and buildings: the nearest wall, doorway or foundation to attack when walled out; damage to it; no
 	// spawning within 30 m of a foundation)
-	const raidable = new Set( [ 'wall', 'doorway', 'window', 'door', 'foundation', 'stairs' ] );
+	const raidable = new Set( [ 'wall', 'doorway', 'window', 'door', 'foundation', 'stairs', ...PIECE_TYPES.filter( ( t ) => PIECES[ t ].bars ) ] );
 	const pieces = {
 		near: ( x, z, r ) => {
 
@@ -650,7 +672,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		hurt: ( id, dmg ) => { if ( ws.hurtPiece( id, dmg, sim.tick ) ) sim.structureChanged = true; },
 		base: ( x, z ) => layout.near( x, z, 30 ).some( ( p ) => p.type === 'foundation' )
 	};
-	sim.npcs = createNpcs( { heightAt: world.heightAt, pathfinder: pf, kindAt,
+	sim.npcs = createNpcs( { heightAt: standAt, pathfinder: pf, kindAt,
 		isNight: () => sim.clock.hour < 5.5 || sim.clock.hour > 19.5, spawn: world.spawn, pieces } );
 	sim.npcs.enabled = q.get( 'mobs' ) !== '0';
 	let npcView = [];
@@ -728,7 +750,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	const speedOf = ( rate ) => SPEEDS.reduce( ( b, s, i ) => ( Math.abs( s.rate - rate ) < Math.abs( SPEEDS[ b ].rate - rate ) ? i : b ), 0 );
 	bodiesView = createBodiesView( scene, sim );
 	// a barrel broken (by anyone: sim.js 'break'): its pieces, here
-	const debris = createDebris( scene, world.heightAt );
+	const debris = createDebris( scene, standAt );
 	sim.onBreak = ( e ) => debris.breakBarrel( e, e.dir );
 	// the inventory (what I carry: inventory.js), the trees and rocks as cut (harvest.js), building (build-view.js)
 	// (my level and attributes, my skills: progress.js, skills.js — the book's pages, inventory.js)
@@ -744,13 +766,70 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		pf.invalidate( x, z, r + 1 );
 
 	};
-	const harvest = createHarvest( { scene, world, ws, onObstacle: obstacleChanged } );
-	const bv = createBuildView( { scene, layout, ws, inv, tex: world.tex } );
+	const harvest = createHarvest( { scene, world, ws, onObstacle: obstacleChanged, sim } );
+	// ---- what's left lying about (whoever runs the world makes it, the physics on: sim.js bodies that time out): a
+	// felled tree, once it's down (harvest.js draws it where its body is), DEBRIS.tree s; a smashed rock's pieces
+	// (bodies.js draws them), DEBRIS.chunk s. Physics like the crates': pushed, knocked, held and thrown by
+	// telekinesis. Kept few — the oldest go first — and asleep once still, so they cost next to nothing
+	const DEBRIS = { tree: 60, chunk: 45, chunks: 30, pieces: 5 };
+	const lasting = ( kind ) => [ ...sim.bodies.values() ].filter( ( b ) => b.desc.kind === kind ).sort( ( a, b ) => a.desc.die - b.desc.die );
+	const HZ = 60;
+	harvest.onLanded = ( L ) => {
+
+		if ( ! sim.running || ! sim.physics ) return;
+		const kind = harvest.kindOf( L.key ), same = lasting( 'tree' ).filter( ( b ) => harvest.kindOf( b.desc.src ) === kind );
+		while ( same.length >= harvest.FALL_SLOTS - 1 ) sim.removeBody( same.shift().id ); // (its kind's slots: one kept free to fall into)
+		sim.addBody( { shape: 'tree', kind: 'tree', size: L.size.map( ( v ) => + v.toFixed( 3 ) ), mass: Math.round( L.mass ), src: L.key, die: sim.tick + DEBRIS.tree * HZ }, [ ...L.p, ...L.q, 0, - 1, 0, 0, 0, 0 ] );
+
+	};
+	harvest.onSmash = ( n ) => {
+
+		if ( ! sim.running || ! sim.physics ) return;
+		const old = lasting( 'chunk' );
+		while ( old.length > DEBRIS.chunks - DEBRIS.pieces ) sim.removeBody( old.shift().id );
+		for ( let i = 0; i < DEBRIS.pieces; i ++ ) {
+
+			const a = ( i / DEBRIS.pieces + Math.random() * 0.15 ) * Math.PI * 2, k = Math.max( 0.45, n.s * ( 0.55 + Math.random() * 0.3 ) );
+			const size = [ k * ( 0.8 + Math.random() * 0.5 ), k * ( 0.6 + Math.random() * 0.4 ), k * ( 0.8 + Math.random() * 0.5 ) ].map( ( v ) => + v.toFixed( 3 ) );
+			const sp = 2 + Math.random() * 2.5, q = new THREE.Quaternion().random();
+			sim.addBody( { shape: 'box', kind: 'chunk', size, mass: Math.round( Math.min( 140, Math.max( 10, 500 * size[ 0 ] * size[ 1 ] * size[ 2 ] ) ) ), die: sim.tick + ( DEBRIS.chunk + Math.random() * 5 ) * HZ },
+				[ n.x + Math.cos( a ) * n.s * 0.6, n.y + n.s * ( 0.4 + Math.random() * 0.5 ), n.z + Math.sin( a ) * n.s * 0.6, q.x, q.y, q.z, q.w, Math.cos( a ) * sp, 2.5 + Math.random() * 2.5, Math.sin( a ) * sp, ( Math.random() - 0.5 ) * 8, ( Math.random() - 0.5 ) * 8, ( Math.random() - 0.5 ) * 8 ] );
+
+		}
+
+	};
+	const bv = createBuildView( { scene, layout, ws, inv, tex: world.tex, pipeline } );
+	// the villages' people (villagers.js: where the seed and the clock have them; villager-view.js: as drawn). URL
+	// people=0: none
+	const folks = q.get( 'people' ) === '0' ? [] : villages.map( ( v ) => createFolk( v, { seed } ) );
+	const people = createVillagerView( scene, { folks: () => ( ws.hasBase ? folks : [] ), heightAt: world.heightAt, layout, onDoor: ( id, k ) => bv.swing( id, k ) } );
+	const speech = createTalk( { inv, touch, onClose: () => people.hold( null ) } );
+	const talkNear = () => ( player.climb || player.fly || player.swim || player.act.sit > 0 || player.act.down > 0 || speech.person ? null : people.near( player.x, player.y, player.z, 2.3, hero ? hero.yaw : player.yaw + Math.PI ) );
+	const talkTo = ( v ) => {
+
+		const V = v.folk.village, chilled = snowsAt( V.x, V.z ) > 0.5;
+		people.hold( v );
+		speech.open( v.person, linesFor( v.person, { hour, day, village: V, villages, weather: shown.storm > 0.4 ? 'storm' : shown.rain > 0.15 ? ( chilled ? 'snow' : 'rain' ) : null } ) );
+
+	};
+	const talkStep = () => { const v = people.held; if ( speech.person && ( ! v || Math.hypot( v.x - player.x, v.z - player.z ) > 4.5 || player.act.down > 0 || bv.active ) ) speech.close(); };
+	// (the lamps and hearths near me give light: decor.js; lit from dusk to dawn)
+	const lamps = createLamps( scene );
+	const lampNight = () => Math.max( THREE.MathUtils.smoothstep( hour, 18, 19 ), 1 - THREE.MathUtils.smoothstep( hour, 5.6, 6.6 ) );
+	// (coming into a village: its name)
+	let inVillage = null;
+	const arrive = () => {
+
+		const v = villageAt( villagesHere(), player.x, player.z, inVillage ? 25 : 5 );
+		if ( v && v !== inVillage ) ui.toast( v.name );
+		inVillage = v;
+
+	};
 	// a piece's solid boxes for my movement: walls and the like whole; a foundation only below its top (walked onto
 	// from low ground; its top and a floor's are surfaces: groundAt), stairs not at all (a ramp: groundAt)
 	const moverBoxes = ( p ) => {
 
-		if ( p.type === 'stairs' ) return [];
+		if ( p.type === 'stairs' || PIECES[ p.type ].soft ) return [];
 		if ( p.type === 'foundation' ) { const b = p.b ?? p.y - 1, h = ( p.y - 0.4 - b ) / 2; return h > 0.03 ? [ { c: [ p.x, b + h, p.z ], h: [ 2, h, 2 ], q: quatOf( { rot: p.rot } ) } ] : []; }
 		return boxesOf( p ).map( ( b ) => ( { c: b.c, h: b.h, q: quatOf( b ) } ) );
 
@@ -761,13 +840,13 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		// (no rain under a roof or a floor, nor through a foundation: rain.js)
 		if ( added.length || removed.length ) rain.setCover( [ ...ws.pieces.values() ].filter( ( p ) => p.type === 'foundation' || p.type === 'floor' || p.type === 'flatroof' || p.type === 'roof' )
 			.map( ( p ) => p.type === 'roof' ? { x: p.x, z: p.z, rot: p.rot, hx: 2.1, hz: 2.1, y: p.y + 0.1 - 0.05 * ROOF_RISE, rise: ROOF_RISE / 4 } : { x: p.x, z: p.z, rot: p.rot, hx: 2, hz: 2, y: p.y + ( p.type === 'flatroof' ? FLAT_T : 0 ) } ) );
-		if ( [ ...added, ...removed ].some( ( p ) => p.type === 'foundation' ) ) world.coverGrass( [ ...ws.pieces.values() ].filter( ( p ) => p.type === 'foundation' ).map( ( p ) => ( { x: p.x, z: p.z, rot: p.rot, hx: 2, hz: 2 } ) ) );
+		if ( [ ...added, ...removed ].some( ( p ) => p.type === 'foundation' ) ) world.coverGrass( [ ...ws.pieces.values() ].filter( ( p ) => p.type === 'foundation' ).map( ( p ) => ( { x: p.x, z: p.z, rot: p.rot, hx: 2, hz: 2 } ) ).concat( villagesHere().flatMap( ( v ) => v.paths ) ) ); // (nor on a village's paths)
 
 		for ( const p of removed ) { mover?.removeStatic( 'piece-' + p.id ); sim.physics?.removeStatic( 'piece-' + p.id ); pf.invalidate( p.x, p.z, 4 ); }
 		for ( const p of added ) {
 
 			mover?.addStatic( 'piece-' + p.id, moverBoxes( p ) );
-			sim.physics?.addStatic( 'piece-' + p.id, boxesOf( p ).map( ( b ) => ( { c: b.c, h: b.h, q: quatOf( b ) } ) ) );
+			if ( ! PIECES[ p.type ].soft ) sim.physics?.addStatic( 'piece-' + p.id, boxesOf( p ).map( ( b ) => ( { c: b.c, h: b.h, q: quatOf( b ) } ) ) );
 			pf.invalidate( p.x, p.z, 4 );
 
 		}
@@ -848,15 +927,15 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	for ( const e of ws.events ) seenRefund = Math.max( seenRefund, e.n );
 	harvest.skipEvents();
 	// a greatsword slam's release of force (anyone's): the shockwave, the dust, the camera shaken nearby
-	const slamFx = createSlamFx( scene, world.heightAt );
+	const slamFx = createSlamFx( scene, standAt );
 	const fireflies = createFireflies( scene, world );
 	const slamBurst = ( x, z ) => slamFx.burst( x, z, [ camera.position.x, camera.position.y, camera.position.z ] );
 	// magic's spells (anyone's): the circles, bolts, bursts and novas (magic.js; what they do: the weapons, below)
-	const magic = createMagic( scene, { heightAt: world.heightAt } );
-	const skillFx = createSkillFx( scene, { heightAt: world.heightAt, chips: ( ...c ) => harvest.chips( ...c ), partGrass: world.partGrass } );
+	const magic = createMagic( scene, { heightAt: standAt } );
+	const skillFx = createSkillFx( scene, { heightAt: standAt, chips: ( ...c ) => harvest.chips( ...c ), partGrass: world.partGrass } );
 	// a training dummy (a punching bag) by the crates ahead of the spawn: the same place for everyone
 	dummies = createDummies( scene, world.heightAt, [ { x: world.spawn.x + 2.6, z: world.spawn.z - 7.5 } ] );
-	slimes = createSlimes( scene, world.heightAt );
+	slimes = createSlimes( scene, standAt );
 	// weather: how cloudy, drifting between clear spells and broken-to-heavy cloud over tens of minutes (two slow
 	// waves; faster while time runs), and thinner at night — mostly clear skies for the stars. cover= fixes it
 	leafLight.value = num( 'leafLight', leafLight.value );
@@ -877,6 +956,9 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	const shown = { ...weatherNow(), fog: 0 };
 	let bolt = null;
 	const rain = createRain( scene );
+	// where rain falls as snow (0 … 1: sleet between): the cold country, and up by the snow line
+	const snowsAt = ( x, z ) => Math.max( THREE.MathUtils.smoothstep( world.coldAt( x, z ), 0.25, 0.42 ), THREE.MathUtils.smoothstep( world.heightAt( x, z ), SNOW - 60, SNOW - 25 ) );
+	let chilly = 0; // (0 … 1: in the cold country — snow for rain, and a little of it whenever it's cloudy)
 	const updateWeather = ( dt = 0 ) => {
 
 		const W = weatherNow(), k = dt === 0 ? 1 : 1 - Math.exp( - dt / 2.5 );
@@ -944,7 +1026,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 
 	const hemi = scene.children.find( ( o ) => o.isHemisphereLight );
 	const SKY_ZEN_NIGHT = new THREE.Color( 0x0b1730 ), SKY_ZEN_DAY = new THREE.Color( 0x3f86d6 ), SKY_HOR_NIGHT = new THREE.Color( 0x1c2a44 ), SKY_HOR_DAY = new THREE.Color( 0xcfe6f2 ), SKY_HOR_GOLD = new THREE.Color( 0xf3c08a );
-	const HEMI_SKY = hemi.color.clone(), HEMI_GROUND = hemi.groundColor.clone(), GOLD_SKY = new THREE.Color( 0xffc89a ), GOLD_GROUND = new THREE.Color( 0x8a6a40 );
+	const HEMI_SKY = hemi.color.clone(), HEMI_GROUND = hemi.groundColor.clone(), GOLD_SKY = new THREE.Color( 0xffc89a ), AURORA_SKY = new THREE.Color( 0x6fffc0 ), GOLD_GROUND = new THREE.Color( 0x8a6a40 );
 	let sunVis = - 1, moonVis = - 1, keyBody = 'sun';
 	const applySun = ( dt = 0 ) => {
 
@@ -974,6 +1056,11 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		// golden hour: the sky fill peach above and warm below
 		uGolden.value = s.golden * ( keyBody === 'sun' ? 1 : 0 );
 		hemi.color.copy( HEMI_SKY ).lerp( GOLD_SKY, uGolden.value * 0.6 );
+		// the northern lights: a faint green on the snow under them
+		const lightsK = auroraAt( { seed, day, hour, sunY: s.dir.y, dark: uDark.value } );
+		setAurora( lightsK );
+		hemi.color.lerp( AURORA_SKY, lightsK * 0.4 * chilly );
+		hemi.intensity += lightsK * 0.12 * chilly;
 		// what the water reflects: the sky's zenith and horizon as painted (skyColor), the horizon warmed at golden hour
 		skyZenithUniform.value.copy( SKY_ZEN_NIGHT ).lerp( SKY_ZEN_DAY, uSkyDay.value );
 		skyHorizonUniform.value.copy( SKY_HOR_NIGHT ).lerp( SKY_HOR_DAY, uSkyDay.value ).lerp( SKY_HOR_GOLD, uGolden.value * 0.5 );
@@ -1006,7 +1093,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		// the moves (character.js poses them): crouch (C held, or the touch button), a dodge roll (Z: s left of it,
 		// its direction), punches (left click: s since it began, which fist), a block (right button held)
 		act: { crouch: false, crouchToggle: false, roll: 0, rollT: 0.62, rx: 0, rz: 0, punch: - 1, punchT: 0.36, side: 1, block: false, stun: 0,
-			weapon: 'fists', combo: 0, strike: - 1, hit: - 1, lastAttack: - 9, plunge: - 1, plRate: 0, plState: null, plT: null, slam: 0, climb: 0, climbPitch: 0, climbT: 0, down: 0, downT: 0, dieV: 0, sit: 0, sitT: 0, sleep: 0, aim: false, at: null, skill: '', sat: null, blink: 0, tk: 0, orb: 0 }, airT: 0, climb: null, peakY: null };
+			weapon: 'fists', combo: 0, strike: - 1, hit: - 1, lastAttack: - 9, plunge: - 1, plRate: 0, plState: null, plT: null, slam: 0, climb: 0, climbPitch: 0, climbT: 0, down: 0, downT: 0, dieV: 0, sit: 0, sitT: 0, sleep: 0, aim: false, at: null, skill: '', sat: null, blink: 0, tk: 0, tkTo: null, tkFn: 0, tkFid: null, tkFv: null, orb: 0 }, airT: 0, climb: null, peakY: null };
 	const EDGE_CURRENT = 150; // (m: the sea's current at the world's edge — the move step)
 	// swimming: in water deeper than this (m), she floats there (her feet this far down), not wading
 	const SWIM_DEPTH = 1.3;
@@ -1024,7 +1111,9 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	// step above her — under an upper floor she stays on the one below)
 	const groundAt = ( x, z, y = Infinity ) => {
 
-		const g = Math.max( world.heightAt( x, z ), SEA - SWIM_DEPTH ), d = world.deckAt( x, z ), r = d > g && y > d - 0.7 ? d : g;
+		const g = Math.max( world.heightAt( x, z ), SEA - SWIM_DEPTH ), d = world.deckAt( x, z );
+		let r = d > g && y > d - 0.7 ? d : g;
+		if ( r < SEA && y > SEA - 2 && ground.iceAt( x, z ) ) r = SEA; // (a frozen lake; swimming in under it from a river's mouth: up onto it)
 		const b = layout.surfaceAt( x, z, y );
 		return b > r ? b : r;
 
@@ -1257,6 +1346,19 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		// a shove (shove.js): on top of her own moves, easing off
 		const sh = shoveStep( dt, mx, mz );
 		mx += sh.x; mz += sh.z;
+		// on a frozen lake (slip.js): she keeps the way she had, and off it in the air too. Her feet (a.ice: character.js)
+		// go as she steps, not as she slides
+		const icy = ! player.fly && ! player.swim && ! player.climb && Math.abs( player.y - SEA ) < 0.12 && player.onGround && ground.iceAt( player.x, player.z );
+		if ( icy || player.slide && ! player.onGround && ! player.fly && ! player.swim && ! player.climb ) {
+
+			const want = { x: ( mx - sh.x ) / dt, z: ( mz - sh.z ) / dt }, v = player.slide ??= { x: ( player.wasV?.x ?? want.x ), z: ( player.wasV?.z ?? want.z ) };
+			a.ice = icy && a.roll <= 0 ? [ want.x, want.z ] : null;
+			if ( a.roll > 0 && a.roll > a.rollT * 0.6 ) { v.x = want.x; v.z = want.z; } // (a roll: a push off, then a long slide)
+			else slip( v, want, { dt, steering: amount > 0, crouch: a.crouch, air: ! icy } );
+			v.x += sh.x * 6; v.z += sh.z * 6; // (a shove sends her off too)
+			mx = v.x * dt + sh.x; mz = v.z * dt + sh.z;
+
+		} else { player.slide = null; a.ice = null; player.wasV = { x: mx / dt, z: mz / dt }; }
 		// the sea round the world: over its last EDGE_CURRENT m a current sets back toward the island, stronger than
 		// she can swim at the edge itself — turned back, not stopped by a wall (flying: the edge as before)
 		if ( ! player.fly ) {
@@ -1271,11 +1373,11 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		// it is fine), and past ~52° she slides back down. Also just after a jump, so she can't hop up a cliff
 		if ( player.climb ) { climbStep( dt, mx, mz, amount ); if ( player.climb ) player.climb.at = [ player.x, player.z ]; return; }
 		if ( airGrab( dt, mx, mz ) ) return;
-		const terrain = world.heightAt( player.x, player.z );
+		const terrain = standAt( player.x, player.z );
 		if ( ! player.fly && ! player.swim && player.y - terrain < 1.2 && world.deckAt( player.x, player.z ) < player.y - 0.5 && layout.surfaceAt( player.x, player.z, player.y ) < player.y - 0.5 ) {
 
-			const e = 0.4, gx = ( world.heightAt( player.x + e, player.z ) - world.heightAt( player.x - e, player.z ) ) / ( 2 * e );
-			const gz = ( world.heightAt( player.x, player.z + e ) - world.heightAt( player.x, player.z - e ) ) / ( 2 * e ), g = Math.hypot( gx, gz );
+			const e = 0.4, gx = ( standAt( player.x + e, player.z ) - standAt( player.x - e, player.z ) ) / ( 2 * e );
+			const gz = ( standAt( player.x, player.z + e ) - standAt( player.x, player.z - e ) ) / ( 2 * e ), g = Math.hypot( gx, gz );
 			if ( g > 0.47 ) {
 
 				const ux = gx / g, uz = gz / g, up = mx * ux + mz * uz;
@@ -1308,10 +1410,12 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 			if ( mover ) {
 
 				placeThings();
-				const dy = player.vy * dt, r = mover.move( player.x, player.y, player.z, { x: mx, y: dy, z: mz }, dt );
+				const dy = player.vy * dt, x0 = player.x, z0 = player.z, r = mover.move( player.x, player.y, player.z, { x: mx, y: dy, z: mz }, dt );
 				if ( dy > 0 && r.y - player.y < dy * 0.5 ) player.vy = 0; // (her head hit something)
 				if ( dy < 0 && r.y - player.y > dy * 0.5 && ! r.onThing ) player.vy = Math.max( player.vy, - 2 ); // (held up, not standing: sliding off a head)
 				player.x = THREE.MathUtils.clamp( r.x, - lim, lim ); player.z = THREE.MathUtils.clamp( r.z, - lim, lim ); player.y = r.y;
+				// (slid into something: what's left of her speed)
+				if ( player.slide ) { const v = player.slide, vx = ( player.x - x0 ) / dt, vz = ( player.z - z0 ) / dt; if ( Math.hypot( vx, vz ) < Math.hypot( v.x, v.z ) * 0.95 ) { v.x = vx; v.z = vz; } }
 				onThing = r.onThing && player.vy <= 0;
 
 			} else { player.x += mx; player.z += mz; collide(); player.y += player.vy * dt; }
@@ -1361,8 +1465,8 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	// what she climbs: the terrain, and what's built (building.js climbAt: walls, a doorway's posts, foundations'
 	// sides, roofs — each a steep face from the ground to its top)
 	// (as it is for her, at her height: a roof over the room she stands in is no wall to climb at its doorway)
-	const climbH = ( x, z ) => Math.max( world.heightAt( x, z ), layout.climbAt( x, z, player.y ) );
-	const onBuilt = ( x, z ) => layout.climbAt( x, z, player.y ) > world.heightAt( x, z ) - 0.01;
+	const climbH = ( x, z ) => Math.max( standAt( x, z ), layout.climbAt( x, z, player.y ) );
+	const onBuilt = ( x, z ) => layout.climbAt( x, z, player.y ) > standAt( x, z ) - 0.01;
 	const slopeAt = ( x, z ) => {
 
 		// (the terrain's slope over 0.8 m, as ever; a building's, its faces being sharp, over 8 cm)
@@ -1926,6 +2030,9 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	};
 	const action = () => {
 
+		if ( speech.person ) { speech.next(); return; }
+		const v = bv.active ? null : talkNear();
+		if ( v ) { talkTo( v ); return; }
 		const d = doorNear();
 		if ( d ) { act( { type: 'door', id: d.id, open: ! d.open } ); return; }
 		if ( player.act.sleep ) { getUp(); return; }
@@ -1942,9 +2049,9 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	let promptText = '';
 	const updatePrompt = () => {
 
-		const a = player.act, door = bv.active ? null : doorNear();
-		let text = door ? ( door.open ? 'Close the door' : 'Open the door' ) : a.sleep ? 'Get up' : a.sit === 2 ? 'Stand up' : ! a.sit && canSit() ? 'Sit by the fire' : '';
-		if ( ! text && ! bv.active && bedNear() ) text = sleepHours() ? 'Sleep' : 'Sleep (at night)';
+		const a = player.act, who = bv.active || a.sleep ? null : talkNear(), door = bv.active || who ? null : doorNear();
+		let text = speech.person ? '' : who ? `Talk to ${ who.person.name }` : door ? ( door.open ? 'Close the door' : 'Open the door' ) : a.sleep ? 'Get up' : a.sit === 2 ? 'Stand up' : ! a.sit && canSit() ? 'Sit by the fire' : '';
+		if ( ! text && ! bv.active && ! speech.person && bedNear() ) text = sleepHours() ? 'Sleep' : 'Sleep (at night)';
 		if ( a.sleep ) { const b = inBeds(); if ( b.n > 1 ) text += ` · ${ b.asleep } / ${ b.n } in bed`; }
 		if ( text === promptText ) return;
 		promptText = text;
@@ -2128,7 +2235,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	};
 	const boltProbe = ( p, owner ) => {
 
-		if ( p.y < world.heightAt( p.x, p.z ) ) return { kind: 'ground' };
+		if ( p.y < standAt( p.x, p.z ) ) return { kind: 'ground' };
 		for ( const q of layout.near( p.x, p.z, 4.5 ) ) for ( const b of layout.boxes( q ) ) if ( inBox( b, p ) ) return { kind: 'built' };
 		for ( const v of npcView ) {
 
@@ -2241,13 +2348,13 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		if ( p ) {
 
 			const dx = p[ 0 ] - player.x, dz = p[ 2 ] - player.z, d = Math.hypot( dx, dz );
-			if ( d > T.reach ) { p[ 0 ] = player.x + dx / d * T.reach; p[ 2 ] = player.z + dz / d * T.reach; p[ 1 ] = world.heightAt( p[ 0 ], p[ 2 ] ); }
-			else p[ 1 ] = Math.max( world.heightAt( p[ 0 ], p[ 2 ] ), Math.min( p[ 1 ], world.heightAt( p[ 0 ], p[ 2 ] ) + 4 ) );
+			if ( d > T.reach ) { p[ 0 ] = player.x + dx / d * T.reach; p[ 2 ] = player.z + dz / d * T.reach; p[ 1 ] = standAt( p[ 0 ], p[ 2 ] ); }
+			else p[ 1 ] = Math.max( standAt( p[ 0 ], p[ 2 ] ), Math.min( p[ 1 ], standAt( p[ 0 ], p[ 2 ] ) + 4 ) );
 
 		} else {
 
 			const y = player.yaw + Math.PI, x = player.x + Math.sin( y ) * T.ahead, z = player.z + Math.cos( y ) * T.ahead; // (where the camera looks: she turns to it as she casts)
-			p = [ x, world.heightAt( x, z ), z ];
+			p = [ x, standAt( x, z ), z ];
 
 		}
 		return p.map( r2 );
@@ -2363,7 +2470,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 			if ( ! mine ) {
 
 				const q = inLine( player.x, player.z, 0.3 );
-				if ( q && Math.abs( player.y - world.heightAt( player.x, player.z ) ) < 1.5 ) pendingHits.push( { t: when( q ), f: () => spellOnMe( player.x - nx * Math.sign( q.side || 1 ), player.z - nz * Math.sign( q.side || 1 ), F.shove, key, F.dmg, 'pw' ) } );
+				if ( q && Math.abs( player.y - standAt( player.x, player.z ) ) < 1.5 ) pendingHits.push( { t: when( q ), f: () => spellOnMe( player.x - nx * Math.sign( q.side || 1 ), player.z - nz * Math.sign( q.side || 1 ), F.shove, key, F.dmg, 'pw' ) } );
 				return;
 
 			}
@@ -2378,7 +2485,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 
 				if ( v.st === ST.DEAD ) continue;
 				const q = inLine( v.x, v.z, slimes.radius * v.size );
-				if ( ! q || Math.abs( v.y - world.heightAt( v.x, v.z ) ) > 1.8 ) continue;
+				if ( ! q || Math.abs( v.y - standAt( v.x, v.z ) ) > 1.8 ) continue;
 				const sd = Math.sign( q.side || 1 );
 				pendingHits.push( { t: when( q ), f: () => hurtSlime( v, F.dmg * pstats.melee, nx * sd + fx * 0.3, nz * sd + fz * 0.3, F.kb ) } );
 
@@ -2387,7 +2494,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 			for ( const b of [ ...sim.bodies.values() ] ) {
 
 				const s0 = sim.where( b ), q = inLine( s0[ 0 ], s0[ 2 ], 0.5 );
-				if ( ! q || s0[ 1 ] - world.heightAt( s0[ 0 ], s0[ 2 ] ) > 2.5 ) continue;
+				if ( ! q || s0[ 1 ] - standAt( s0[ 0 ], s0[ 2 ] ) > 2.5 ) continue;
 				const sd = Math.sign( q.side || ( Math.random() - 0.5 ) );
 				pendingHits.push( { t: when( q ), f: () => {
 
@@ -2477,7 +2584,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		if ( wet && g < SEA ) { n.set( 0, 1, 0 ); return SEA - 0.15; }
 		if ( Math.abs( g - t ) > 0.05 ) { n.set( 0, 1, 0 ); return g; } // (a deck, a floor: flat)
 		const e = 0.35;
-		n.set( world.heightAt( x - e, z ) - world.heightAt( x + e, z ), 2 * e, world.heightAt( x, z - e ) - world.heightAt( x, z + e ) ).normalize();
+		n.set( standAt( x - e, z ) - standAt( x + e, z ), 2 * e, standAt( x, z - e ) - standAt( x, z + e ) ).normalize();
 		return g;
 
 	};
@@ -2551,10 +2658,18 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		const top = ORB.top + ( BOOST.top - ORB.top ) * Math.min( 1, 1.6 * orb.boostT / BOOST.time ); // (held, then eased back)
 		const n = Math.max( 1, Math.ceil( dt * 120 ) ), h = dt / n;
 		let contact = false;
+		const held = orbHeld();
 		for ( let i = 0; i < n; i ++ ) {
 
 			const v = orb.v, c = orb.c;
-			if ( homeTo ) {
+			if ( held ) {
+
+				// (held by someone's telekinesis: drawn toward where they hold it, its own weight not felt)
+				oT.set( held[ 0 ] - c.x, held[ 1 ] - c.y, held[ 2 ] - c.z ).multiplyScalar( 9 );
+				if ( oT.length() > 16 ) oT.setLength( 16 );
+				v.lerp( oT, 1 - Math.exp( - 25 * h ) );
+
+			} else if ( homeTo ) {
 
 				// (homing: steered hard at the target, through the air)
 				oT.copy( homeTo ).sub( c ).setLength( BOOST.home * pstats.roll );
@@ -2564,7 +2679,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 			// (pushed the way the keys say, along what it's on; a little in the air)
 			let gy = orbFloor( c.x, c.z, c.y, oN );
 			const touching = ( c.y - gy ) * oN.y <= R + 0.06;
-			if ( amount > 0 && ! homeTo ) {
+			if ( amount > 0 && ! held && ! homeTo ) {
 
 				oT.set( wx, 0, wz ); if ( touching ) oT.addScaledVector( oN, - oT.dot( oN ) );
 				const l = oT.length();
@@ -2594,7 +2709,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 				if ( pen > 0 ) c.addScaledVector( oN, pen );
 				const vn = v.dot( oN );
 				if ( vn < 0 ) v.addScaledVector( oN, - ( 1 + ( - vn > ORB.eMin ? ORB.e : 0 ) ) * vn );
-				if ( SEA - world.heightAt( c.x, c.z ) > SWIM_DEPTH ) v.multiplyScalar( Math.exp( - ORB.water * h ) );
+				if ( SEA - world.heightAt( c.x, c.z ) > SWIM_DEPTH && ! ground.iceAt( c.x, c.z ) ) v.multiplyScalar( Math.exp( - ORB.water * h ) );
 
 			}
 
@@ -2659,8 +2774,46 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		player.vy = 0; player.onGround = true; player.airT = 0; player.peakY = null; player.swim = false;
 
 	};
+	// a player held (me, in my orb: someone's telekinesis — tk 'p:' + mine in their pose): where they hold me (tkTo),
+	// steered there on my machine, as I move myself; thrown (their tkFn counted on, tkFid mine): their throw's
+	// velocity, mine at once
+	const orbHeld = () => {
+
+		const me = coop?.session.me;
+		if ( ! me ) return null;
+		for ( const pl of coop.players.values() ) {
+
+			const A = pl.pose?.act, to = A?.tkTo;
+			if ( A?.tk === 'p:' + me && Array.isArray( to ) && to.length === 3 && to.every( Number.isFinite ) ) return to;
+
+		}
+		return null;
+
+	};
+	const flingsSeen = new Map();
+	const orbFlings = () => {
+
+		const me = coop?.session.me;
+		if ( ! me ) return;
+		for ( const [ pid, pl ] of coop.players ) {
+
+			const A = pl.pose?.act;
+			if ( ! A ) continue;
+			const was = flingsSeen.get( pid );
+			flingsSeen.set( pid, A.tkFn );
+			if ( was === undefined || was === A.tkFn || A.tkFid !== me || ! orb.on ) continue;
+			const v = A.tkFv;
+			if ( ! Array.isArray( v ) || v.length !== 3 || ! v.every( Number.isFinite ) ) continue;
+			orb.v.set( ...v ); if ( orb.v.length() > TK.speed + 4 ) orb.v.setLength( TK.speed + 4 );
+			skillFx.blinkTrail( orb.c.x, orb.c.y - ORB.r, orb.c.z, 0, 0 );
+
+		}
+
+	};
 	// (each frame: my ball, and the others' — theirs turned by how far they've rolled since)
 	const orbDraw = () => {
+
+		orbFlings();
 
 		if ( orb.on ) { skillFx.orb( 'me', orb.c.x, orb.c.y, orb.c.z, orb.q, ORB.r ); orbTrail.at( 'me', orb.c.x, orb.c.y, orb.c.z, ORB.r, frameDt, orb.q ); }
 		for ( const [ id ] of avatars.avatars ) {
@@ -2689,11 +2842,32 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	const TK = { reach: 18, min: 1.6, max: 14, step: 0.8, send: 1 / 15, speed: 24, thrownT: 1.6, hurtV: 6 };
 	const tk = { id: null, dist: 5, sendT: 0, to: new THREE.Vector3(), end: new THREE.Vector3(), thrown: [] };
 	const tkDir = new THREE.Vector3(), tkO = new THREE.Vector3(), tkHand = new THREE.Vector3(), tkPose = new Float64Array( 7 ), tkV = new THREE.Vector3();
-	const radiusOf = ( b ) => ( b.desc.shape === 'box' ? b.desc.size[ 0 ] * 0.6 : b.desc.size[ 0 ] );
+	const radiusOf = ( b ) => ( b.desc.shape === 'box' ? b.desc.size[ 0 ] * 0.6 : b.desc.shape === 'tree' ? b.desc.size[ 0 ] + 0.3 : b.desc.size[ 0 ] );
+	// (where along a body the crosshair's line comes nearest: a felled tree, anywhere along its trunk; else its middle)
+	const tkAxis = new THREE.Vector3(), tkQ = new THREE.Quaternion(), tkP = new THREE.Vector3();
+	const rayTo = ( b, s, o, dir ) => {
+
+		const at = ( px, py, pz ) => { tkV.set( px - o.x, py - o.y, pz - o.z ); const t = tkV.dot( dir ); return [ t, tkV.addScaledVector( dir, - t ).length() ]; };
+		if ( b.desc.shape !== 'tree' ) return at( s[ 0 ], s[ 1 ], s[ 2 ] );
+		tkAxis.set( 0, 1, 0 ).applyQuaternion( tkQ.set( s[ 3 ], s[ 4 ], s[ 5 ], s[ 6 ] ) );
+		let best = null;
+		for ( let k = - 2; k <= 3; k ++ ) { tkP.set( s[ 0 ], s[ 1 ], s[ 2 ] ).addScaledVector( tkAxis, b.desc.size[ 1 ] * k / 6 ); const r = at( tkP.x, tkP.y, tkP.z ); if ( ! best || r[ 1 ] < best[ 1 ] ) best = r; }
+		return best;
+
+	};
 	// (how far out along the view the player is: what's held is that much further than its distance from her)
 	const tkB = new THREE.Vector3();
 	const tkBase = () => Math.max( 0, tkB.set( player.x - camera.position.x, player.y + 1.2 - camera.position.y, player.z - camera.position.z ).dot( tkDir ) );
-	const drawnAt = ( id, out ) => { if ( ! sim.pose( id, tkPose ) ) { const b = sim.bodies.get( id ); if ( ! b ) return null; const s = sim.where( b ); return out.set( s[ 0 ], s[ 1 ], s[ 2 ] ); } return out.set( tkPose[ 0 ], tkPose[ 1 ], tkPose[ 2 ] ); };
+	// (a player in their rolling orb can be held too: id 'p:' + theirs — see "a player held", below)
+	const playerOf = ( id ) => ( typeof id === 'string' && id.startsWith( 'p:' ) ? id.slice( 2 ) : null );
+	const orbPoseAt = ( pid, out ) => {
+
+		if ( pid === coop?.session.me ) return orb.on ? out.copy( orb.c ) : null;
+		const P = coop?.players.get( pid )?.pose;
+		return P?.act?.orb ? out.set( P.x, P.y + ORB.r - 0.06, P.z ) : null;
+
+	};
+	const drawnAt = ( id, out ) => { const pid = playerOf( id ); if ( pid ) return orbPoseAt( pid, out ); if ( ! sim.pose( id, tkPose ) ) { const b = sim.bodies.get( id ); if ( ! b ) return null; const s = sim.where( b ); return out.set( s[ 0 ], s[ 1 ], s[ 2 ] ); } return out.set( tkPose[ 0 ], tkPose[ 1 ], tkPose[ 2 ] ); };
 	const heldByOthers = () => { const s = new Set(); for ( const pl of coop?.players.values() ?? [] ) if ( pl.pose?.act?.tk ) s.add( pl.pose.act.tk ); return s; };
 	const tkGrab = () => {
 
@@ -2703,12 +2877,22 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		for ( const b of sim.bodies.values() ) {
 
 			if ( taken.has( b.id ) ) continue;
-			const s = sim.where( b );
-			tkV.set( s[ 0 ] - tkO.x, s[ 1 ] - tkO.y, s[ 2 ] - tkO.z );
+			const [ t, off ] = rayTo( b, sim.where( b ), tkO, tkDir );
+			if ( t < 0.5 || t > TK.reach + base ) continue;
+			if ( off < radiusOf( b ) + 0.4 + t * 0.035 && t < bt ) { bt = t; best = b; }
+
+		}
+		// (the others in their orbs)
+		for ( const [ pid, pl ] of coop?.players ?? [] ) {
+
+			const key = 'p:' + pid;
+			if ( pid === coop.session.me || taken.has( key ) || ! orbPoseAt( pid, tkO.clone() ) ) continue;
+			const P = pl.pose;
+			tkV.set( P.x - tkO.x, P.y + ORB.r - 0.06 - tkO.y, P.z - tkO.z );
 			const t = tkV.dot( tkDir );
 			if ( t < 0.5 || t > TK.reach + base ) continue;
 			const off = tkV.addScaledVector( tkDir, - t ).length();
-			if ( off < radiusOf( b ) + 0.4 + t * 0.035 && t < bt ) { bt = t; best = b; }
+			if ( off < ORB.r + 0.4 + t * 0.035 && t < bt ) { bt = t; best = { id: key }; }
 
 		}
 		if ( ! best || ! vitals.useMana( SKILLS.telekinesis.mana ) ) return;
@@ -2720,9 +2904,15 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	const tkDrop = ( fling = null ) => {
 
 		if ( tk.id === null ) return;
-		act( { type: 'hold', id: tk.id, to: null, ...( fling ? { fling } : {} ) } );
-		if ( fling ) tk.thrown.push( { id: tk.id, t: TK.thrownT, last: null, hit: new Set() } );
-		tk.id = null; player.act.tk = 0;
+		const a = player.act, pid = playerOf( tk.id );
+		if ( pid ) { a.tkTo = null; if ( fling ) { a.tkFn = ( a.tkFn + 1 ) % 1000; a.tkFid = pid; a.tkFv = fling; } } // (a player: let go, or thrown — they see it in my pose)
+		else {
+
+			act( { type: 'hold', id: tk.id, to: null, ...( fling ? { fling } : {} ) } );
+			if ( fling ) tk.thrown.push( { id: tk.id, t: TK.thrownT, last: null, hit: new Set() } );
+
+		}
+		tk.id = null; a.tk = 0;
 
 	};
 	const tkThrow = () => {
@@ -2735,13 +2925,14 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	const tkStep = ( dt ) => {
 
 		const a = player.act;
-		if ( tk.id !== null && ( ! sim.bodies.has( tk.id ) || a.weapon !== 'magic' || a.down > 0 || a.sit > 0 || player.swim || player.climb || ! vitals.useMana( SKILLS.telekinesis.drain * dt ) ) ) tkDrop();
+		if ( tk.id !== null && ( ! ( playerOf( tk.id ) ? orbPoseAt( playerOf( tk.id ), tkO ) : sim.bodies.has( tk.id ) ) || a.weapon !== 'magic' || a.down > 0 || a.sit > 0 || player.swim || player.climb || ! vitals.useMana( SKILLS.telekinesis.drain * dt ) ) ) tkDrop();
 		if ( tk.id !== null ) {
 
 			camera.getWorldDirection( tkDir );
 			tk.to.copy( camera.position ).addScaledVector( tkDir, tkBase() + tk.dist );
-			tk.to.y = Math.max( tk.to.y, world.heightAt( tk.to.x, tk.to.z ) + 0.4 );
-			if ( ( tk.sendT -= dt ) <= 0 ) { tk.sendT = TK.send; act( { type: 'hold', id: tk.id, to: [ + tk.to.x.toFixed( 2 ), + tk.to.y.toFixed( 2 ), + tk.to.z.toFixed( 2 ) ] } ); }
+			tk.to.y = Math.max( tk.to.y, standAt( tk.to.x, tk.to.z ) + 0.4 );
+			if ( playerOf( tk.id ) ) a.tkTo = [ + tk.to.x.toFixed( 2 ), + tk.to.y.toFixed( 2 ), + tk.to.z.toFixed( 2 ) ]; // (a player: where they're held, in my pose)
+			else if ( ( tk.sendT -= dt ) <= 0 ) { tk.sendT = TK.send; act( { type: 'hold', id: tk.id, to: [ + tk.to.x.toFixed( 2 ), + tk.to.y.toFixed( 2 ), + tk.to.z.toFixed( 2 ) ] } ); }
 			drawnAt( tk.id, tk.end );
 			const f = hero?.fists?.();
 			if ( f?.length ) skillFx.beam( 'me', tkHand.copy( f[ 1 ] ), tkDir, tk.end );
@@ -3037,7 +3228,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		[ 'heal', '', 'full hit points and stamina' ],
 		[ 'pos', '', 'where you are, the day and the time' ],
 		[ 'fly', '', 'fly or land (Space up, C down, Shift fast)' ],
-		[ 'tp', 'x z', 'go to a place' ],
+		[ 'tp', 'x z | village', 'go to a place, or the nearest village (again: the next)' ],
 		[ 'time', 'HH:MM | dawn | noon | sunset | night…', 'the time of day' ],
 		[ 'timespeed', 'stop | normal | fast', 'how fast the day goes' ],
 		[ 'day', '+n | -n', 'days on or back (the moon follows)' ],
@@ -3049,6 +3240,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		[ 'respec', '', 'every attribute point back, to spend again' ],
 		[ 'save', '', 'save now (the world: the host\'s; what you carry: yours)' ]
 	];
+	const tpSeen = new Set(); // (!tp village: those been to)
 	const CHEAT_FREE = new Set( [ 'help', 'cheats', 'pvp', 'pos', 'save' ] );
 	const command = ( text ) => {
 
@@ -3113,7 +3305,16 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 				break;
 			case 'tp': {
 
-				const [ x, z ] = args.map( Number ), lim = world.size / 2 - 10;
+				let [ x, z ] = args.map( Number );
+				const lim = world.size / 2 - 10;
+				if ( args[ 0 ] === 'village' ) {
+
+					const v = villagesHere().filter( ( o ) => o !== villageAt( villages, player.x, player.z, 25 ) && ! tpSeen.has( o ) ).sort( ( a, b ) => Math.hypot( a.x - player.x, a.z - player.z ) - Math.hypot( b.x - player.x, b.z - player.z ) )[ 0 ];
+					if ( ! v ) { say( villagesHere().length ? 'That was the last one; again starts over' : 'No villages in this world' ); tpSeen.clear(); break; }
+					tpSeen.add( v );
+					x = v.x + 3; z = v.z + 3;
+
+				}
 				if ( ! Number.isFinite( x ) || ! Number.isFinite( z ) ) { say( '!tp x z (see !pos)' ); break; }
 				player.x = THREE.MathUtils.clamp( x, - lim, lim ); player.z = THREE.MathUtils.clamp( z, - lim, lim );
 				player.y = groundAt( player.x, player.z ) + ( player.fly ? 20 : 0 ); player.vy = 0;
@@ -3313,14 +3514,14 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	// when they joined); a waypoint, set on the full map, goes out in my pose: the others see it in my colour
 	const PLAYER_COLORS = [ '#ffd25a', '#5ec8ff', '#ff86bd', '#8fe388' ];
 	const colorOf = ( id ) => PLAYER_COLORS[ ( session?.member( id )?.order ?? 0 ) % PLAYER_COLORS.length ];
-	const layerOf = ( grid, dim, trees ) => ( { image: paintMap( grid, SEA, dim, trees ), x0: grid.x0, z0: grid.z0, spacing: grid.spacing, cols: grid.cols } );
+	const layerOf = ( grid, dim, trees, ice ) => ( { image: paintMap( grid, SEA, dim, trees, ice ), x0: grid.x0, z0: grid.z0, spacing: grid.spacing, cols: grid.cols } );
 	const mapT0 = performance.now();
-	const mapLayers = [ layerOf( world.maps.coarse, 0.62 ), layerOf( world.maps.fine, 1, world.trees ) ];
+	const mapLayers = [ layerOf( world.maps.coarse, 0.62 ), layerOf( world.maps.fine, 1, world.trees, world.iceAt ) ];
 	const mapMs = performance.now() - mapT0;
 	let waypoint = null;
 	const mapMarkers = () => {
 
-		const list = [ { kind: 'spawn', x: world.spawn.x, z: world.spawn.z } ];
+		const list = [ { kind: 'spawn', x: world.spawn.x, z: world.spawn.z }, ...villagesHere().map( ( v ) => ( { kind: 'village', x: v.x, z: v.z, name: v.name, color: '#f4e3b8' } ) ) ];
 		const mine = colorOf( session?.me );
 		if ( waypoint ) list.push( { kind: 'waypoint', x: waypoint[ 0 ], z: waypoint[ 1 ], color: mine, mine: true } );
 		for ( const p of coop?.players.values() ?? [] ) {
@@ -3631,9 +3832,9 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 			case 'KeyZ': if ( ! e.repeat ) moves.roll(); break;
 			case 'KeyQ': if ( ! e.repeat ) toggleLock(); break;
 			case 'KeyE': if ( ! e.repeat && ! bv.active ) wheel.show(); break;
-			case 'Digit1': case 'Digit2': case 'Digit3': if ( bv.active ) bv.select( PIECE_TYPES.findIndex( ( t ) => PIECES[ t ].key === e.code.slice( 5 ) ) ); else equip( WEAPONS[ + e.code.slice( 5 ) - 1 ] ); break;
+			case 'Digit1': case 'Digit2': case 'Digit3': if ( speech.person?.shop && e.code !== 'Digit3' ) speech.deal( + e.code.slice( 5 ) - 1 ); else if ( bv.active ) bv.select( PIECE_TYPES.findIndex( ( t ) => PIECES[ t ].key === e.code.slice( 5 ) ) ); else equip( WEAPONS[ + e.code.slice( 5 ) - 1 ] ); break;
 			case 'KeyV': setView( ! thirdPerson ); break;
-			case 'KeyF': if ( ! e.repeat ) { if ( bv.active ) restylePiece(); else if ( tk.id !== null ) skillKey(); else if ( promptText || ! skillKey() ) action(); } break; // (a blade's skill, unless there's something to do here)
+			case 'KeyF': if ( ! e.repeat ) { if ( bv.active ) restylePiece(); else if ( tk.id !== null ) skillKey(); else if ( promptText || speech.person || ! skillKey() ) action(); } break; // (a blade's skill, unless there's something to do here)
 			case 'KeyT': if ( ! e.repeat ) talk( true ); break;
 
 		}
@@ -3934,6 +4135,9 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		npcView = sim.npcs.view( sim.drawTick( now ), sim.running );
 		slimes.update( dt, npcView, camera );
 		mark( 'slimes (drawn)' );
+		people.update( dt, { T: day * 24 + hour, x: player.x, y: player.y, z: player.z, camera } );
+		talkStep();
+		mark( 'villagers' );
 		// hit points and stamina; down long enough: back up at the spawn, whole
 		const wasDown = vitals.down > 0;
 		vitals.update( dt, { blocking: player.act.block, resting: player.act.sit === 2 } );
@@ -3969,6 +4173,8 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		// buildings, trees and rocks as the shared state has them; the ghost where I look; taking a piece down (X held)
 		harvest.sync();
 		piecesChanged( bv.sync() );
+		{ const n = lampNight(); bv.setGlow( n ); lamps.update( dt, { layout, x: player.x, y: player.y, z: player.z, night: n } ); }
+		arrive();
 		takeRefunds();
 		harvest.update( dt );
 		warmCutting();
@@ -3982,11 +4188,12 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		blinkStep(); tkStep( dt ); boltQueue(); orbDraw();
 		magic.update( dt, camera ); skillFx.update( dt, camera );
 		fireflies.update( dt, firefliesAt( hour ) * ( 1 - THREE.MathUtils.smoothstep( shown.rain, 0.03, 0.2 ) ), camera ); // (none in the rain)
-		rain.update( dt, shown.rain, camera, [ 0, 0 ], 0.3 + 0.7 * uSkyDay.value * ( 1 - 0.4 * uDark.value ) + 2 * uFlash.value );
+		chilly += ( snowsAt( camera.position.x, camera.position.z ) - chilly ) * Math.min( 1, dt * 0.8 );
+		rain.update( dt, Math.max( shown.rain, 0.3 * chilly * THREE.MathUtils.smoothstep( shown.clouds, 0.45, 0.8 ) ), camera, [ 0, 0 ], 0.3 + 0.7 * uSkyDay.value * ( 1 - 0.4 * uDark.value ) + 2 * uFlash.value, chilly );
 		meteors.update( uNight.value > 0.7 );
 		voice?.update( camera );
 		if ( n % 6 === 0 ) updateVoiceHud();
-		if ( n % 10 === 0 ) skybar.update( { moonAge: moonAge(), phase: phaseName( moonAge() ), weather: env.weather, night: env.isNight, foggy: env.foggy, time: fmtHour( hour ) } );
+		if ( n % 10 === 0 ) skybar.update( { moonAge: moonAge(), phase: phaseName( moonAge() ), weather: env.weather === 'rain' && chilly > 0.5 ? 'snow' : env.weather, night: env.isNight, foggy: env.foggy, time: fmtHour( hour ) } );
 		mark( 'effects, rain, voice' );
 		if ( n % 2 === 0 ) minimap.draw( { x: player.x, z: player.z, heading: - player.yaw, markers: mapMarkers(), waypoint: waypoint && Math.hypot( waypoint[ 0 ] - player.x, waypoint[ 1 ] - player.z ) } );
 		world.time.value += dt;
@@ -4047,10 +4254,10 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	start.textContent = touch ? 'tap to play' : 'click to play';
 	start.classList.remove( 'sky' ); document.body.classList.remove( 'sky' ); // (the world drawn: no waiting sky)
 	session?.setReady(); // (now I can be chosen to run the world; the host takes it at once)
-	setTimeout( () => bv.makeThumbs( device ), 4000 ); // (the build menu's pictures: a few seconds in, one a frame)
+	setTimeout( () => { bv.rest(); bv.makeThumbs( device ); }, 4000 ); // (the build menu's pictures: a few seconds in, one a frame)
 
 	frame();
-	window.__game = { speedFx, orbTrail, orb, orbIn, orbOut, tk, tkGrab, get TK() { return TK; }, setPvp, get pvp() { return pvpOn(); }, ws, layout, bv, inv, progress, skills, skillFx, magic, startSkill, harvest, saves, saveNow, pf, toggleBuild, act, hitNode, get vitals() { return vitals; }, get slimes() { return slimes; }, get npcView() { return npcView; }, lockOn, groundAt, moves, equip, wheel, get debris() { return debris; }, get slamFx() { return slamFx; }, fireflies, meteors, get mover() { return mover; }, get dummies() { return dummies; }, get voice() { return voice; }, talk, camera, minimap, fullMap, mapMs, mapMarkers, get waypoint() { return waypoint; }, get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
+	window.__game = { villages, people, speech, villageMs, lamps, speedFx, orbTrail, orb, orbIn, orbOut, tk, tkGrab, get TK() { return TK; }, setPvp, get pvp() { return pvpOn(); }, ws, layout, bv, inv, progress, skills, skillFx, magic, startSkill, harvest, saves, saveNow, pf, toggleBuild, act, hitNode, get vitals() { return vitals; }, get slimes() { return slimes; }, get npcView() { return npcView; }, lockOn, groundAt, moves, equip, wheel, get debris() { return debris; }, get slamFx() { return slamFx; }, fireflies, meteors, get mover() { return mover; }, get dummies() { return dummies; }, get voice() { return voice; }, speech, camera, minimap, fullMap, mapMs, mapMarkers, get waypoint() { return waypoint; }, get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
 	window.__forest = { csm, get gpu() { return { render: gpuRender, compute: gpuCompute }; }, setCharacter, get hero() { return hero; }, renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { timeAct( { hour: h } ); sim.clock.hour = hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { timeAct( { dayStep: d - day } ); sim.clock.day = day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
 	window.renderer = renderer; // tools/page-eval.mjs waits for it
 	requestAnimationFrame( loop );

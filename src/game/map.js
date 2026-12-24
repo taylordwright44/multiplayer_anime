@@ -6,7 +6,7 @@
 //                    a waypoint (the other players see it too: it travels in the pose)
 //
 // Directions: north is −z, east +x: the world as seen from above, not mirrored. Headings: clockwise from north.
-// Markers: { kind: 'me' | 'player' | 'spawn' | 'waypoint', x, z, color, name?, facing? (radians, a player's) }
+// Markers: { kind: 'me' | 'player' | 'spawn' | 'village' | 'waypoint', x, z, color, name?, facing? (radians, a player's) }
 
 const TAU = Math.PI * 2;
 const lerp = ( a, b, t ) => a + ( b - a ) * t;
@@ -20,9 +20,10 @@ const smooth = ( a, b, x ) => { const t = Math.min( 1, Math.max( 0, ( x - a ) / 
  * @param {number} [dim=1] — 1: as is; less: darker (the land past the edge of the world)
  * @param {?{ broadleaf: Array, conifer: Array }} [trees] — each tree ({ x, z, s }) a dark speck: woods read as woods,
  *   a lone tree in a meadow as one
+ * @param {?function(number, number): boolean} [ice] — is that water frozen over
  * @return {HTMLCanvasElement} cols × cols, north up
  */
-export function paintMap( grid, sea, dim = 1, trees = null ) {
+export function paintMap( grid, sea, dim = 1, trees = null, ice = null ) {
 
 	const { h, rgba, bio, cols: n, spacing: s } = grid;
 	const cv = document.createElement( 'canvas' );
@@ -42,6 +43,7 @@ export function paintMap( grid, sea, dim = 1, trees = null ) {
 
 				const d = sea - y, t = smooth( 0, 7, d );
 				r = lerp( SHALLOW[ 0 ], DEEP[ 0 ], t ); g = lerp( SHALLOW[ 1 ], DEEP[ 1 ], t ); b = lerp( SHALLOW[ 2 ], DEEP[ 2 ], t );
+				if ( ice?.( grid.x0 + i * s, grid.z0 + j * s ) ) { r = lerp( 214, 168, t ); g = lerp( 238, 212, t ); b = lerp( 246, 230, t ); }
 				const shore = 1 - smooth( 0.05, 0.5, d );
 				r = lerp( r, SHORE[ 0 ], shore * 0.8 ); g = lerp( g, SHORE[ 1 ], shore * 0.8 ); b = lerp( b, SHORE[ 2 ], shore * 0.8 );
 
@@ -165,12 +167,30 @@ function camp( ctx, x, y, r ) {
 
 }
 
+// a village: a little house
+function house( ctx, x, y, r, fill ) {
+
+	ctx.beginPath();
+	ctx.moveTo( x, y - r ); ctx.lineTo( x + r, y - r * 0.1 ); ctx.lineTo( x + r * 0.7, y - r * 0.1 ); ctx.lineTo( x + r * 0.7, y + r * 0.8 );
+	ctx.lineTo( x - r * 0.7, y + r * 0.8 ); ctx.lineTo( x - r * 0.7, y - r * 0.1 ); ctx.lineTo( x - r, y - r * 0.1 ); ctx.closePath();
+	ctx.lineJoin = 'round';
+	ctx.lineWidth = Math.max( 2, r * 0.4 );
+	ctx.strokeStyle = 'rgba(14, 20, 26, .9)';
+	ctx.stroke();
+	ctx.fillStyle = fill;
+	ctx.fill();
+	ctx.fillStyle = 'rgba(14, 20, 26, .85)';
+	ctx.fillRect( x - r * 0.2, y + r * 0.2, r * 0.4, r * 0.6 );
+
+}
+
 function marker( ctx, m, x, y, scale, angle = 0 ) {
 
 	if ( m.kind === 'me' ) arrow( ctx, x, y, angle, 9 * scale, m.color );
 	else if ( m.kind === 'player' ) { if ( m.facing !== undefined ) arrow( ctx, x, y, angle, 7 * scale, m.color ); else dot( ctx, x, y, 5 * scale, m.color ); }
 	else if ( m.kind === 'waypoint' ) diamond( ctx, x, y, ( m.mine ? 8 : 6.5 ) * scale, m.color );
 	else if ( m.kind === 'spawn' ) camp( ctx, x, y, 6 * scale );
+	else if ( m.kind === 'village' ) house( ctx, x, y, 7 * scale, m.color );
 
 }
 
@@ -247,12 +267,12 @@ export function createMinimap( { layers, onClick = null } ) {
 				return { sx: c + sx, sy: c + sy, out };
 
 			};
-			const order = { spawn: 0, waypoint: 1, player: 2, me: 3 };
+			const order = { village: - 1, spawn: 0, waypoint: 1, player: 2, me: 3 };
 			for ( const m of [ ...markers ].sort( ( a, b ) => order[ a.kind ] - order[ b.kind ] ) ) {
 
 				if ( m.kind === 'me' ) { marker( ctx, m, c, c, dpr, ( m.facing ?? heading ) - turn ); continue; }
 				const p = place( m );
-				if ( p.out && m.kind === 'spawn' ) continue;
+				if ( p.out && ( m.kind === 'spawn' || m.kind === 'village' ) ) continue;
 				ctx.globalAlpha = p.out ? 0.85 : 1;
 				marker( ctx, m, p.sx, p.sy, dpr * ( p.out ? 0.75 : 1 ), ( m.facing ?? 0 ) - turn );
 				ctx.globalAlpha = 1;
@@ -393,14 +413,14 @@ export function createFullMap( { layers, half, markers, me, onWaypoint } ) {
 
 		// markers; then the names under them — mine first, then the players', then the spawn's, each only where it
 		// doesn't cover one already written
-		const order = { spawn: 0, waypoint: 1, player: 2, me: 3 }, list = [ ...markers() ];
+		const order = { village: - 1, spawn: 0, waypoint: 1, player: 2, me: 3 }, list = [ ...markers() ];
 		for ( const m of [ ...list ].sort( ( a, b ) => order[ a.kind ] - order[ b.kind ] ) ) { const [ sx, sy ] = toScreen( m.x, m.z ); marker( ctx, m, sx, sy, dpr * 1.15, m.facing ?? 0 ); }
 		ctx.font = `700 ${ 11 * dpr }px system-ui, sans-serif`;
 		ctx.textAlign = 'center'; ctx.textBaseline = 'top';
 		const taken = [];
 		for ( const m of [ ...list ].sort( ( a, b ) => order[ b.kind ] - order[ a.kind ] ) ) {
 
-			const label = m.kind === 'spawn' ? 'Spawn' : m.kind === 'me' || m.kind === 'player' ? m.name : '';
+			const label = m.kind === 'spawn' ? 'Spawn' : m.kind === 'me' || m.kind === 'player' || m.kind === 'village' ? m.name : '';
 			if ( ! label ) continue;
 			const [ sx, sy ] = toScreen( m.x, m.z ), tw = ctx.measureText( label ).width;
 			const box = [ sx - tw / 2 - 5 * dpr, sy + 11 * dpr, tw + 10 * dpr, 16 * dpr ];

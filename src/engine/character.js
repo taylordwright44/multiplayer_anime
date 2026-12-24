@@ -824,7 +824,9 @@ const SLAM = { bend: 0.6, yaw: - 0.3, arm: 0.45, drop: 0.12 };
 		const dyF = p.y - ( s.lastY ?? p.y ); // (this frame's rise: climbing)
 		s.vy = p.vy ?? dyF / dt; // (another player's: from their height, frame to frame)
 		s.lastY = p.y;
-		const dx = s.lastX === null ? 0 : p.x - s.lastX, dz = s.lastZ === null ? 0 : p.z - s.lastZ;
+		// (on ice, act.ice: her feet go as she steps — m/s, x and z — not as she slides)
+		const slide = ! first && p.act?.ice;
+		const dx = slide ? slide[ 0 ] * dt : s.lastX === null ? 0 : p.x - s.lastX, dz = slide ? slide[ 1 ] * dt : s.lastZ === null ? 0 : p.z - s.lastZ;
 		s.lastX = p.x; s.lastZ = p.z;
 		let dist = Math.hypot( dx, dz );
 		if ( dist > 5 ) dist = 0; // (a teleport)

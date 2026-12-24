@@ -17,6 +17,7 @@
 
 import { initPhysics, rapier } from '../sim/physics.js';
 import { obstacleIndex } from '../engine/scatter.js';
+import { createStatics } from '../sim/statics.js';
 
 const CELL = 16; // m: obstacle cells kept around her (3 × 3)
 const STEP = 0.3, SNAP = 0.2; // m: steps she walks up; how far down she keeps to what she's standing on
@@ -69,14 +70,13 @@ export async function createMover( { heightAt, obstacles, radius = 0.35, height 
 
 	};
 	// what's built (building.js): solid boxes by key (a piece), until taken away
-	const statics = new Map();
-	const addStatic = ( key, boxes ) => {
-
-		removeStatic( key );
-		statics.set( key, boxes.map( ( b ) => world.createCollider( R.ColliderDesc.cuboid( ...b.h ).setTranslation( ...b.c ).setRotation( { x: b.q[ 0 ], y: b.q[ 1 ], z: b.q[ 2 ], w: b.q[ 3 ] } ) ) ) );
-
-	};
-	const removeStatic = ( key ) => { for ( const c of statics.get( key ) ?? [] ) world.removeCollider( c, false ); statics.delete( key ); };
+	// (colliders only near her: statics.js)
+	const statics = createStatics( {
+		make: ( b ) => world.createCollider( R.ColliderDesc.cuboid( ...b.h ).setTranslation( ...b.c ).setRotation( { x: b.q[ 0 ], y: b.q[ 1 ], z: b.q[ 2 ], w: b.q[ 3 ] } ) ),
+		drop: ( c ) => world.removeCollider( c, false )
+	} );
+	const removeStatic = ( key ) => { for ( const c of statics.remove( key ) ) world.removeCollider( c, false ); };
+	const addStatic = ( key, boxes ) => { removeStatic( key ); statics.add( key, boxes ); };
 
 	// the things that move (crates, balls) and the other things to bump into: by key, placed each frame
 	const things = new Map(); // key → { collider, seen }
@@ -87,7 +87,8 @@ export async function createMover( { heightAt, obstacles, radius = 0.35, height 
 		let t = things.get( key );
 		if ( ! t ) {
 
-			const shape = desc.shape === 'ball' ? R.ColliderDesc.ball( desc.size[ 0 ] )
+			const shape = desc.shape === 'tree' ? R.ColliderDesc.capsule( Math.max( 0.05, desc.size[ 1 ] / 2 - desc.size[ 0 ] ), desc.size[ 0 ] ) // (a felled tree: its trunk, to stand on)
+				: desc.shape === 'ball' ? R.ColliderDesc.ball( desc.size[ 0 ] )
 				: desc.shape === 'cylinder' ? R.ColliderDesc.cylinder( desc.size[ 1 ] / 2, desc.size[ 0 ] )
 					: desc.shape === 'capsule' ? R.ColliderDesc.capsule( desc.size[ 1 ] / 2 - desc.size[ 0 ], desc.size[ 0 ] )
 						: R.ColliderDesc.cuboid( desc.size[ 0 ] / 2, desc.size[ 1 ] / 2, desc.size[ 2 ] / 2 );
@@ -117,6 +118,7 @@ export async function createMover( { heightAt, obstacles, radius = 0.35, height 
 		frame ++;
 		for ( const [ k, t ] of things ) if ( t.seen < frame - 1 ) { world.removeCollider( t.collider, false ); things.delete( k ); others.delete( k ); } // (gone)
 		keepCells( x, z );
+		statics.keep( [ [ x, z, CELL ] ] );
 
 	};
 	const orbBalls = new Map(); // r → R.Ball

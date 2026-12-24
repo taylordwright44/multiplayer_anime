@@ -72,6 +72,8 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
     following you. The wheel brings it nearer or pushes it further while it's held; click again to set it down, **F**
     to throw it (hard enough to hurt a creature it flies into). Mana: 6 to take hold, 4 a second, 10 a throw. The
     world's host moves it (`sim.js` 'hold'), so everyone sees it go, and their beam too; one holder at a time.
+    A player in their *Rolling Orb* can be grabbed too: held up, swung about, set down or thrown — their own game
+    moves their ball toward where the holder aims (it's in the holder's pose), and a throw is theirs at once.
   - Greatsword: *Fissure* (level 1: the jumping slash's slam from a hop; the ground splits ahead, slabs heave up
     along a molten crack, the grass parts, anything loose on it is thrown into the air and rocks on it break) and
     *Crescent Wave* (level 2: a flying blade of light that cuts through everything in a line: barrels sliced as a
@@ -123,18 +125,35 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
   share comes as your blows land; whoever lands the last blow brings it down. Trees grow back after 3 minutes and
   rocks after 4 (not while something is built over the spot). Press **I** for the inventory. Each player keeps their
   own inventory.
+  - A felled tree lies where it fell for a minute, and a smashed rock leaves five pieces for 45 s: physics bodies like
+    the crates (pushed, knocked about by the orb, held and thrown with telekinesis — a tree by any part of its trunk),
+    shrinking away at the end. The world's host makes them; there are never many (the oldest go first), their meshes
+    are made at load, and once still they sleep and cost nothing to send.
 - **Building (B):** Palworld-style pieces on a 4 m grid. **B** opens the build menu: the pieces in groups, with their
-  costs, in wood or stone. Pick one and it's shown where you look, snapped to what is already built: blue where it can
+  costs, in the chosen material. Pick one and it's shown where you look, snapped to what is already built: blue where it can
   go, red where it can't (with the reason why). Click to build it, **R** to turn it, the mouse wheel or **1–9, 0** for
   another piece, **B** for the menu again, right click to stop, and hold **X** to take a piece down. Taking a piece down gives back what it cost, along with
-  anything that stood on it. **G** switches between wood and stone (stone costs the same count in stone, and is twice
-  as strong). **F** makes the piece you look at of the chosen material, giving back the old one's cost.
-  The menu has two tabs, **Building pieces** and **Furniture**, each piece shown by a picture of it (drawn from its
+  anything that stood on it. **G** switches the material within its pack; the menu
+  changes packs (`building.js` `PACKS`, `MATS`). Each costs the same count in all, paid in logs, stone or some of both:
+  - Classic: wood, stone (twice as strong), plaster (thatched), brick (green shingles).
+  - Desert: adobe (clay walls and roofs), sandstone (terracotta tiles).
+  - Snow: pine logs and ice, both under snowy roofs.
+  - Beach: driftwood (palm roof), blue boards, coral boards.
+
+  **F** makes the piece you look at of the chosen material, giving back the old one's cost.
+  The menu has three tabs, **Building pieces**, **Furniture** and **Themed** (the desert's, the snow's and the beach's
+  decorations: potted cactus, shade cloth, snowman, sled, fishing rods, rowing boat, …), each piece shown by a picture of it (drawn from its
   model a few seconds after loading). The bar at the bottom shows what you'd place ("Stone stairs").
-  - Furniture (table, chair, bed, shelf) doesn't snap: it goes where you look, on the ground or on a foundation, floor
+  - Furniture (table, chair, bench, bed, shelf, hearth), rugs, plants and the outdoor things (lamp post, well, market
+    stall, hay, woodpile) don't snap: it goes where you look, on the ground or on a foundation, floor
     or flat roof (turned square to it there), facing you; **R** turns it an eighth more. It's made of what it's made
-    of: no wood or stone choice. It can't go into a wall or other furniture, is solid to walk into, and comes down
+    of: no choice of material. It can't go into a wall or other furniture, is solid to walk into, and comes down
     (refunded) with the floor under it.
+  - Paintings, banners and wall lanterns hang on a wall where you look (either side, not across a window or door) and
+    come down with it. Fences join end to end, in line or turned by eighths. Creatures go round fences, wells, stalls,
+    hay and woodpiles.
+  - Lanterns and lamp posts light up from dusk to dawn; hearths always burn. Every lamp's glass glows, but only the 3
+    nearest give light (`decor.js` `LAMPS`: each costs every pixel of every material), without shadows.
   - **Beds:** at night (19:00–5:30), **F** by one lies her down on it (moving or F gets her up). Everyone in the world
     in a bed for 3 s — the screen darkening, the prompt counting who's in — and whoever runs the world makes it
     6:30 the next morning (`sim.js` `SLEEP`); everyone gets up. Lying in bed heals like sitting by the fire. The
@@ -157,6 +176,39 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
   The one running the world checks every piece, so all players see the same buildings. Slimes can't walk through
   walls (they path around them and through doorways). A slime walled away from you attacks the wall; enough hits
   break it, and whatever it held comes down too. No slimes spawn within 30 m of a foundation.
+- **Villages:** new worlds have a few (5, 7 or 9 for a 4, 8 or 16 km world), one within a walk of the spawn where the land allows: houses of
+  one to three storeys, furnished, round a well with stalls and lamps. The map shows them; `!tp village` (a cheat) goes
+  to the next one. They're made of the ordinary building pieces, so they can be lived in, changed or taken down.
+  Every machine builds them from the seed; only what players changed of them is sent. Worlds saved before there were
+  villages stay without. `?villages=0`: none.
+  - Hamlets (6–8 houses), villages (11–14) and towns (18–24), in a ring, along a street or at a crossroads. Sheds,
+    cottages, longhouses, barns, houses, townhouses, manors and towers, some with a wing or a balcony; each place keeps
+    to a few sets of materials.
+  - Each looks as its land does (`houses.js` `LOOKS`: materials, kinds of house, decorations): meadow, desert
+    (flat clay roofs), beach (shanties by the water, boats on the sand), snow (log
+    and ice houses), and up on the mountains, where nothing is level, an outpost: 4–8 cabins on a slope, their doors uphill. `PLACES` is what the map is searched for, in
+    order; a land the map doesn't have (a 4 km world has had no desert) gives its place to another.
+  - Streets (`engine/streets.js`) are painted on the ground, no grass on them: dirt or cobbles, sand or flagstones,
+    trodden snow or icy cobbles, by the land and the size of the place (`STREET_OF`).
+  - `houses.js` makes them; whenever what it makes changes, raise `BASE_V` (`worldstate.js`): worlds saved before keep
+    the houses they had, as ordinary pieces (no name, no mark on the map).
+  - Pieces are solid only near players and moving things (`sim/statics.js`): thousands of colliders in the physics
+    worlds cost 3 ms a frame.
+- **Villagers:** up to 22 to a village. Out by day (stalls, work, the well, benches), home and in bed at night. F talks
+  to one, F again goes on; a trader swaps logs and stone (1, 2). `?people=0`: none.
+  - Where each is follows from the seed and the world's clock alone (`villagers.js`), so nothing of them is sent.
+    `villager-view.js` draws them: one instanced mesh per body part, only the nearest village's.
+  - They can't be hurt, and don't walk round players or what players build in their way.
+- **Climate:** snow in the north of every map, desert only in the south, green country between (`terrain-gen.js` `coldSite`,
+  `climate`), each coming on gradually: the meadows' grass frosts over white and sinks into the snow; or to gold, then sand. In the snow,
+  and up by the snow line, the trees are all pines under snow, the few flowers white, and rain falls as snow.
+- **Northern lights:** over the snow country in the north on clear nights, about 19:30 to 5:30,
+  some nights faint, some bright, the same for every player (`src/engine/aurora.js`). Overhead there, low over that horizon from
+  the green country; the ice and the water reflect them.
+- **Frozen lakes:** in the snow, small lakes (up to 25 ha, not joined to the sea) lie under ice (`src/engine/ice.js`: from the
+  seed, the same on every machine); rivers and the sea don't. She slides on it (`src/game/slip.js`): off slowly, wide
+  turns, a long glide after letting go, longer crouched (C), and a roll (Z) is a push off. Shoved crates and balls slide too,
+  slimes cross it, and you can build on it.
 - **Shelter:** no rain falls under a roof or a floor, and no grass grows through a foundation.
 - **Saves:** kept in the browser's own files (OPFS; localStorage where the browser can't write them).
   - Load game lists your worlds, newest first: play (or, open to friends, host) one, rename it (✏️) or delete it (🗑,
@@ -232,7 +284,12 @@ src/game/settings.js   the player's settings, kept in the browser (read like URL
 src/game/seed.js       world seeds: random, typed numbers or words
 src/game/building.js   building pieces and their rules: snapping, support, collapse, surfaces, creature nav
 src/game/build-view.js the pieces drawn, the ghost, build mode
-src/game/harvest.js    trees and rocks cut: hidden, felled, chips; the target of a blow
+src/game/decor.js      the decorations' meshes, the lamps' light
+src/game/houses.js     houses and villages made of the pieces, from the seed
+src/game/villagers.js   the villages' people: who, and where at any hour, from the seed
+src/game/villager-view.js the villagers drawn
+src/game/talk.js       what they say, the panel, the traders' deals
+src/game/harvest.js    trees and rocks cut: hidden, felled (then drawn where its body lies), chips; the target of a blow
 src/game/inventory.js  what the player carries, the pickup popups, the book (I, K): items, equipment, skills, character
 src/game/progress.js   levels, experience, attributes and what they make of her
 src/game/skills.js     the skills by weapon, which are on the wheel, cooldowns, the skill box
@@ -245,6 +302,7 @@ src/net/session.js     roster, admission, presence, authority terms and handover
 src/net/election.js    who should run the world (a pure function)
 src/net/coop.js        session ↔ simulation glue, poses, snapshot cadence
 src/sim/sim.js         the shared simulation: clock, bodies, snapshots, interpolation
+src/sim/statics.js     what's built, solid only near players and moving things
 src/sim/physics.js     Rapier: bodies, streamed heightfield ground, player capsules, buoyancy
 src/ui/session-ui.js   party panel, join requests, toasts, "session over"
 src/ui/chat.js         text chat (lines starting with ! go to the game: commands)

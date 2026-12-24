@@ -371,3 +371,46 @@ test( 'furniture: put down where looked at, on the ground or a floor (square to 
 	assert.deepEqual( costOf( 'table', 'stone' ), { log: 4 }, 'no stone furniture' );
 
 } );
+
+test( 'decorations: hung on a wall\'s face, not over its window; rugs under tables; fences end to end; creatures go round', () => {
+
+	const L = createLayout( flat() );
+	L.set( new Map() );
+	const f = build( L, { type: 'foundation', x: 0, y: 10.3, z: 0, rot: 0 } );
+	const w = build( L, { type: 'wall', x: 0, y: 10.3, z: - 2, rot: 0 } ), win = build( L, { type: 'window', x: 2, y: 10.3, z: 0, rot: Math.PI / 2 } );
+	// a painting where I look, on the side I see (inside: z > −2)
+	const pic = L.snap( 'painting', aimAt( 0.4, 12, - 1.9, w ) );
+	assert.ok( Math.abs( pic.z + 1.9 ) < 1e-6 && Math.abs( pic.rot ) < 1e-6, 'inside' );
+	const P = build( L, pic ), out = L.snap( 'painting', aimAt( 0.4, 12, - 2.1, w ) );
+	assert.ok( Math.abs( out.z + 2.1 ) < 1e-6 && Math.abs( Math.abs( out.rot ) - Math.PI ) < 1e-6, 'outside' );
+	build( L, out );
+	assert.equal( L.check( { ...pic, x: pic.x + 0.3 } ).ok, false, 'not over another' );
+	assert.equal( L.check( L.snap( 'painting', aimAt( 1.9, 11.9, 0, win ) ) ).ok, false, 'not across the window' );
+	assert.equal( L.check( { type: 'painting', x: 0, y: 11.5, z: 0.5, rot: 0 } ).ok, false, 'not in the air' );
+	assert.equal( L.snap( 'painting', aimAt( 20, 10, 20 ) ), null );
+	// a table, a rug under it; a second rug no
+	build( L, { type: 'table', x: - 0.5, y: 10.3, z: 0.4, rot: 0 } );
+	build( L, { type: 'rug', x: - 0.5, y: 10.3, z: 0.4, rot: 0 } );
+	assert.equal( L.check( { type: 'rug', x: 0, y: 10.3, z: 0.4, rot: 0 } ).ok, false );
+	build( L, { type: 'chair', x: - 0.5, y: 10.3, z: 1.4, rot: 0 } ); // (on the rug)
+	assert.ok( L.fallsWithout( w.id ).includes( P.id ), 'down with its wall' );
+	assert.ok( L.fallsWithout( f.id ).length === L.pieces.size );
+	// fences: the next one from the last one's end, on in line, then round a corner
+	const a = build( L, { type: 'fence', x: 20, y: 10, z: 20, rot: 0 } ), b = build( L, L.snap( 'fence', aimAt( 21.9, 10, 20, a ) ) );
+	assert.ok( Math.abs( b.x - 22 ) < 1e-6 && Math.abs( b.z - 20 ) < 1e-6 );
+	const c = build( L, L.snap( 'fence', aimAt( 23, 10, 21, null ) ) );
+	assert.ok( Math.abs( c.x - 23 ) < 1e-6 && Math.abs( c.z - 21 ) < 1e-6, `${ c.x } ${ c.z }` );
+	assert.equal( L.check( { ...a, x: 20.4 } ).ok, false, 'not one over another' );
+	assert.ok( L.crosses( 20, 19, 20, 21, 10 ) && L.navAt( 20, 20, 10 ).blocked );
+	assert.equal( L.crosses( 26, 19, 26, 21, 10 ), false );
+
+} );
+
+test( 'a foundation\'s stone base reaches the ground on a slope', () => {
+
+	const heightAt = ( x ) => 10 + x * 0.6, L = createLayout( { ...flat(), heightAt } );
+	L.set( new Map() );
+	const f = L.snap( 'foundation', aimAt( 0, 10, 0 ) );
+	assert.ok( L.check( f ).ok && f.b < heightAt( - 1.95 ), `${ f.b }` );
+
+} );

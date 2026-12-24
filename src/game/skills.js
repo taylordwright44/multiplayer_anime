@@ -25,7 +25,7 @@ export const SKILLS = {
 		desc: 'A burst of force all around you: creatures, crates and balls thrown back.' },
 	telekinesis: { weapon: 'magic', name: 'Telekinesis', icon: '🌀', level: 1, mana: 6, drain: 4, throw: 10, cd: 0, clip: null,
 		keys: '<kbd>Click</kbd> grab / set down · <kbd>F</kbd> throw · <kbd>Wheel</kbd> nearer, further',
-		desc: 'A beam that takes hold of a crate, a ball or a barrel where you point: it follows your aim. Click again to set it down, F to throw it — hard enough to hurt.' },
+		desc: 'A beam that takes hold of a crate, a ball, a barrel — or a friend in their Rolling Orb — where you point: it follows your aim. Click again to set it down, F to throw it — hard enough to hurt.' },
 	orb: { weapon: 'magic', name: 'Rolling Orb', icon: '🔮', level: 1, mana: 15, drain: 1, cd: 1, clip: null,
 		keys: '<kbd>Click</kbd> in / out · <kbd>Space</kbd> jump · <kbd>Z</kbd> dash',
 		desc: 'A ball of glass round you that rolls and bounces: steer it, roll down hills as fast as they take you, bounce off what you hit, skim across water — and no fall hurts you in it.' },

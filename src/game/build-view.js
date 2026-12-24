@@ -16,14 +16,17 @@
 //   bv.place() → { type, x, y, z, rot, b? } | null         (left click) the piece to build, if it may go there and I can pay
 //   bv.dismantle( dt, held ) → id | null                   (X held) a piece to take down, once held long enough
 
+import { createMeshlets } from 'three/addons/utils/MeshletGeometryUtils.js';
+import { setClusters } from '../engine/meshlet-adopt.js';
 import * as THREE from 'three/webgpu';
-import { positionGeometry, normalGeometry, texture, select, fract, floor, sin, mix, smoothstep, color, float, max, abs } from 'three/tsl';
+import { attribute, uniform, positionGeometry, normalGeometry, texture, select, fract, floor, sin, mix, smoothstep, color, float, max, abs } from 'three/tsl';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { toon } from '../engine/world.js';
-import { PIECES, PIECE_TYPES, G, WALL_H, ROOF_RISE, MATS, MAT_TYPES, matOf, costOf, WIN_HW, WIN_Y0, WIN_Y1, FLAT_T, DOOR_HW, DOOR_H, TABS, toWorld, isFurniture } from './building.js';
+import { PIECES, PIECE_TYPES, G, WALL_H, ROOF_RISE, MATS, MAT_TYPES, matOf, costOf, WIN_HW, WIN_Y0, WIN_Y1, FLAT_T, DOOR_HW, DOOR_H, TABS, PACKS, toWorld, isFurniture } from './building.js';
 import { ITEMS } from './inventory.js';
+import { decorParts } from './decor.js';
 
-const CAPACITY = 384; // pieces of a kind drawn (more: a bigger mesh is made — a hitch)
+const CAPACITY = 384; // pieces of a kind drawn, or a quarter more than stand there at the start (more: a bigger mesh is made — a hitch)
 const REACH = 11; // m: the farthest from her a piece goes
 const DISMANTLE_S = 0.7;
 
@@ -44,6 +47,9 @@ const css = `
 #buildmenu h2 { margin: 0; font-size: 20px; flex: 1; }
 #buildmenu .mats { display: flex; gap: 4px; }
 #buildmenu .mats button, #buildmenu .close { padding: 6px 12px; border-radius: 8px; border: 0; background: rgba(255,255,255,.1); color: inherit; font: 600 13px system-ui, sans-serif; cursor: pointer; }
+#buildmenu .packs { display: flex; gap: 4px; margin-top: 10px; }
+#buildmenu .packs button { padding: 5px 14px; border-radius: 999px; border: 1px solid rgba(255,255,255,.2); background: none; color: inherit; font: 600 12px system-ui, sans-serif; cursor: pointer; }
+#buildmenu .packs button.on { background: rgba(255, 210, 90, .3); border-color: #ffd25a; }
 #buildmenu .mats button.on { background: rgba(255, 210, 90, .35); }
 #buildmenu h3 { margin: 12px 0 6px; font: 600 12px system-ui, sans-serif; text-transform: uppercase; letter-spacing: .06em; opacity: .65; }
 #buildmenu .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px; }
@@ -75,15 +81,33 @@ const planks = ( axis, perM, base, seam = 0x4a3220 ) => {
 	return mix( color( seam ), color( base ).mul( shade ), smoothstep( 0.0, 0.06, f ).mul( smoothstep( 1.0, 0.94, f ) ) );
 
 };
+// logs laid one on another: each round (lit along its top, dark where two meet), its own tone
+const roundLogs = ( base, seam ) => {
+
+	const u = positionGeometry.y.mul( 3.34 ), f = fract( u ), k = floor( u );
+	const shade = fract( sin( k.mul( 12.9898 ) ).mul( 43758.5453 ) ).mul( 0.2 ).add( 0.86 );
+	return mix( color( seam ), color( base ).mul( shade ), smoothstep( 0, 0.3, f ).mul( smoothstep( 1, 0.86, f ) ) );
+
+};
 // stone blocks: rows, every other one offset half a block
-const stones = () => {
+const stones = ( base = 0x9d978a, joint = 0x5e5a52 ) => {
 
 	const p = positionGeometry, row = floor( p.y.mul( 2.2 ) ), off = fract( row.mul( 0.5 ) ).mul( 0.5 );
 	const along = max( abs( p.x ), abs( p.z ) ).add( p.x.add( p.z ) );
 	const u = fract( along.mul( 0.9 ).add( off ) ), v = fract( p.y.mul( 2.2 ) );
 	const shade = fract( sin( floor( along.mul( 0.9 ).add( off ) ).mul( 7.13 ).add( row.mul( 3.7 ) ) ).mul( 43758.5453 ) ).mul( 0.18 ).add( 0.85 );
 	const mortar = smoothstep( 0, 0.05, u ).mul( smoothstep( 1, 0.95, u ) ).mul( smoothstep( 0, 0.08, v ) ).mul( smoothstep( 1, 0.92, v ) );
-	return mix( color( 0x5e5a52 ), color( 0x9d978a ).mul( shade ), mortar );
+	return mix( color( joint ), color( base ).mul( shade ), mortar );
+
+};
+
+// bricks: rows 12 cm high, every other one offset half a brick
+const bricks = () => {
+
+	const p = positionGeometry, row = floor( p.y.mul( 8 ) ), u = p.x.add( p.z ).mul( 3.4 ).add( fract( row.mul( 0.5 ) ) ), v = fract( p.y.mul( 8 ) ), k = fract( u );
+	const shade = fract( sin( floor( u ).mul( 7.13 ).add( row.mul( 3.7 ) ) ).mul( 43758.5453 ) ).mul( 0.22 ).add( 0.85 );
+	const mortar = smoothstep( 0, 0.05, k ).mul( smoothstep( 1, 0.95, k ) ).mul( smoothstep( 0, 0.14, v ) ).mul( smoothstep( 1, 0.86, v ) );
+	return mix( color( 0xb8a48c ), color( 0xa5553c ).mul( shade ), mortar );
 
 };
 
@@ -179,7 +203,7 @@ function makeKinds() {
 			{ geo: mergeGeometries( [ box( 4.08, FLAT_T + 0.1, 0.14, 0, FLAT_T / 2 + 0.03, 2 ), box( 4.08, FLAT_T + 0.1, 0.14, 0, FLAT_T / 2 + 0.03, - 2 ), box( 0.14, FLAT_T + 0.1, 4.08, 2, FLAT_T / 2 + 0.03, 0 ), box( 0.14, FLAT_T + 0.1, 4.08, - 2, FLAT_T / 2 + 0.03, 0 ) ] ), mat: mats.trim }
 		],
 		door: [
-			{ geo: box( 2 * DOOR_HW - 0.04, DOOR_H - 0.04, 0.08, DOOR_HW, DOOR_H / 2, 0 ), mat: mats.logs, hinge: true },
+			{ geo: box( 2 * DOOR_HW - 0.04, DOOR_H - 0.04, 0.08, DOOR_HW, DOOR_H / 2, 0 ), mat: 'door', hinge: true },
 			{ geo: mergeGeometries( [ box( 0.1, DOOR_H - 0.1, 0.12, 0.08, DOOR_H / 2, 0 ), box( 0.1, DOOR_H - 0.1, 0.12, 2 * DOOR_HW - 0.1, DOOR_H / 2, 0 ),
 				box( 2 * DOOR_HW - 0.1, 0.12, 0.12, DOOR_HW, 0.35, 0 ), box( 2 * DOOR_HW - 0.1, 0.12, 0.12, DOOR_HW, DOOR_H - 0.35, 0 ),
 				box( 2 * DOOR_HW - 0.1, 0.1, 0.12, DOOR_HW, DOOR_H / 2, 0 ), box( 0.08, 0.08, 0.22, 2 * DOOR_HW - 0.3, 1.05, 0 ) ] ), mat: mats.trim, hinge: true }
@@ -204,6 +228,7 @@ function makeKinds() {
 			{ geo: mergeGeometries( [ 0.06, 0.62, 1.24, 1.86 ].map( ( y ) => box( 1.1, 0.04, 0.37, 0, y, 0 ) ) ), mat: mats.floor },
 			{ geo: mergeGeometries( [ [ - 0.4, 0.08, 0.26 ], [ - 0.3, 0.1, 0.24 ], [ - 0.15, 0.07, 0.28 ], [ 0.25, 0.09, 0.22 ], [ - 0.35, 0.1, 0.25 ], [ 0.1, 0.08, 0.27 ], [ 0.3, 0.12, 0.2 ] ].map( ( [ x, w, h ], i ) => box( w, h, 0.26, x, ( i < 4 ? 0.64 : 1.26 ) + h / 2, 0.02 ) ) ), mat: 'books' }
 		],
+		...decorParts( mergeGeometries ),
 		gable: [
 			{ geo: triangle( 0.2 ), mat: mats.logs },
 			{ geo: mergeGeometries( [ box( Math.hypot( G, ROOF_RISE ) + 0.1, 0.14, 0.26, 0, ROOF_RISE / 2 - 0.06, 0, 0, Math.atan2( ROOF_RISE, G ) ), box( 0.26, ROOF_RISE, 0.3, G / 2 - 0.1, ROOF_RISE / 2, 0 ) ] ), mat: mats.trim }
@@ -212,13 +237,17 @@ function makeKinds() {
 
 }
 
-export function createBuildView( { scene, layout, ws, inv, tex = null } ) {
+export function createBuildView( { scene, layout, ws, inv, tex = null, pipeline = null } ) {
 
 	const style = document.createElement( 'style' );
 	style.textContent = css;
 	document.head.append( style );
 
 	const p = positionGeometry;
+	// the decorations (decor.js): each a single mesh, its colours in the geometry (tint: rgb, and how much it glows)
+	const uGlow = uniform( 1 );
+	/** the lanterns lit (night: 0 … 1) */
+	const setGlow = ( v ) => { uGlow.value = v; };
 	// the materials per role, of each thing a piece is made of (the stone base under a foundation: both; cloth and
 	// books: furniture's own). rim false: no rim light (the menu's pictures — drawn apart from the world)
 	const makeLooks = ( rim = true ) => {
@@ -227,27 +256,68 @@ export function createBuildView( { scene, layout, ws, inv, tex = null } ) {
 		// (the textures (tex: world.js loadTextures), or without them, the patterns drawn here)
 		const T = tex?.buildBoards ? tex : null;
 		const base = t( { colorNode: T ? boxMap( T.buildStone, 2.2, 0x9a9486 ) : stones(), rimStrength: 0.15 } );
+		const tint = attribute( 'tint', 'vec4' ), decor = t( { colorNode: tint.rgb, rimStrength: 0.15 } );
+		// (w ≤ 1: a lantern's glass, lit at night; 2: a fire, always)
+		const lit = tint.rgb.mul( select( tint.w.greaterThan( 1.5 ), float( 1.6 ), tint.w.mul( uGlow ).mul( 1.5 ) ) );
+		decor.emissiveNode = decor.emissiveNode ? decor.emissiveNode.add( lit ) : lit;
 		const cloth = t( { col: 0xeee4d0, rimStrength: 0.15 } ), blanket = t( { col: 0x4a6fa5, rimStrength: 0.15 } ), books = t( { col: 0x9b4a3a, rimStrength: 0.15 } );
-		return {
+		// (what isn't made of boards itself has a wooden door)
+		const boards = ( c, seam = 0x3c2616 ) => t( { colorNode: T ? boxMap( T.buildBoards, 4.5, c ) : planks( p.y, 3.2, c, seam ), rimStrength: 0.2 } );
+		const plank = ( c ) => t( { colorNode: T ? boxMap( T.buildPlanks, 4, c ) : planks( p.x, 2.5, c ), rimStrength: 0.15 } );
+		const shingles = ( c, size = 2 ) => t( { colorNode: T ? boxMap( T.buildShingles, size, c ) : planks( p.x, 3.5, c ), rimStrength: 0.2 } );
+		const slabs = ( c ) => t( { colorNode: T ? boxMap( T.buildFlags, 3.6, c ) : flags(), rimStrength: 0.15 } );
+		const masonry = ( c, joint ) => t( { colorNode: T ? boxMap( T.buildStone, 2.2, c ) : stones( c, joint ), rimStrength: 0.15 } );
+		const flat = ( col, rimStrength = 0.15 ) => t( { col, rimStrength } );
+		const door = boards( 0x9a6a3c ), snow = flat( 0xf1f6fb ), sandBase = masonry( 0xe0ae86, 0x946a4c ), greyBase = masonry( 0xb0aba0, 0x6e6a62 );
+		const L = {
 			wood: {
 				floor: t( { colorNode: T ? boxMap( T.buildPlanks, 4, 0xb98a56 ) : planks( p.x, 2.5, 0xb98a56 ), rimStrength: 0.15 } ),
 				logs: t( { colorNode: T ? boxMap( T.buildBoards, 4.5, 0xa4743f ) : planks( p.y, 3.2, 0xa4743f, 0x3c2616 ), rimStrength: 0.2 } ),
 				roof: t( { colorNode: T ? boxMap( T.buildShingles, 2, 0x8a4a34 ) : planks( p.x, 3.5, 0x8a4a34, 0x3a1e16 ), rimStrength: 0.2 } ),
 				trim: t( { col: 0x5e3d24, rimStrength: 0.2 } ),
-				base, cloth, blanket, books
+				base, cloth, blanket, books, decor
 			},
 			stone: {
 				floor: t( { colorNode: T ? boxMap( T.buildFlags, 3.6, 0xa29b8c ) : flags(), rimStrength: 0.15 } ),
 				logs: base,
 				roof: t( { colorNode: T ? boxMap( T.buildSlate, 2.8, 0x56606a ) : planks( p.x, 4.5, 0x56606a, 0x262a30 ), rimStrength: 0.2 } ), // (slate)
 				trim: t( { col: 0x4c4a46, rimStrength: 0.2 } ),
-				base, cloth, blanket, books
-			}
+				base, cloth, blanket, books, decor
+			},
+			plaster: {
+				floor: t( { colorNode: T ? boxMap( T.buildPlanks, 4, 0xb98a56 ) : planks( p.x, 2.5, 0xb98a56 ), rimStrength: 0.15 } ),
+				logs: t( { col: 0xe9dcc0, rimStrength: 0.15 } ),
+				roof: t( { colorNode: T ? boxMap( T.buildShingles, 1.1, 0xc9a24e ) : planks( p.x, 6, 0xc9a24e, 0x8a6a2c ), rimStrength: 0.2 } ), // (thatch)
+				trim: t( { col: 0x4e3320, rimStrength: 0.2 } ),
+				base, cloth, blanket, books, decor
+			},
+			brick: {
+				floor: t( { colorNode: T ? boxMap( T.buildFlags, 3.6, 0xb08a72 ) : flags(), rimStrength: 0.15 } ),
+				logs: t( { colorNode: bricks(), rimStrength: 0.15 } ),
+				roof: t( { colorNode: T ? boxMap( T.buildShingles, 2, 0x4f6f56 ) : planks( p.x, 3.5, 0x4f6f56, 0x2a3c2e ), rimStrength: 0.2 } ),
+				trim: t( { col: 0xd8ccb4, rimStrength: 0.2 } ),
+				base, cloth, blanket, books, decor
+			},
+			// the desert: smooth clay walls with dark poles; cut sandstone under terracotta
+			adobe: { floor: slabs( 0xc58a5c ), logs: flat( 0xf2b48c ), roof: flat( 0xd9835a ), trim: flat( 0x7d4630, 0.2 ), base: sandBase, door },
+			sandstone: { floor: slabs( 0xd8bc8c ), logs: masonry( 0xf6cda6, 0xa87a58 ), roof: shingles( 0xcc5a38, 1.6 ), trim: flat( 0xc98a62, 0.2 ), base: sandBase, door },
+			// the snow: dark round logs, and blocks of ice, both under snow
+			pine: { floor: plank( 0x9a6f46 ), logs: t( { colorNode: roundLogs( 0x7c5434, 0x2c1c12 ), rimStrength: 0.2 } ), roof: snow, trim: flat( 0x4a3020, 0.2 ), base, door },
+			ice: { floor: slabs( 0xb4d6e8 ), logs: t( { colorNode: stones( 0xa9d8ee, 0xe9f6fc ), rimStrength: 0.35 } ), roof: snow, trim: flat( 0xd6ecf7, 0.3 ), base, door },
+			// the shore: weathered grey boards under palm leaves, and painted ones
+			driftwood: { floor: plank( 0xb3a692 ), logs: boards( 0xaaa091, 0x5a5249 ), roof: shingles( 0xb99c58, 1.1 ), trim: flat( 0x776c5f, 0.2 ), base: greyBase, door },
+			seablue: { floor: plank( 0xb3a692 ), logs: boards( 0x55aeb4, 0x2c6a70 ), roof: shingles( 0x8f887a ), trim: flat( 0xf1ead8, 0.2 ), base: greyBase },
+			coral: { floor: plank( 0xb3a692 ), logs: boards( 0xe58a6c, 0x9a4a36 ), roof: shingles( 0x44808e ), trim: flat( 0xf1ead8, 0.2 ), base: greyBase }
 		};
+		for ( const [ k, o ] of Object.entries( L ) ) L[ k ] = { base, cloth, blanket, books, decor, door: [ 'stone', 'plaster', 'brick' ].includes( k ) ? door : o.logs, ...o };
+		return L;
 
 	};
 	const looks = makeLooks();
 	const kinds = makeKinds();
+	// (one level of detail: a piece is a few boxes, and the pipeline's simpler levels lose whole sides of them — a far
+	// roof came out striped)
+	if ( pipeline?.isMeshletDrawingPipeline ) for ( const g of new Set( Object.values( kinds ).flatMap( ( parts ) => parts.map( ( k ) => k.geo ) ) ) ) { const c = createMeshlets( g ); c.lodCount = 1; setClusters( pipeline, g, c ); }
 	const zero = new THREE.Matrix4().makeScale( 0, 0, 0 );
 	// the meshes: per kind, material and part, instanced (meshes[ 'wall|stone' ])
 	const meshes = {};
@@ -265,9 +335,13 @@ export function createBuildView( { scene, layout, ws, inv, tex = null } ) {
 	};
 	// (furniture: wood only — it's made of what it's made of; fewer of each)
 	const matsOf = ( type ) => ( isFurniture( type ) ? [ 'wood' ] : MAT_TYPES );
-	for ( const type of PIECE_TYPES ) for ( const mat of matsOf( type ) ) meshes[ keyOf( type, mat ) ] = kinds[ type ].map( ( _, k ) => makeMesh( type, mat, k, isFurniture( type ) ? CAPACITY / 4 : mat === 'wood' ? CAPACITY : CAPACITY / 2 ) );
+	const standing = {};
+	for ( const P of ws.pieces.values() ) { const k = keyOf( P.type, matOf( P ) ); standing[ k ] = ( standing[ k ] ?? 0 ) + 1; }
+	const room = ( type, mat, n ) => Math.max( n, Math.ceil( ( standing[ keyOf( type, mat ) ] ?? 0 ) * 1.25 + 40 ) );
+	for ( const type of PIECE_TYPES ) for ( const mat of matsOf( type ) ) meshes[ keyOf( type, mat ) ] = kinds[ type ].map( ( _, k ) => makeMesh( type, mat, k, room( type, mat, isFurniture( type ) ? CAPACITY / 4 : mat === 'wood' ? CAPACITY : CAPACITY / 4 ) ) );
 
 	const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), s = new THREE.Vector3(), Y = new THREE.Vector3( 0, 1, 0 );
+	const swings = new Map(), doorAt = new Map(); // (a shut door drawn ajar: bv.swing; each door's place in its mesh)
 	const placeMatrix = ( piece, part, out ) => {
 
 		q.setFromAxisAngle( Y, piece.rot );
@@ -282,7 +356,7 @@ export function createBuildView( { scene, layout, ws, inv, tex = null } ) {
 
 			// (a door: about its hinge at the left post; open, a quarter turn)
 			const [ hx, hz ] = toWorld( piece.rot, - DOOR_HW, 0 );
-			q.setFromAxisAngle( Y, piece.rot + ( piece.open ? Math.PI / 2 : 0 ) );
+			q.setFromAxisAngle( Y, piece.rot + ( piece.open ? 1 : swings.get( piece.id ) ?? 0 ) * Math.PI / 2 );
 			return out.compose( v.set( piece.x + hx, piece.y, piece.z + hz ), q, s.set( 1, 1, 1 ) );
 
 		}
@@ -294,7 +368,23 @@ export function createBuildView( { scene, layout, ws, inv, tex = null } ) {
 	const shown = new Map(); // id → piece as drawn
 	const sig = ( P ) => `${ P.type }${ P.x },${ P.y },${ P.z },${ P.rot },${ P.b },${ matOf( P ) },${ !! P.open }`;
 	let seen = - 1;
-	const bv = { active: false };
+	const bv = { active: false, setGlow };
+	// a mesh with nothing in it still costs every frame (each pass walks it): out of sight once everything has been
+	// compiled (game.js: a few seconds in), back when its first piece goes up
+	let resting = false;
+	const show = ( key ) => { for ( const m of meshes[ key ] ) m.visible = ! resting || shownKeys.has( key ); };
+	const shownKeys = new Set();
+	bv.rest = () => { resting = true; for ( const P of shown.values() ) shownKeys.add( keyOf( P.type, matOf( P ) ) ); for ( const key of Object.keys( meshes ) ) show( key ); };
+	/** a shut door drawn k of the way open (a villager going through: villager-view.js) — only here, only to look at */
+	bv.swing = ( id, k ) => {
+
+		if ( ( swings.get( id ) ?? 0 ) === k ) return;
+		if ( k > 0 ) swings.set( id, k ); else swings.delete( id );
+		const P = shown.get( id ), [ key, i ] = doorAt.get( id ) ?? [];
+		if ( ! P || P.type !== 'door' || P.open ) return;
+		meshes[ key ].forEach( ( m, n ) => { m.setMatrixAt( i, placeMatrix( P, kinds.door[ n ], m4 ) ); m.instanceMatrix.needsUpdate = true; } );
+
+	};
 	bv.sync = () => {
 
 		const out = { added: [], removed: [] };
@@ -311,6 +401,7 @@ export function createBuildView( { scene, layout, ws, inv, tex = null } ) {
 		for ( const key of changed ) {
 
 			const list = byKey[ key ] ?? [], [ type, mat ] = key.split( '|' );
+			if ( type === 'door' ) list.forEach( ( P, i ) => doorAt.set( P.id, [ key, i ] ) );
 			if ( list.length > meshes[ key ][ 0 ].count ) meshes[ key ] = meshes[ key ].map( ( m, k ) => { m.removeFromParent(); return makeMesh( type, mat, k, Math.ceil( list.length * 1.5 ) ); } );
 			meshes[ key ].forEach( ( m, k ) => {
 
@@ -319,6 +410,9 @@ export function createBuildView( { scene, layout, ws, inv, tex = null } ) {
 				m.instanceMatrix.needsUpdate = true;
 
 			} );
+			// (once seen, kept: showing it again would cost more than leaving it)
+			if ( list.length ) shownKeys.add( key );
+			show( key );
 
 		}
 		return out;
@@ -361,18 +455,20 @@ export function createBuildView( { scene, layout, ws, inv, tex = null } ) {
 	const matFor = ( type ) => ( isFurniture( type ) ? 'wood' : mat );
 	const costHtml = ( type ) => Object.entries( costOf( type, matFor( type ) ) ).map( ( [ k, n ] ) => `<span class="${ inv.count( k ) < n ? 'short' : '' }">${ ITEMS[ k ].icon }${ n }</span>` ).join( ' ' );
 	// what it's called: "Wood stairs", "Stone wall"; furniture by its own name
-	const nameOf = ( type ) => ( isFurniture( type ) ? PIECES[ type ].name : `${ MATS[ mat ].name } ${ PIECES[ type ].name.toLowerCase() }` );
+	const nameOf = ( type ) => ( isFurniture( type ) ? PIECES[ type ].name : `${ ( TABS[ 0 ].groups[ 2 ].types.includes( type ) && type !== 'gable' && MATS[ mat ].roof ) || MATS[ mat ].name } ${ PIECES[ type ].name.toLowerCase() }` );
 	// its picture (makeThumbs, once loaded; till then its emoji)
 	const thumbs = {};
 	const picture = ( type ) => { const u = thumbs[ keyOf( type, matFor( type ) ) ]; return u ? `<img src="${ u }" alt="">` : PIECES[ type ].icon; };
 	const tabOf = ( type ) => TABS.findIndex( ( t ) => t.groups.some( ( g ) => g.types.includes( type ) ) );
+	const packOf = ( m ) => PACKS.find( ( P ) => P.mats.includes( m ) );
 	const drawMenu = () => {
 
 		const T = TABS[ tab ];
-		menuEl.innerHTML = `<div class="panel"><header><h2>Build</h2>${ T.mats ? `<div class="mats">${ MAT_TYPES.map( ( m ) => `<button data-mat="${ m }" class="${ m === mat ? 'on' : '' }">${ MATS[ m ].name }</button>` ).join( '' ) }</div>` : '' }<button class="close" title="close (B)">✕</button></header>`
+		menuEl.innerHTML = `<div class="panel"><header><h2>Build</h2>${ T.mats ? `<div class="mats">${ packOf( mat ).mats.map( ( m ) => `<button data-mat="${ m }" class="${ m === mat ? 'on' : '' }">${ MATS[ m ].name }</button>` ).join( '' ) }</div>` : '' }<button class="close" title="close (B)">✕</button></header>`
 			+ `<div class="tabs">${ TABS.map( ( t, i ) => `<button data-tab="${ i }" class="${ i === tab ? 'on' : '' }">${ t.name }</button>` ).join( '' ) }</div>`
+			+ ( T.mats ? `<div class="packs">${ PACKS.map( ( P, i ) => `<button data-pack="${ i }" class="${ P.mats.includes( mat ) ? 'on' : '' }">${ P.name }</button>` ).join( '' ) }</div>` : '' )
 			+ T.groups.map( ( g ) => `<h3>${ g.name }</h3><div class="grid">${ g.types.map( ( type ) => { const d = PIECES[ type ]; return `<button class="piece${ PIECE_TYPES[ sel ] === type ? ' on' : '' }" data-type="${ type }">${ d.key ? `<kbd>${ d.key }</kbd>` : '' }<span class="icon">${ picture( type ) }</span><span>${ d.name }</span><span class="cost">${ costHtml( type ) }</span></button>`; } ).join( '' ) }</div>` ).join( '' )
-			+ `<div class="keys">${ T.mats ? 'Pick a piece. Then: click builds, R turns it, G wood / stone, F makes the piece you look at of that, X (hold) takes one down, B this menu, right click stops building' : 'Pick something. Then: click puts it down (on the ground or a floor), R turns it, X (hold) picks one up, B this menu, right click stops' }</div></div>`;
+			+ `<div class="keys">${ T.mats ? 'Pick a piece. Then: click builds, R turns it, G the material, F makes the piece you look at of that, X (hold) takes one down, B this menu, right click stops building' : 'Pick something. Then: click puts it down (on the ground or a floor), R turns it, X (hold) picks one up, B this menu, right click stops' }</div></div>`;
 
 	};
 	const drawBar = () => {
@@ -384,9 +480,10 @@ export function createBuildView( { scene, layout, ws, inv, tex = null } ) {
 	};
 	menuEl.addEventListener( 'click', ( e ) => {
 
-		const t = e.target.closest( '[data-type], [data-mat], [data-tab], .close' );
+		const t = e.target.closest( '[data-type], [data-mat], [data-pack], [data-tab], .close' );
 		if ( e.target === menuEl || t?.classList.contains( 'close' ) ) { bv.closeMenu(); return; }
 		if ( t?.dataset.tab ) { tab = + t.dataset.tab; drawMenu(); return; }
+		if ( t?.dataset.pack ) { if ( ! PACKS[ t.dataset.pack ].mats.includes( mat ) ) mat = PACKS[ t.dataset.pack ].mats[ 0 ]; drawBar(); return; }
 		if ( t?.dataset.mat ) { mat = t.dataset.mat; drawBar(); return; }
 		if ( t?.dataset.type ) { sel = PIECE_TYPES.indexOf( t.dataset.type ); turn = 0; drawBar(); bv.closeMenu(); }
 
@@ -422,7 +519,7 @@ export function createBuildView( { scene, layout, ws, inv, tex = null } ) {
 	bv.turn = () => { turn = ( turn + 1 ) % 8; };
 	bv.refreshCosts = () => { if ( bv.active ) drawBar(); };
 	bv.type = () => PIECE_TYPES[ sel ];
-	bv.nextMat = () => { if ( isFurniture( PIECE_TYPES[ sel ] ) && menuEl.hidden ) return; mat = MAT_TYPES[ ( MAT_TYPES.indexOf( mat ) + 1 ) % MAT_TYPES.length ]; drawBar(); };
+	bv.nextMat = () => { if ( isFurniture( PIECE_TYPES[ sel ] ) && menuEl.hidden ) return; const list = packOf( mat ).mats; mat = list[ ( list.indexOf( mat ) + 1 ) % list.length ]; drawBar(); }; // (within its pack; the menu changes packs)
 	bv.mat = () => mat;
 
 	// ---- the pictures: each piece (in each material) drawn on its own — a small renderer of its own on the game's GPU
@@ -535,12 +632,12 @@ export function createBuildView( { scene, layout, ws, inv, tex = null } ) {
 
 			current = layout.snap( type, { ...aim, yaw: player.yaw, turn } );
 			if ( current && matFor( type ) !== 'wood' ) current.mat = mat;
-			if ( ! current ) why = type === 'foundation' ? 'Nowhere to put it' : type === 'wall' || type === 'doorway' ? 'Build it on a foundation\'s edge' : type === 'stairs' ? 'Build it on a foundation or floor' : type === 'door' ? 'Hang it in a doorway' : type === 'gable' ? 'Build it on top of a wall' : 'Build it on top of walls';
+			if ( ! current ) why = type === 'foundation' ? 'Nowhere to put it' : type === 'wall' || type === 'doorway' ? 'Build it on a foundation\'s edge' : type === 'stairs' ? 'Build it on a foundation or floor' : type === 'door' ? 'Hang it in a doorway' : type === 'gable' ? 'Build it on top of a wall' : PIECES[ type ].wall ? 'Look at a wall to hang it on' : 'Build it on top of walls';
 			else {
 
 				const c = layout.check( current );
 				if ( ! c.ok ) why = c.why;
-				else if ( ! inv.has( costOf( type, matFor( type ) ) ) ) why = 'Not enough ' + Object.entries( costOf( type, matFor( type ) ) ).filter( ( [ k, n ] ) => inv.count( k ) < n ).map( ( [ k ] ) => ITEMS[ k ].name.toLowerCase() + 's' ).join( ' or ' );
+				else if ( ! inv.has( costOf( type, matFor( type ) ) ) ) why = 'Not enough ' + Object.entries( costOf( type, matFor( type ) ) ).filter( ( [ k, n ] ) => inv.count( k ) < n ).map( ( [ k ] ) => ( k === 'log' ? 'logs' : ITEMS[ k ].name.toLowerCase() ) ).join( ' or ' );
 
 			}
 
@@ -548,7 +645,7 @@ export function createBuildView( { scene, layout, ws, inv, tex = null } ) {
 		showGhost( current, ! why );
 		highlight( held > 0 ? looked : null );
 		const re = looked && ! isFurniture( looked.type ) && ! isFurniture( type ) && matOf( looked ) !== mat ? `<kbd>F</kbd> make the ${ PIECES[ looked.type ].name.toLowerCase() } ${ MATS[ mat ].name.toLowerCase() } (${ Object.entries( costOf( looked.type, mat ) ).map( ( [ k, n ] ) => ITEMS[ k ].icon + n ).join( ' ' ) })` : '';
-		hint.innerHTML = `${ held > 0 && looked ? `Taking down: ${ Math.round( held / DISMANTLE_S * 100 ) } %` : why ? `<span class="why">${ why }</span>` : '' }<span class="keys">${ keys( isFurniture( type ) ? [ [ 'Click', 'put down' ], [ 'R', 'turn' ], [ 'B', 'menu' ], [ 'X', 'pick up (hold)' ], [ 'Right click', 'done' ] ] : [ [ 'Click', 'build' ], [ 'R', 'turn' ], [ 'B', 'menu' ], [ 'G', 'wood / stone' ], [ 'X', 'take down (hold)' ], [ 'Right click', 'done' ] ] ) }${ re ? '<br>' + re : '' }</span>`;
+		hint.innerHTML = `${ held > 0 && looked ? `Taking down: ${ Math.round( held / DISMANTLE_S * 100 ) } %` : why ? `<span class="why">${ why }</span>` : '' }<span class="keys">${ keys( isFurniture( type ) ? [ [ 'Click', 'put down' ], [ 'R', 'turn' ], [ 'B', 'menu' ], [ 'X', 'pick up (hold)' ], [ 'Right click', 'done' ] ] : [ [ 'Click', 'build' ], [ 'R', 'turn' ], [ 'B', 'menu' ], [ 'G', 'material' ], [ 'X', 'take down (hold)' ], [ 'Right click', 'done' ] ] ) }${ re ? '<br>' + re : '' }</span>`;
 
 	};
 	bv.place = () => ( bv.active && current && ! why ? { ...current } : null );

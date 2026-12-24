@@ -64,7 +64,49 @@ export const PIECES = {
 	table: { name: 'Table', icon: '🪑', cost: { log: 4 }, hp: 100, furniture: true, box: [ 0, 0.39, 0, 0.8, 0.39, 0.45 ] },
 	chair: { name: 'Chair', icon: '🪑', cost: { log: 2 }, hp: 80, furniture: true, box: [ 0, 0.48, 0, 0.24, 0.48, 0.24 ] },
 	bed: { name: 'Bed', icon: '🛏️', cost: { log: 5 }, hp: 120, furniture: true, box: [ 0, 0.3, 0, 0.55, 0.3, 1.05 ] },
-	shelf: { name: 'Shelf', icon: '📚', cost: { log: 4 }, hp: 100, furniture: true, box: [ 0, 0.95, 0, 0.6, 0.95, 0.2 ] }
+	shelf: { name: 'Shelf', icon: '📚', cost: { log: 4 }, hp: 100, furniture: true, box: [ 0, 0.95, 0, 0.6, 0.95, 0.2 ] },
+	// decorations: furniture too (new kinds go at the end: a piece travels and is saved by its place in this list).
+	//   wall: hangs on a wall (its box out from the wall's face, its foot the box's bottom)
+	//   soft: nothing bumps into it (a rug, what hangs flat on a wall)
+	//   bars: stands in the creatures' way (they go round it, or attack it when shut out)
+	//   light: { at: [ x, y, z ], color, power, reach } — burns at night (always: by day too)
+	rug: { name: 'Rug', icon: '🟥', cost: { log: 2 }, hp: 40, furniture: true, soft: true, flat: true, box: [ 0, 0.015, 0, 1.2, 0.015, 0.8 ] },
+	hearth: { name: 'Hearth', icon: '🔥', cost: { stone: 6, log: 1 }, hp: 300, furniture: true, box: [ 0, 0.75, 0, 0.8, 0.75, 0.35 ], light: { at: [ 0, 0.55, 0.55 ], color: 0xff8a3a, power: 5, reach: 8, always: true } },
+	walllamp: { name: 'Wall lantern', icon: '🏮', cost: { log: 1, stone: 1 }, hp: 40, furniture: true, wall: true, soft: true, box: [ 0, 0.25, 0.16, 0.12, 0.25, 0.16 ], light: { at: [ 0, 0.2, 0.45 ], color: 0xffb45a, power: 4, reach: 8 } },
+	painting: { name: 'Painting', icon: '🖼️', cost: { log: 1 }, hp: 40, furniture: true, wall: true, soft: true, box: [ 0, 0.4, 0.03, 0.55, 0.4, 0.03 ] },
+	banner: { name: 'Banner', icon: '🚩', cost: { log: 2 }, hp: 40, furniture: true, wall: true, soft: true, box: [ 0, 0.75, 0.05, 0.35, 0.75, 0.05 ] },
+	bench: { name: 'Bench', icon: '🪑', cost: { log: 3 }, hp: 80, furniture: true, box: [ 0, 0.24, 0, 0.8, 0.24, 0.2 ] },
+	plant: { name: 'Potted plant', icon: '🪴', cost: { stone: 1, log: 1 }, hp: 40, furniture: true, box: [ 0, 0.4, 0, 0.22, 0.4, 0.22 ] },
+	lamppost: { name: 'Lamp post', icon: '💡', cost: { log: 2, stone: 1 }, hp: 100, furniture: true, box: [ 0, 1.3, 0, 0.12, 1.3, 0.12 ], light: { at: [ 0.45, 2.0, 0 ], color: 0xffb45a, power: 7, reach: 12 } },
+	fence: { name: 'Fence', icon: '🚧', cost: { log: 1 }, hp: 80, furniture: true, bars: true, box: [ 0, 0.5, 0, 1, 0.5, 0.06 ] },
+	well: { name: 'Well', icon: '⛲', cost: { stone: 8, log: 3 }, hp: 300, furniture: true, bars: true, box: [ 0, 0.45, 0, 0.85, 0.45, 0.85 ] },
+	stall: { name: 'Market stall', icon: '⛺', cost: { log: 6 }, hp: 150, furniture: true, bars: true, box: [ 0, 0.5, 0.35, 1.3, 0.5, 0.4 ] },
+	hay: { name: 'Hay bale', icon: '🌾', cost: { log: 1 }, hp: 60, furniture: true, bars: true, box: [ 0, 0.4, 0, 0.7, 0.4, 0.45 ] },
+	woodpile: { name: 'Woodpile', icon: '🪵', cost: { log: 6 }, hp: 120, furniture: true, bars: true, box: [ 0, 0.45, 0, 0.9, 0.45, 0.35 ] },
+	// (flat: lies on the floor, one over another not allowed)
+	firepit: { name: 'Fire pit', icon: '🔥', cost: { stone: 3, log: 2 }, hp: 150, furniture: true, bars: true, box: [ 0, 0.2, 0, 0.6, 0.2, 0.6 ], light: { at: [ 0, 0.9, 0 ], color: 0xff8a3a, power: 7, reach: 11, always: true } },
+	// the desert's
+	claypots: { name: 'Clay pots', icon: '🏺', cost: { stone: 2 }, hp: 40, furniture: true, box: [ 0, 0.35, 0, 0.45, 0.35, 0.32 ] },
+	cactuspot: { name: 'Potted cactus', icon: '🌵', cost: { stone: 1, log: 1 }, hp: 40, furniture: true, box: [ 0, 0.5, 0, 0.24, 0.5, 0.24 ] },
+	desertrug: { name: 'Woven rug', icon: '🟧', cost: { log: 2 }, hp: 40, furniture: true, soft: true, flat: true, box: [ 0, 0.015, 0, 1.2, 0.015, 0.8 ] },
+	cushion: { name: 'Floor cushion', icon: '🟠', cost: { log: 1 }, hp: 40, furniture: true, box: [ 0, 0.12, 0, 0.32, 0.12, 0.32 ] },
+	awning: { name: 'Shade cloth', icon: '⛱️', cost: { log: 4 }, hp: 80, furniture: true, soft: true, box: [ 0, 1.2, 0, 1.6, 1.2, 1.3 ] },
+	brazier: { name: 'Brazier', icon: '🔥', cost: { stone: 2, log: 1 }, hp: 120, furniture: true, box: [ 0, 0.5, 0, 0.3, 0.5, 0.3 ], light: { at: [ 0, 1.35, 0 ], color: 0xff9a40, power: 6, reach: 10 } },
+	// the snow's
+	snowman: { name: 'Snowman', icon: '⛄', cost: { log: 1, stone: 1 }, hp: 50, furniture: true, bars: true, box: [ 0, 0.8, 0, 0.46, 0.8, 0.46 ] },
+	sled: { name: 'Sled', icon: '🛷', cost: { log: 3 }, hp: 80, furniture: true, box: [ 0, 0.2, 0, 0.36, 0.2, 0.75 ] },
+	skis: { name: 'Crossed skis', icon: '🎿', cost: { log: 2 }, hp: 40, furniture: true, wall: true, soft: true, box: [ 0, 0.75, 0.05, 0.5, 0.75, 0.05 ] },
+	icelantern: { name: 'Ice lantern', icon: '🧊', cost: { stone: 2 }, hp: 60, furniture: true, box: [ 0, 0.4, 0, 0.28, 0.4, 0.28 ], light: { at: [ 0, 0.95, 0 ], color: 0x9fd8ff, power: 6, reach: 10 } },
+	pelt: { name: 'Fur rug', icon: '🐻', cost: { log: 2 }, hp: 40, furniture: true, soft: true, flat: true, box: [ 0, 0.02, 0, 1.1, 0.02, 0.8 ] },
+	// the shore's
+	rodrack: { name: 'Fishing rods', icon: '🎣', cost: { log: 3 }, hp: 60, furniture: true, box: [ 0, 0.5, 0, 0.7, 0.5, 0.25 ] },
+	fishnet: { name: 'Fishing net', icon: '🕸️', cost: { log: 1 }, hp: 40, furniture: true, wall: true, soft: true, box: [ 0, 0.65, 0.05, 0.85, 0.65, 0.05 ] },
+	buoys: { name: 'Hanging buoys', icon: '🛟', cost: { log: 1 }, hp: 40, furniture: true, wall: true, soft: true, box: [ 0, 0.45, 0.1, 0.4, 0.45, 0.1 ] },
+	fishrack: { name: 'Drying rack', icon: '🐟', cost: { log: 4 }, hp: 80, furniture: true, bars: true, box: [ 0, 0.9, 0, 1.2, 0.9, 0.2 ] },
+	crabpot: { name: 'Crab pots', icon: '🦀', cost: { log: 2 }, hp: 50, furniture: true, box: [ 0, 0.35, 0, 0.45, 0.35, 0.35 ] },
+	rowboat: { name: 'Rowing boat', icon: '🚣', cost: { log: 8 }, hp: 200, furniture: true, bars: true, box: [ 0, 0.3, 0, 0.65, 0.3, 1.6 ] },
+	beachchair: { name: 'Beach umbrella', icon: '🏖️', cost: { log: 3 }, hp: 60, furniture: true, box: [ 0, 0.3, 0, 0.6, 0.3, 0.8 ] },
+	tiki: { name: 'Tiki torch', icon: '🔥', cost: { log: 2 }, hp: 60, furniture: true, box: [ 0, 0.9, 0, 0.1, 0.9, 0.1 ], light: { at: [ 0, 2.1, 0 ], color: 0xff9a40, power: 6, reach: 10 } }
 };
 export const isFurniture = ( type ) => !! PIECES[ type ]?.furniture;
 // the build menu (build-view.js): its tabs, each in groups
@@ -75,27 +117,54 @@ export const TABS = [
 		{ name: 'Roofs', types: [ 'roof', 'gable', 'flatroof' ] }
 	] },
 	{ name: 'Furniture', mats: false, groups: [
-		{ name: 'Furniture', types: [ 'table', 'chair', 'bed', 'shelf' ] }
+		{ name: 'Furniture', types: [ 'table', 'chair', 'bench', 'bed', 'shelf', 'hearth' ] },
+		{ name: 'Decorations', types: [ 'rug', 'plant', 'painting', 'banner', 'walllamp' ] },
+		{ name: 'Outdoors', types: [ 'lamppost', 'fence', 'well', 'stall', 'hay', 'woodpile', 'firepit' ] }
+	] },
+	{ name: 'Themed', mats: false, groups: [
+		{ name: 'Desert', types: [ 'claypots', 'cactuspot', 'desertrug', 'cushion', 'awning', 'brazier' ] },
+		{ name: 'Snow', types: [ 'snowman', 'sled', 'skis', 'icelantern', 'pelt' ] },
+		{ name: 'Beach', types: [ 'rodrack', 'fishnet', 'buoys', 'fishrack', 'crabpot', 'rowboat', 'beachchair', 'tiki' ] }
 	] }
 ];
-// what a piece is made of: wood (logs) or stone (the same count of stone, twice as strong)
+// what a piece is made of. log: the part of its cost paid in logs, the rest in stone (none given: the piece's own cost)
 export const MATS = {
 	wood: { name: 'Wood', icon: '🪵', hp: 1 },
-	stone: { name: 'Stone', icon: '🪨', hp: 2 }
+	stone: { name: 'Stone', icon: '🪨', hp: 2, log: 0 },
+	// (plaster: whitewashed walls in a wooden frame, thatched roofs; brick: red walls, green shingles. New ones go at the end)
+	plaster: { name: 'Plaster', icon: '⬜', hp: 1.25, log: 0.5, roof: 'Thatch' },
+	brick: { name: 'Brick', icon: '🧱', hp: 1.75, log: 0.01, roof: 'Shingle' },
+	adobe: { name: 'Adobe', icon: '🟧', hp: 1.25, log: 0.3, roof: 'Clay' },
+	sandstone: { name: 'Sandstone', icon: '🟨', hp: 1.75, log: 0, roof: 'Tile' },
+	pine: { name: 'Pine log', icon: '🌲', hp: 1.25, log: 1, roof: 'Snowy' },
+	ice: { name: 'Ice', icon: '🧊', hp: 1.5, log: 0, roof: 'Snowy' },
+	driftwood: { name: 'Driftwood', icon: '🪵', hp: 1, log: 1, roof: 'Palm' },
+	seablue: { name: 'Blue board', icon: '🟦', hp: 1, log: 1, roof: 'Weathered' },
+	coral: { name: 'Coral board', icon: '🟥', hp: 1, log: 1, roof: 'Blue shingle' }
 };
+// the build menu's packs: the materials that go together
+export const PACKS = [
+	{ name: 'Classic', mats: [ 'wood', 'stone', 'plaster', 'brick' ] },
+	{ name: 'Desert', mats: [ 'adobe', 'sandstone' ] },
+	{ name: 'Snow', mats: [ 'pine', 'ice' ] },
+	{ name: 'Beach', mats: [ 'driftwood', 'seablue', 'coral' ] }
+];
 export const MAT_TYPES = Object.keys( MATS );
 export const matOf = ( p ) => ( MATS[ p?.mat ] && ! isFurniture( p.type ) ? p.mat : 'wood' );
 export const costOf = ( type, mat = 'wood' ) => {
 
 	const c = PIECES[ type ].cost;
-	if ( mat !== 'stone' || isFurniture( type ) ) return c;
-	return { stone: Object.values( c ).reduce( ( a, n ) => a + n, 0 ) };
+	const part = MATS[ mat ]?.log;
+	if ( part === undefined || isFurniture( type ) ) return c;
+	const n = Object.values( c ).reduce( ( a, k ) => a + k, 0 ), logs = Math.ceil( n * part );
+	return { ...( logs ? { log: logs } : {} ), ...( n > logs ? { stone: n - logs } : {} ) };
 
 };
 export const hpOf = ( type, mat = 'wood' ) => PIECES[ type ].hp * ( isFurniture( type ) ? 1 : MATS[ mat ]?.hp ?? 1 );
 export const PIECE_TYPES = Object.keys( PIECES );
 const CELLS = new Set( [ 'foundation', 'floor' ] ), WALLS = new Set( [ 'wall', 'doorway', 'window' ] );
 export const WALL_TYPES = WALLS;
+const stopsCreatures = ( type ) => WALLS.has( type ) || type === 'stairs' || type === 'door' || !! PIECES[ type ].bars;
 // how many cells a piece may reach out from one resting on a wall (cantilever)
 const REACH = { floor: 1, flatroof: 1, roof: 2 };
 // a doorway's opening: 1.6 m wide, 2.3 m high
@@ -122,6 +191,9 @@ const edgesOf = ( p ) => [ [ 0, 2 ], [ 0, - 2 ], [ 2, 0 ], [ - 2, 0 ] ].map( ( [
 } );
 // the four cells around a cell piece (its frame)
 const neighboursOf = ( p ) => [ [ G, 0 ], [ - G, 0 ], [ 0, G ], [ 0, - G ] ].map( ( [ lx, lz ] ) => { const [ dx, dz ] = toWorld( p.rot, lx, lz ); return { x: p.x + dx, z: p.z + dz }; } );
+
+// a piece of furniture's rectangle on the ground ( rectsOverlap's ), shrunk by m
+const rectOf = ( p, m = 0 ) => { const [ x, , z, hx, , hz ] = PIECES[ p.type ].box, [ dx, dz ] = toWorld( p.rot, x, z ); return { x: p.x + dx, z: p.z + dz, rot: p.rot, hx: hx - m, hz: hz - m }; };
 
 // a piece's solid boxes (local half sizes, centred; rot and pitch: turned about y, then tilted about its own x)
 export function boxesOf( p ) {
@@ -223,12 +295,13 @@ function rayBox( o, d, b ) {
 // a roof's top surface at lz along its slope (it rises along its local +z)
 const roofTop = ( p, lz ) => p.y + ( lz + G / 2 ) / G * ROOF_RISE + 0.18;
 // the climbable shapes of a piece: [ local x middle, half x, half z, top (a height, or ( lx, lz ) => height), bottom
-// (where it starts: one far over her head is none of her climb — a roof over the room she stands in) ]
+// (where it starts: one far over her head is none of her climb — a roof over the room she stands in), local z middle ]
 export const CLIMB_K = 16, CLIMB_PAD = 0.1;
 const CLIMB_UP = 0.7; // m: a shape starting more than this over her feet: not there for her
 function climbRects( p ) {
 
-	if ( PIECES[ p.type ]?.furniture ) { const [ x, y, , hx, hy, hz ] = PIECES[ p.type ].box; return [ [ x, hx, hz, p.y + y + hy, p.y ] ]; }
+	if ( PIECES[ p.type ]?.soft ) return [];
+	if ( PIECES[ p.type ]?.furniture ) { const [ x, y, z, hx, hy, hz ] = PIECES[ p.type ].box; return [ [ x, hx, hz, p.y + y + hy, p.y, z ] ]; }
 	switch ( p.type ) {
 
 		case 'foundation': return [ [ 0, 2, 2, p.y, - Infinity ] ];
@@ -309,6 +382,7 @@ export function createLayout( env ) {
 	let boxCache = new Map();
 
 	const L = {
+		env,
 		get pieces() { return pieces; },
 		set( map ) {
 
@@ -325,7 +399,30 @@ export function createLayout( env ) {
 			stable = null;
 			boxCache = new Map();
 
+		},
+		/** one more piece (houses.js, which builds a lot of them: what's worked out already is kept) */
+		add( p ) {
+
+			pieces.set( p.id, p );
+			const k = bkey( Math.floor( p.x / B ), Math.floor( p.z / B ) );
+			if ( ! buckets.has( k ) ) buckets.set( k, [] );
+			buckets.get( k ).push( p );
+			if ( ! stable ) return;
+			// (only its own footing: nothing already there waits for it — each piece was held up when it was added)
+			const reach = reachOf( p, stable );
+			if ( reach < Infinity ) stable.set( p.id, reach );
+
 		}
+	};
+	// how far out a piece reaches, given what's held up (st): 0 resting on something, Infinity not held
+	const reachOf = ( p, st ) => {
+
+		if ( restsOn( p, ( q ) => st.has( q.id ) ) ) return 0;
+		const lim = REACH[ p.type ] ?? 0;
+		let best = Infinity;
+		if ( lim ) for ( const q of beside( p ) ) if ( st.has( q.id ) ) best = Math.min( best, st.get( q.id ) + 1 );
+		return best <= lim ? best : Infinity;
+
 	};
 
 	L.near = ( x, z, r ) => {
@@ -379,20 +476,39 @@ export function createLayout( env ) {
 
 	};
 
+	// the wall a hanging piece is on: its back (all four corners, a little into the wall) on solid wall, not across a
+	// door's or window's opening; on either face
+	const wallBehind = ( p, ok = () => true ) => {
+
+		const [ bx, by, , hx, hy ] = PIECES[ p.type ].box;
+		const back = [ [ 1, 1 ], [ 1, - 1 ], [ - 1, 1 ], [ - 1, - 1 ] ].map( ( [ i, j ] ) => { const [ dx, dz ] = toWorld( p.rot, bx + i * ( hx - 0.02 ), - 0.06 ); return [ p.x + dx, p.y + by + j * ( hy - 0.02 ), p.z + dz ]; } );
+		for ( const q of L.near( p.x, p.z, 3 ) ) {
+
+			if ( ! T_WALLS.has( q.type ) || ! ok( q ) ) continue;
+			const [ , lz ] = toLocal( q.rot, p.x - q.x, p.z - q.z );
+			if ( Math.abs( Math.abs( lz ) - 0.1 ) > 0.03 || angDiff( p.rot, q.rot + ( lz > 0 ? 0 : Math.PI ) ) > 0.05 ) continue;
+			if ( back.every( ( [ x, y, z ] ) => L.boxes( q ).some( ( b ) => Math.abs( y - b.c[ 1 ] ) <= b.h[ 1 ] && inFootprint( b, x, z ) ) ) ) return q;
+
+		}
+		return null;
+
+	};
+
 	// ---- what holds a piece up (given who's held up already: `ok`)
 	const restsOn = ( p, ok ) => {
 
+		if ( PIECES[ p.type ].wall ) return !! wallBehind( p, ok );
+		if ( isFurniture( p.type ) ) {
+
+			// (on the ground, or on a floor that's held up)
+			if ( Math.abs( p.y - env.heightAt( p.x, p.z ) ) < 0.15 && ! floorUnder( p.x, p.z, p.y ) ) return true;
+			const f = floorUnder( p.x, p.z, p.y + 0.05 );
+			return !! f && ok( f.piece ) && Math.abs( f.h - p.y ) < TOL_Y;
+
+		}
 		switch ( p.type ) {
 
 			case 'foundation': return true;
-			case 'table': case 'chair': case 'bed': case 'shelf': {
-
-				// (on the ground, or on a floor that's held up)
-				if ( Math.abs( p.y - env.heightAt( p.x, p.z ) ) < 0.15 && ! floorUnder( p.x, p.z, p.y ) ) return true;
-				const f = floorUnder( p.x, p.z, p.y + 0.05 );
-				return !! f && ok( f.piece ) && Math.abs( f.h - p.y ) < TOL_Y;
-
-			}
 			case 'wall': case 'doorway': case 'window': {
 
 				for ( const q of L.near( p.x, p.z, 3 ) ) {
@@ -512,6 +628,12 @@ export function createLayout( env ) {
 
 	};
 	L.groundUnder = ground;
+	// a foundation's stone base: down to below the lowest ground under it
+	const baseOf = ( p ) => Math.round( ( Math.min( p.y - 1, ground( p ).lo - 0.3 ) ) * 1000 ) / 1000;
+	L.baseOf = baseOf;
+	// a fence's two ends; two fences joined there (and not one over the other)
+	const endsOf = ( p ) => [ 1, - 1 ].map( ( i ) => { const [ dx, dz ] = toWorld( p.rot, i * PIECES.fence.box[ 3 ], 0 ); return [ p.x + dx, p.z + dz ]; } );
+	const fenceMeets = ( p, q ) => Math.hypot( p.x - q.x, p.z - q.z ) > 0.7 && endsOf( p ).some( ( [ ax, az ] ) => endsOf( q ).some( ( [ bx, bz ] ) => Math.hypot( ax - bx, az - bz ) < 0.1 ) );
 	L.check = ( p ) => {
 
 		if ( ! p || ! PIECES[ p.type ] || ! [ p.x, p.y, p.z, p.rot ].every( Number.isFinite ) ) return { ok: false, why: 'Nowhere to put it' };
@@ -519,18 +641,28 @@ export function createLayout( env ) {
 		const near = L.near( p.x, p.z, 6 );
 		if ( isFurniture( p.type ) ) {
 
-			const [ , by, , hx, hy, hz ] = PIECES[ p.type ].box, me = { x: p.x, z: p.z, rot: p.rot, hx: hx - 0.02, hz: hz - 0.02 };
+			const D = PIECES[ p.type ], [ , by, , hx, hy, hz ] = D.box, me = rectOf( p, 0.02 );
+			if ( D.wall ) {
+
+				if ( ! wallBehind( p ) ) return { ok: false, why: 'Hang it flat on a wall' };
+				for ( const q of near ) if ( PIECES[ q.type ].wall && Math.abs( q.y + PIECES[ q.type ].box[ 1 ] - p.y - by ) < PIECES[ q.type ].box[ 4 ] + hy && rectsOverlap( me, rectOf( q ) ) ) return { ok: false, why: 'Something hangs there' };
+
+			}
 			if ( env.heightAt( p.x, p.z ) < env.sea - 0.2 && ! floorUnder( p.x, p.z, p.y ) ) return { ok: false, why: 'In the water' };
+			if ( D.soft && ! D.wall && near.some( ( q ) => ( q.type === p.type || ( D.flat && PIECES[ q.type ].flat ) ) && Math.abs( q.y - p.y ) < 0.3 && rectsOverlap( me, rectOf( q ) ) ) ) return { ok: false, why: 'Something is in the way' };
 			// (nothing solid where it would stand: walls, doors, stairs, other furniture)
 			for ( const q of near ) for ( const b of L.boxes( q ) ) {
 
+				// (what's soft is in nothing's way, and a rug goes under the table; two fences meet at their ends)
+				if ( PIECES[ q.type ].soft || ( D.soft && ! D.wall && isFurniture( q.type ) ) ) continue;
+				if ( p.type === 'fence' && q.type === 'fence' && fenceMeets( p, q ) ) continue;
 				if ( b.pitch || b.c[ 1 ] - b.h[ 1 ] >= p.y + by + hy - 0.02 || b.c[ 1 ] + b.h[ 1 ] <= p.y + 0.05 ) continue;
 				if ( rectsOverlap( me, { x: b.c[ 0 ], z: b.c[ 2 ], rot: b.rot, hx: b.h[ 0 ], hz: b.h[ 2 ] } ) ) return { ok: false, why: 'Something is in the way' };
 
 			}
-			if ( ! floorUnder( p.x, p.z, p.y ) ) for ( const [ ox, oz, r ] of env.obstaclesNear( p.x, p.z, 2 ) ) {
+			if ( ! D.wall && ! floorUnder( p.x, p.z, p.y ) ) for ( const [ ox, oz, r ] of env.obstaclesNear( p.x, p.z, 2 ) ) {
 
-				const [ lx, lz ] = toLocal( p.rot, ox - p.x, oz - p.z );
+				const [ lx, lz ] = toLocal( p.rot, ox - me.x, oz - me.z );
 				if ( Math.hypot( lx - Math.max( - hx, Math.min( hx, lx ) ), lz - Math.max( - hz, Math.min( hz, lz ) ) ) < r ) return { ok: false, why: 'Something is in the way' };
 
 			}
@@ -592,6 +724,43 @@ export function createLayout( env ) {
 		const taken = ( c ) => ( T_SLABS.has( c.type ) ? !! find( c.x, c.y, c.z, T_SLABS ) : c.type === 'roof' ? !! find( c.x, c.y, c.z, T_ROOF ) || ! cellUnder( c ) : false );
 		const offer = ( c, s, limit ) => { if ( s < limit && s < bs && ! taken( c ) ) { bs = s; best = c; } };
 		const around = L.near( A.x, A.z, 9 );
+		if ( PIECES[ type ].wall ) {
+
+			// on the wall I look at, on the side I see (the nearest one otherwise), its middle where I look — kept on the
+			// wall, an eighth of a metre a step along and up
+			let q = A.hit && T_WALLS.has( A.hit.type ) ? A.hit : null;
+			if ( ! q ) for ( const w of around ) { if ( ! T_WALLS.has( w.type ) || A.y < w.y - 0.5 || A.y > w.y + WALL_H + 0.5 ) continue; const d = L.distTo( w, A.x, A.z ); if ( d < 1.2 && d < bs ) { bs = d; q = w; } }
+			if ( ! q ) return null;
+			const [ , by, , hx, hy ] = PIECES[ type ].box, step = ( v ) => Math.round( v * 8 ) / 8;
+			const [ lx, lz ] = toLocal( q.rot, A.x - q.x, A.z - q.z ), [ fx, fz ] = toWorld( q.rot, 0, 1 );
+			// (looked at on its edge or top, or not at all: the face toward me — the yaw is where I face from: + π)
+			const sg = Math.abs( lz ) > 0.05 ? Math.sign( lz ) : fx * Math.sin( A.yaw ) + fz * Math.cos( A.yaw ) > 0 ? 1 : - 1;
+			const along = Math.max( - 2 + hx, Math.min( 2 - hx, step( lx ) ) ), foot = Math.max( 0, Math.min( WALL_H - 2 * hy, step( A.y - q.y - by ) ) );
+			const [ dx, dz ] = toWorld( q.rot, along, sg * 0.1 );
+			return { type, x: q.x + dx, y: Math.round( ( q.y + foot ) * 1000 ) / 1000, z: q.z + dz, rot: wrap( q.rot + ( sg > 0 ? 0 : Math.PI ) ) };
+
+		}
+		if ( type === 'fence' ) {
+
+			// on from a fence's end, the way I aim (its line, or an eighth of a turn at a time; R: a turn more)
+			let end = null, bd = 1.6;
+			for ( const q of around ) if ( q.type === 'fence' ) for ( const [ ex, ez ] of endsOf( q ) ) {
+
+				const d = Math.hypot( ex - A.x, ez - A.z );
+				if ( d < bd && ! around.some( ( o ) => o !== q && o.type === 'fence' && endsOf( o ).some( ( [ x, z ] ) => Math.hypot( x - ex, z - ez ) < 0.1 ) ) ) { bd = d; end = { q, ex, ez }; }
+
+			}
+			if ( end ) {
+
+				const { q, ex, ez } = end, [ ox, oz ] = [ ex - q.x, ez - q.z ], h = PIECES.fence.box[ 3 ];
+				const want = bd > 0.25 ? Math.atan2( - ( A.z - ez ), A.x - ex ) : Math.atan2( - oz, ox ), out = Math.atan2( - oz, ox );
+				const rot = wrap( out + Math.max( - 2, Math.min( 2, Math.round( wrap( want - out ) / ( Math.PI / 4 ) ) ) ) * Math.PI / 4 + turn * Math.PI / 4 ), [ dx, dz ] = toWorld( rot, h, 0 );
+				const x = ex + dx, z = ez + dz, f = floorUnder( x, z, q.y );
+				return { type, x, y: Math.round( ( f ? f.h : env.heightAt( x, z ) ) * 1000 ) / 1000, z, rot };
+
+			}
+
+		}
 		if ( isFurniture( type ) ) {
 
 			const f = floorUnder( A.x, A.z, A.y + 0.3 ), y = f ? f.h : env.heightAt( A.x, A.z );
@@ -703,6 +872,7 @@ export function createLayout( env ) {
 			}
 
 		}
+		if ( best?.type === 'foundation' ) best.b = baseOf( best );
 		if ( best && best.type !== 'foundation' ) best.y = Math.round( best.y * 1000 ) / 1000;
 		return best;
 
@@ -756,12 +926,12 @@ export function createLayout( env ) {
 	L.climbAt = ( x, z, y = Infinity ) => {
 
 		let best = - Infinity;
-		for ( const p of L.near( x, z, 3.5 ) ) for ( const [ cx, hx, hz, top, bottom ] of climbRects( p ) ) {
+		for ( const p of L.near( x, z, 3.5 ) ) for ( const [ cx, hx, hz, top, bottom, cz = 0 ] of climbRects( p ) ) {
 
 			const [ lx, lz ] = toLocal( p.rot, x - p.x, z - p.z );
-			const clx = Math.max( - hx, Math.min( hx, lx - cx ) ) + cx, clz = Math.max( - hz, Math.min( hz, lz ) );
+			const clx = Math.max( - hx, Math.min( hx, lx - cx ) ) + cx, clz = Math.max( - hz, Math.min( hz, lz - cz ) ) + cz;
 			if ( ( typeof bottom === 'function' ? bottom( clx, clz ) : bottom ) > y + CLIMB_UP ) continue;
-			const d = Math.hypot( Math.max( 0, Math.abs( lx - cx ) - hx ), Math.max( 0, Math.abs( lz ) - hz ) );
+			const d = Math.hypot( Math.max( 0, Math.abs( lx - cx ) - hx ), Math.max( 0, Math.abs( lz - cz ) - hz ) );
 			const h = ( typeof top === 'function' ? top( clx, clz ) : top ) - CLIMB_K * Math.max( 0, d - CLIMB_PAD );
 			if ( h > best ) best = h;
 
@@ -789,7 +959,7 @@ export function createLayout( env ) {
 
 			// (a foundation standing higher than a step over this cell's ground, close by: its side is a wall too)
 			if ( p.type === 'foundation' && p !== found && p.y > h + CREATURE_STEP && L.distTo( p, x, z ) < 1.3 ) wall = true;
-			if ( ! ( WALLS.has( p.type ) || p.type === 'stairs' || p.type === 'door' ) ) continue;
+			if ( ! stopsCreatures( p.type ) ) continue;
 
 			for ( const b of L.boxes( p ) ) {
 
@@ -820,7 +990,7 @@ export function createLayout( env ) {
 				continue;
 
 			}
-			if ( ! ( WALLS.has( p.type ) || p.type === 'stairs' || p.type === 'door' ) ) continue;
+			if ( ! stopsCreatures( p.type ) ) continue;
 			for ( const b of L.boxes( p ) ) {
 
 				if ( b.c[ 1 ] - b.h[ 1 ] >= y + 1.2 || b.c[ 1 ] + b.h[ 1 ] <= y + 0.1 ) continue;
@@ -837,7 +1007,8 @@ export function createLayout( env ) {
 	// how far (x, z) is from a piece's footprint (0: on it)
 	L.distTo = ( p, x, z ) => {
 
-		const [ lx, lz ] = toLocal( p.rot, x - p.x, z - p.z ), hx = WALLS.has( p.type ) ? G / 2 : G / 2, hz = WALLS.has( p.type ) ? 0.1 : G / 2;
+		const F = isFurniture( p.type ) ? rectOf( p ) : null;
+		const [ lx, lz ] = toLocal( p.rot, x - ( F ?? p ).x, z - ( F ?? p ).z ), hx = F ? F.hx : G / 2, hz = F ? F.hz : WALLS.has( p.type ) ? 0.1 : G / 2;
 		return Math.hypot( Math.max( 0, Math.abs( lx ) - hx ), Math.max( 0, Math.abs( lz ) - hz ) );
 
 	};

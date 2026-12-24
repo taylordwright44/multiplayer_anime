@@ -118,6 +118,26 @@ export function createForest( { renderer, pipeline = null, scene, kinds, source,
 	}
 
 	let lastKey = null;
+	// a kind with not one tree in the ring isn't drawn (the snowy ones, away from the snow: their slots cost time even
+	// empty). Back at once when one comes in range, off only after a while without (what's drawn changing makes the
+	// meshlet pipeline build its buffers anew); all of them drawn at first, so that none is compiled on the way
+	// (and one mesh at a time: they come in at the ring's far edge)
+	const REST = 600, back = [];
+	let wait = 0;
+	const rest = () => {
+
+		for ( const kind of kinds ) for ( const g of kind.groups ?? [] ) {
+
+			g.idle = g.n - g.free.length > 0 ? 0 : ( g.idle ?? 0 ) + 1;
+			const on = g.idle < REST;
+			if ( g.on === on ) continue;
+			if ( g.on !== undefined ) for ( const m of g.meshes ) if ( on ) back.push( m ); else m.visible = false;
+			g.on = on;
+
+		}
+		if ( back.length && ++ wait >= 5 ) { back.shift().visible = true; wait = 0; }
+
+	};
 	const wholeRing = typeof location !== 'undefined' && new URLSearchParams( location.search ).get( 'ringFill' ) === '1'; // (URL ringFill=1: the ring filled whole each step, as before)
 	const center = { x: 1e9, z: 1e9 };
 	const ZERO = zero.toArray( new Float32Array( 16 ) );
@@ -457,6 +477,7 @@ export function createForest( { renderer, pipeline = null, scene, kinds, source,
 		},
 		update( pos, fovY = 68, height = 1080 ) {
 
+			rest();
 			const pcx = chunkOf( pos.x ), pcz = chunkOf( pos.z ), key = pcx + ',' + pcz;
 			uRing.value.set( pcx, pcz );
 			uMinAngle.value = 1.5 * 2 * Math.tan( THREE.MathUtils.degToRad( fovY ) / 2 ) / height;

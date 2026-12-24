@@ -5,6 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createLayout } from '../src/game/building.js';
 import { createWorldState, REGROW } from '../src/sim/worldstate.js';
+import { planHouse, buildHouse, VILLAGE_ID } from '../src/game/houses.js';
+import { cellRandom } from '../src/engine/scatter.js';
 
 const env = { heightAt: () => 10, sea: 0, spawn: { x: - 500, z: - 500 }, obstaclesNear: () => [] };
 const nodes = { b1: { kind: 'tree', x: 30, z: 0, r: 0.5, hp: 60 }, b2: { kind: 'tree', x: 1, z: 1, r: 0.5, hp: 60 }, r1: { kind: 'rock', x: 50, z: 0, r: 1, hp: 40 } };
@@ -141,5 +143,47 @@ test( 'doors open and shut for everyone', () => {
 	assert.equal( other.pieces.get( d.id ).open, true );
 	assert.ok( ws.act( 'A', { type: 'door', id: d.id }, 3 ) );
 	assert.equal( ws.pieces.get( d.id ).open, undefined );
+
+} );
+
+test( 'what stands from the seed: never sent as it was; what changed of it is; saved whole; a world without it stays without', () => {
+
+	const L = createLayout( env );
+	L.set( new Map() );
+	let n = VILLAGE_ID;
+	const H = buildHouse( L, planHouse( cellRandom( 3 ).at( 1, 1, 1 ) ), { x: 100, z: 100, rot: 0.4, rnd: cellRandom( 4 ).at( 1, 1, 1 ), id: () => n ++ } );
+	const seeded = () => { const ws = make(); ws.setBase( H.pieces ); return ws; };
+	const A = seeded(), B = seeded(), size = H.pieces.length, wire = ( ws ) => JSON.parse( JSON.stringify( ws.pack( true, 1 ) ) );
+	assert.equal( wire( A ).p.length, 0 );
+	A.act( 'me', { type: 'build', p: { type: 'foundation', x: 0, y: 10.3, z: 0, rot: 0 } }, 1 );
+	assert.ok( [ ...A.pieces.keys() ].some( ( i ) => i < 10 ), 'players\' ids their own' );
+	const door = H.pieces.find( ( p ) => p.type === 'door' ), wall = H.pieces.find( ( p ) => p.type === 'wall' || p.type === 'window' );
+	A.act( 'me', { type: 'door', id: door.id }, 2 );
+	A.hurtPiece( wall.id, 10, 3 );
+	A.act( 'me', { type: 'unbuild', id: H.beds[ 0 ] }, 4 );
+	const s = wire( A );
+	assert.equal( s.p.length, 3 );
+	assert.deepEqual( s.g, [ H.beds[ 0 ] ] );
+	B.apply( s );
+	const flatten = ( ws ) => [ ...ws.pieces.values() ].sort( ( a, b ) => a.id - b.id );
+	assert.deepEqual( flatten( B ), flatten( A ) );
+	assert.equal( B.pieces.size, size );
+	assert.equal( B.pieces.get( door.id ).open, true );
+	// the other one running the world now: still only what differs
+	assert.equal( wire( B ).p.length, 3 );
+	// saved and loaded: the same, and still only what differs is sent
+	const C = seeded();
+	C.load( JSON.parse( JSON.stringify( A.save( 5 ) ) ), 5 );
+	assert.deepEqual( flatten( C ), flatten( A ) );
+	assert.equal( wire( C ).p.length, 3 );
+	assert.equal( C.nextId, A.nextId );
+	// a world saved before: nothing of it, here or at a guest's
+	const old = make(); old.act( 'me', { type: 'build', p: { type: 'foundation', x: 0, y: 10.3, z: 0, rot: 0 } }, 1 );
+	const D = seeded(), E = seeded();
+	D.load( JSON.parse( JSON.stringify( old.save( 5 ) ) ), 5 );
+	assert.equal( D.pieces.size, 1 );
+	E.apply( wire( D ), true );
+	assert.equal( E.pieces.size, 1 );
+	assert.equal( E.hasBase, false );
 
 } );

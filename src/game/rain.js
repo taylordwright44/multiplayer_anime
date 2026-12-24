@@ -1,10 +1,11 @@
 import * as THREE from 'three/webgpu';
-import { uniform, vec2, vec3, vec4, float, instanceIndex, hash, mod, mrt, length, select, texture } from 'three/tsl';
+import { uniform, vec2, vec3, vec4, float, instanceIndex, hash, mod, mrt, length, select, texture, sin, cos, uv } from 'three/tsl';
 
 // Rain: thin streaks falling through a box that moves with the camera, laid out on the GPU (each drop's place from its
 // index and the time: nothing written per frame). A drop keeps its place in the world as the camera moves (its
 // position wraps round the box, not with it). How many fall: amount (env.rain); straight down (game.js passes no wind: drifting streaks that stay upright looked like sliding rain). Solid, pale and
 // thin (see-through blends nothing in this renderer); marked as grass in the normal target (no outlines)
+// In the cold country (update's cold, 0 … 1) that share of the drops are snowflakes: slow, drifting, round and white
 const DROPS = 7000, BOX = [ 30, 18, 30 ];
 // what's built keeps the rain off (setCover): the highest roof, floor or foundation top over each spot, in a window of
 // 64 m round the camera (0.25 m a texel; moved along as it goes 16 m), and no drop drawn below it
@@ -13,14 +14,16 @@ const COVER_N = 256, COVER_M = 0.25, COVER_STEP = 16, NONE = - 1e9;
 export function createRain( scene ) {
 
 	const uAmount = uniform( 0 ), uTime = uniform( 0 ), uCam = uniform( new THREE.Vector3() ), uWind = uniform( new THREE.Vector2() );
-	const uLight = uniform( 1 );
+	const uLight = uniform( 1 ), uCold = uniform( 0 );
 	const i = float( instanceIndex );
 	const r = vec3( hash( i.mul( 1.17 ) ), hash( i.mul( 2.31 ).add( 7 ) ), hash( i.mul( 3.73 ).add( 13 ) ) );
-	const speed = hash( i.mul( 5.1 ).add( 3 ) ).mul( 2.5 ).add( 8 ); // m/s
+	const flake = hash( i.mul( 9.3 ).add( 5 ) ).lessThan( uCold );
+	const pace = hash( i.mul( 5.1 ).add( 3 ) ), speed = select( flake, pace.mul( 0.7 ).add( 0.9 ), pace.mul( 2.5 ).add( 8 ) ); // m/s
 	const B = vec3( ...BOX );
 	const fall = vec3( uWind.x, speed.negate(), uWind.y ).mul( uTime );
 	const local = mod( r.mul( B ).add( fall ).sub( uCam ), B ); // (0 … B: the drop's place in the box, wrapping)
-	const pos = uCam.add( local ).sub( B.mul( vec3( 0.5, 0.35, 0.5 ) ) );
+	const turn = uTime.mul( pace.add( 0.6 ) ).add( i ), drift = select( flake, vec3( sin( turn ), 0, cos( turn.mul( 0.8 ) ) ).mul( 0.35 ), vec3( 0 ) );
+	const pos = uCam.add( local ).sub( B.mul( vec3( 0.5, 0.35, 0.5 ) ) ).add( drift );
 	const coverData = new Float32Array( COVER_N * COVER_N ).fill( NONE );
 	const coverTex = new THREE.DataTexture( coverData, COVER_N, COVER_N, THREE.RedFormat, THREE.FloatType );
 	coverTex.magFilter = coverTex.minFilter = THREE.NearestFilter;
@@ -32,8 +35,10 @@ export function createRain( scene ) {
 	mat.positionNode = pos;
 	// (wider further off: a far drop still covers a pixel or so, and doesn't flicker in and out)
 	const w = length( pos.sub( uCam ) ).mul( 0.0011 ).add( 0.005 );
-	mat.scaleNode = select( shown, vec2( w, 0.38 ), vec2( 0 ) );
-	mat.colorNode = vec3( 0.5, 0.55, 0.63 ).mul( uLight );
+	mat.scaleNode = select( shown, select( flake, vec2( w.mul( 2.2 ).add( pace.mul( 0.02 ) ).add( 0.02 ) ), vec2( w, 0.38 ) ), vec2( 0 ) );
+	// (a flake: round, cut out of its square)
+	mat.colorNode = vec4( select( flake, vec3( 0.95, 0.97, 1 ), vec3( 0.5, 0.55, 0.63 ) ).mul( uLight ), select( flake, float( 1 ).sub( length( uv().sub( 0.5 ) ) ), float( 1 ) ) );
+	mat.alphaTest = 0.5;
 	mat.mrtNode = mrt( { normal: vec4( 0, 0, 1, 1 ) } );
 	const sprite = new THREE.Sprite( mat );
 	sprite.count = DROPS;
@@ -42,7 +47,7 @@ export function createRain( scene ) {
 	scene.add( sprite );
 
 	// amount: 0 … 1; wind: m/s sideways (x, z); light: how lit the drops look (the sky's light)
-	const update = ( dt, amount, camera, wind, light ) => {
+	const update = ( dt, amount, camera, wind, light, cold = 0 ) => {
 
 		sprite.visible = amount > 0.01;
 		if ( ! sprite.visible ) return;
@@ -52,6 +57,7 @@ export function createRain( scene ) {
 		moveCover( camera.position );
 		uWind.value.set( wind[ 0 ], wind[ 1 ] );
 		uLight.value = light;
+		uCold.value = cold;
 
 	};
 
