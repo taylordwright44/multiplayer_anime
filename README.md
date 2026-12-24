@@ -23,7 +23,8 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
   settings (graphics and game; kept in the browser), controls, quit. Losing the mouse (Esc, tabbing away) opens it.
 - **Map:** a minimap (top right; M opens the full map) that turns with the camera, with a compass ring, your coordinates and
   heading, the other players and their waypoints. The menu's Map page shows the whole world: drag, zoom, and click to
-  set a waypoint, which the other players see in your colour. The map is painted at load from the same seeded
+  set a waypoint, which the other players see in your colour. A village you've been to has a blue ring: click it (or the spawn) and
+  *Travel to …* takes you there. The map is painted at load from the same seeded
   grids as the terrain (heights, ground colours, every tree), so it costs nothing on the network. North is −z.
 - **The host owns the session:** they let people in (or not), kick, and end it. When the host leaves, the session
   ends, as in Baldur's Gate 3. A solo world can be opened to friends from the menu's Players page (Tab).
@@ -33,7 +34,7 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
   the far hills misted, and at worst a thunderstorm with lightning (struck by the wall clock: everyone sees the same
   bolts). About one morning in four (likelier after a wet night) a low fog lies in the valley at dawn and burns off
   by mid-morning. Fireflies over the grass from sunset into the night (not in the rain); now and then a shooting star.
-- **The camp** (`src/game/camp.js`): where everyone starts and respawns — a tent, a campfire (cel flame cards, embers,
+- **The camp** (`src/game/camp.js`): where everyone starts, and respawns until they've slept in a bed — a tent, a campfire (cel flame cards, embers,
   smoke, a flickering light) and a small climbing wall, beside the crates and balls and the punching bag, so the
   physics, climbing and combat are on show before anyone leaves. The wall is part of the ground (`world.heightAt` is
   wrapped), so climbing, walking, the physics and the slimes' paths all treat it as terrain.
@@ -156,7 +157,8 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
     nearest give light (`decor.js` `LAMPS`: each costs every pixel of every material), without shadows.
   - **Beds:** at night (19:00–5:30), **F** by one lies her down on it (moving or F gets her up). Everyone in the world
     in a bed for 3 s — the screen darkening, the prompt counting who's in — and whoever runs the world makes it
-    6:30 the next morning (`sim.js` `SLEEP`); everyone gets up. Lying in bed heals like sitting by the fire. The
+    6:30 the next morning (`sim.js` `SLEEP`); everyone gets up. The bed you last lay down in is where you come back to when
+    you die, until it's taken down (`bedspawn.js`; each player their own, saved with them). Lying in bed heals like sitting by the fire. The
     lying pose is the backward death clip's last frame until a sleeping clip is added (`character.js` uses a set's
     `sleep` clip if it has one).
   - A foundation needs clear ground (no tree, rock or other foundation in its way), no more than a 4 m drop under it,
@@ -190,6 +192,9 @@ peer-to-peer, with no game server, so it can be hosted as a static site (GitHub 
     order; a land the map doesn't have (a 4 km world has had no desert) gives its place to another.
   - Streets (`engine/streets.js`) are painted on the ground, no grass on them: dirt or cobbles, sand or flagstones,
     trodden snow or icy cobbles, by the land and the size of the place (`STREET_OF`).
+  - Barrels (slash them; back a minute later), crates and balls lie about them (`townthings.js`): put there by whoever runs
+    the world as someone comes near, taken away when nobody is, so what was moved is back in its place next time.
+  - Fences are hopped over (`vault.js`): run or keep walking into one, or jump at it; a balcony's rail only by a jump.
   - `houses.js` makes them; whenever what it makes changes, raise `BASE_V` (`worldstate.js`): worlds saved before keep
     the houses they had, as ordinary pieces (no name, no mark on the map).
   - Pieces are solid only near players and moving things (`sim/statics.js`): thousands of colliders in the physics

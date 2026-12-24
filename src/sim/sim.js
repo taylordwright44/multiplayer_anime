@@ -596,6 +596,9 @@ export async function createSim( { physics: usePhysics = true, ground, clock = {
 
 	// the tick to draw at: as stepped (I run it), else the authority's, a little behind (as the bodies: interpolate)
 	sim.drawTick = ( now = performance.now() ) => ( sim.running ? sim.tick : sim.est.tick + ( now - sim.est.at ) * HZ / 1000 - INTERP_TICKS );
+	/** what comes back after a while (barrels): is one like that on its way; none like that any more */
+	sim.comesBack = ( f ) => respawns.some( ( r ) => f( r.d ) );
+	sim.dropRespawns = ( f ) => { respawns = respawns.filter( ( r ) => ! f( r.d ) ); };
 	sim.addBody = addBody;
 	sim.removeBody = removeBody;
 	return sim;

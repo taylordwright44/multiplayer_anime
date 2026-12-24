@@ -300,7 +300,7 @@ export const CLIMB_K = 16, CLIMB_PAD = 0.1;
 const CLIMB_UP = 0.7; // m: a shape starting more than this over her feet: not there for her
 function climbRects( p ) {
 
-	if ( PIECES[ p.type ]?.soft ) return [];
+	if ( PIECES[ p.type ]?.soft || p.type === 'fence' ) return []; // (a fence: hopped over, vault.js)
 	if ( PIECES[ p.type ]?.furniture ) { const [ x, y, z, hx, hy, hz ] = PIECES[ p.type ].box; return [ [ x, hx, hz, p.y + y + hy, p.y, z ] ]; }
 	switch ( p.type ) {
 

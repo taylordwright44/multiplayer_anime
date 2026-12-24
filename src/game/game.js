@@ -71,6 +71,8 @@ import { createFolk } from './villagers.js';
 import { createVillagerView } from './villager-view.js';
 import { createTalk, linesFor } from './talk.js';
 import { slip } from './slip.js';
+import { createTownThings } from './townthings.js';
+import { vaultAt, vaultPose } from './vault.js';
 import { createPathfinder } from '../sim/pathfind.js';
 import { createSlimes } from './slimes.js';
 import { createCamp } from './camp.js';
@@ -83,7 +85,8 @@ import { createGameMenu } from '../ui/game-menu.js';
 import { loadParams, saveSetting, clearSettings } from './settings.js';
 import { saved } from './name.js';
 import { paintMap, createMinimap, createFullMap } from './map.js';
-import { createLayout, PIECES, PIECE_TYPES, boxesOf, quatOf, ROOF_RISE, FLAT_T, costOf, axesOf } from './building.js';
+import { createLayout, PIECES, PIECE_TYPES, boxesOf, quatOf, ROOF_RISE, FLAT_T, costOf, axesOf, toLocal } from './building.js';
+import { bedOf, besideBed } from './bedspawn.js';
 import { createWorldState } from '../sim/worldstate.js';
 import { createInventory, ITEMS } from './inventory.js';
 import { createProgress, xpFor } from './progress.js';
@@ -749,6 +752,9 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	const timeAct = ( a ) => act( { type: 'time', ...a } );
 	const speedOf = ( rate ) => SPEEDS.reduce( ( b, s, i ) => ( Math.abs( s.rate - rate ) < Math.abs( SPEEDS[ b ].rate - rate ) ? i : b ), 0 );
 	bodiesView = createBodiesView( scene, sim );
+	// (the villages' barrels, crates and balls: townthings.js)
+	const townThings = createTownThings( { sim, villages: villagesHere, seed, heightAt: standAt } );
+	let townT = 0;
 	// a barrel broken (by anyone: sim.js 'break'): its pieces, here
 	const debris = createDebris( scene, standAt );
 	sim.onBreak = ( e ) => debris.breakBarrel( e, e.dir );
@@ -816,12 +822,15 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	// (the lamps and hearths near me give light: decor.js; lit from dusk to dawn)
 	const lamps = createLamps( scene );
 	const lampNight = () => Math.max( THREE.MathUtils.smoothstep( hour, 18, 19 ), 1 - THREE.MathUtils.smoothstep( hour, 5.6, 6.6 ) );
-	// (coming into a village: its name)
+	// (coming into a village: its name; the first time, the way there by the map unlocked: travel, below)
+	const been = new Set(); // (names: saved with me)
+	let home = null; // (the bed she last slept in, { id, x, y, z }: where she comes back to — bedspawn.js; saved with me)
 	let inVillage = null;
 	const arrive = () => {
 
 		const v = villageAt( villagesHere(), player.x, player.z, inVillage ? 25 : 5 );
-		if ( v && v !== inVillage ) ui.toast( v.name );
+		if ( v && ! been.has( v.name ) ) { been.add( v.name ); playerDirty = true; ui.toast( `${ v.name } found — you can now travel here from the map (M)`, 6000 ); }
+		else if ( v && v !== inVillage ) ui.toast( v.name );
 		inVillage = v;
 
 	};
@@ -1129,6 +1138,8 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		inv.load( playerSave.inv );
 		progress.load( playerSave.progress );
 		skills.load( playerSave.skills );
+		if ( Array.isArray( playerSave.been ) ) for ( const n of playerSave.been ) been.add( String( n ) );
+		if ( [ 'x', 'y', 'z' ].every( ( k ) => Number.isFinite( playerSave.home?.[ k ] ) ) ) home = playerSave.home;
 		const P = playerSave.pos;
 		if ( P && Number.isFinite( P.x ) && Number.isFinite( P.z ) && ! q.has( 'pos' ) && Math.abs( P.x ) < world.half - 10 && Math.abs( P.z ) < world.half - 10 ) {
 
@@ -1154,7 +1165,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	statsChanged(); playerDirty = false;
 	const saveNow = async () => {
 
-		const now = Date.now(), jobs = [ saves.write( 'player-' + slot, { v: 1, savedAt: now, inv: inv.toJSON(), progress: progress.toJSON(), skills: skills.toJSON(), pos: { x: + player.x.toFixed( 2 ), y: + player.y.toFixed( 2 ), z: + player.z.toFixed( 2 ), yaw: + player.yaw.toFixed( 3 ) } } ) ];
+		const now = Date.now(), jobs = [ saves.write( 'player-' + slot, { v: 1, savedAt: now, inv: inv.toJSON(), progress: progress.toJSON(), skills: skills.toJSON(), been: [ ...been ], home, pos: { x: + player.x.toFixed( 2 ), y: + player.y.toFixed( 2 ), z: + player.z.toFixed( 2 ), yaw: + player.yaw.toFixed( 3 ) } } ) ];
 		if ( owner() ) jobs.push( saves.write( 'world-' + slot, { v: 1, name: worldName || `World ${ seed }`, seed, size: world.size, savedAt: now, clock: { hour: sim.clock.hour, day: sim.clock.day }, ws: ws.save( sim.tick ) } ) );
 		playerDirty = false;
 		return ( await Promise.all( jobs ) ).every( Boolean );
@@ -1371,6 +1382,8 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		// steep ground (the terrain's own, not a bridge or a crate: the controller doesn't hold the terrain, game.js
 		// keeps her on it): slower up it past ~25°, no way up past ~50° (the uphill part of her step taken away; across
 		// it is fine), and past ~52° she slides back down. Also just after a jump, so she can't hop up a cliff
+		if ( player.vault ) { vaultStep( dt ); return; }
+		if ( ! player.climb && startVault( dt, mx, mz, amount, run ) ) return;
 		if ( player.climb ) { climbStep( dt, mx, mz, amount ); if ( player.climb ) player.climb.at = [ player.x, player.z ]; return; }
 		if ( airGrab( dt, mx, mz ) ) return;
 		const terrain = standAt( player.x, player.z );
@@ -1546,11 +1559,56 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		const sx = player.x + dx * d1, sz = player.z + dz * d1, { gx, gz, g } = slopeAt( sx, sz );
 		if ( g < CLIMB.min || ( dx * gx + dz * gz ) / g < 0.5 ) return false; // (not steep, or not moving into it)
 		if ( built && ( ! onBuilt( sx, sz ) || climbH( sx + dx * 0.3, sz + dz * 0.3 ) < y + 1 ) ) return false;
+		if ( ! built && onBuilt( sx, sz ) && climbH( sx + dx * 0.3, sz + dz * 0.3 ) < y + 0.9 ) return false; // (in the air by a bench, a crate-high thing: a jump's enough)
 		// (a face as wide as she is, not a corner brushed going by — a doorway's post: either side of her too)
 		if ( built && [ - 0.25, 0.25 ].some( ( o ) => climbH( sx + dx * 0.3 - dz * o, sz + dz * 0.3 + dx * o ) < y + 1 ) ) return false;
 		if ( world.deckAt( sx, sz ) > y - 0.5 ) return false; // (a bridge or deck there, not the slope)
 		startClimb( sx, sz );
 		return true;
+
+	};
+	// ---- over a fence (vault.js): running at it, or pushing on into it a moment, or jumping at it, she hops over. Not
+	// down from a balcony unless she jumps
+	const roomAt = ( x, z, y, r = 0.3 ) => {
+
+		for ( const p of layout.near( x, z, 3.5 ) ) for ( const b of layout.boxes( p ) ) {
+
+			if ( b.c[ 1 ] - b.h[ 1 ] > y + 1.6 || b.c[ 1 ] + b.h[ 1 ] < y + 0.3 ) continue;
+			const [ lx, lz ] = toLocal( b.rot, x - b.c[ 0 ], z - b.c[ 2 ] );
+			if ( Math.abs( lx ) < b.h[ 0 ] + r && Math.abs( lz ) < b.h[ 2 ] + r ) return false;
+
+		}
+		return ! world.obstacles.inRect( x - 3, z - 3, x + 3, z + 3 ).some( ( [ ox, oz, or ] ) => Math.hypot( ox - x, oz - z ) < or + r );
+
+	};
+	let vaultPush = 0; // (s: how long she's pushed into one)
+	const startVault = ( dt, mx, mz, amount, run ) => {
+
+		const a = player.act, ml = Math.hypot( mx, mz ), jump = player.keys.has( 'Space' ) || ! player.onGround;
+		if ( amount < 0.3 || ml < 1e-5 || player.fly || player.swim || a.roll > 0 || a.crouch || a.stun > 0 || a.down > 0 || a.sit > 0 || a.plunge >= 0 || a.block ) { vaultPush = 0; return false; }
+		const V = vaultAt( layout, { x: player.x, y: player.y, z: player.z, dx: mx / ml, dz: mz / ml }, { ground: ( x, z, y ) => groundAt( x, z, y ), clear: roomAt, far: jump } );
+		if ( ! V ) { vaultPush = 0; return false; }
+		vaultPush += dt;
+		if ( ! jump && ! run && vaultPush < 0.16 ) return false;
+		vaultPush = 0;
+		player.vault = { ...V, t: 0, T: run ? 0.42 : 0.55, at: [ player.x, player.z ] };
+		vaultStep( dt );
+		return true;
+
+	};
+	const vaultStep = ( dt ) => {
+
+		const V = player.vault;
+		if ( player.fly || Math.hypot( player.x - V.at[ 0 ], player.z - V.at[ 1 ] ) > 1 ) { player.vault = null; return; } // (moved: a teleport)
+		V.t = Math.min( V.T, V.t + dt );
+		const u = V.t / V.T, p = vaultPose( V, u );
+		player.x = p.x; player.y = p.y; player.z = p.z; V.at = [ p.x, p.z ];
+		player.onGround = false; player.airT = 0; player.peakY = null; player.slide = null;
+		player.vy = 8 * V.T * ( 1 - 2 * u ); // (what the jump's clip is stretched over: character.js, 2 vy / 16 s)
+		if ( u < 1 ) return;
+		player.vault = null;
+		const g = groundAt( p.x, p.z, p.y + 0.1 );
+		if ( p.y - g < 0.45 ) { player.y = g; player.vy = 0; player.onGround = true; }
 
 	};
 	const endClimb = ( letGo = false ) => {
@@ -2002,6 +2060,8 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		player.seat = { x0: player.x, z0: player.z, x1: player.bed.x, z1: player.bed.z, yaw: bed.rot };
 		a.block = false; a.aim = false; a.at = null; a.crouchToggle = false;
 		a.sit = 2; a.sitT = 0; a.sleep = 1;
+		if ( home?.id !== bed.id ) ui.toast( 'You\'ll come back to this bed from now on' );
+		home = { id: bed.id, x: bed.x, y: bed.y, z: bed.z }; playerDirty = true;
 		player.x = player.bed.x; player.z = player.bed.z;
 		if ( thirdPerson ) { player.yaw = bed.rot + 0.5; player.pitch = - 0.35; } // (the camera at the foot, a little to one side, looking down at her)
 
@@ -2025,7 +2085,52 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 
 		const want = player.act.sleep && sleepHours() && everyoneAsleep() ? 1 : 0;
 		dark = want ? Math.min( 1, dark + dt / SLEEP.wait ) : Math.max( 0, dark - dt / 1.2 );
-		sleepDark.style.opacity = ( 0.95 * dark ).toFixed( 3 );
+		travelStep( dt );
+		sleepDark.style.opacity = Math.max( 0.95 * dark, trip?.k ?? 0 ).toFixed( 3 );
+
+	};
+	// ---- travel: from the map, to the spawn or a village she's been to (been). The screen dark, there, the ground made,
+	// light again
+	let trip = null; // { x, z, name, k (how dark), there, ready }
+	const travelTo = ( m ) => {
+
+		if ( trip || player.act.down > 0 || orb.on ) { if ( orb.on ) ui.toast( 'Not while rolling' ); return false; }
+		trip = { x: m.x, z: m.z, name: m.name ?? 'the spawn', k: 0, there: false, ready: false };
+		return true;
+
+	};
+	// (a free spot by it: open ground, nothing built, no tree)
+	const freeSpot = ( x, z ) => {
+
+		for ( let r = 3; r < 26; r += 1.5 ) for ( let k = 0; k < 12; k ++ ) {
+
+			const px = x + Math.cos( k * 0.524 + r ) * r, pz = z + Math.sin( k * 0.524 + r ) * r, y = world.heightAt( px, pz );
+			if ( y > SEA + 0.2 && layout.surfaceAt( px, pz, y + 0.5 ) === - Infinity && roomAt( px, pz, y, 0.6 ) ) return [ px, pz ];
+
+		}
+		return [ x + 3, z + 3 ];
+
+	};
+	const groundReady = ( T ) => Promise.race( [ world.terrain ? world.terrain.ready( player.x, player.z ) : null, new Promise( ( r ) => setTimeout( r, 5000 ) ) ] ).catch( () => {} ).then( () => { T.ready = true; } );
+	const travelStep = ( dt ) => {
+
+		if ( ! trip ) return;
+		const T = trip;
+		if ( ! T.there ) {
+
+			T.k = Math.min( 1, T.k + dt / 0.35 );
+			if ( T.k < 1 ) return;
+			if ( player.climb ) endClimb();
+			if ( player.act.sleep ) getUp( false );
+			if ( tk.id !== null ) tkDrop();
+			player.act.sit = 0; player.act.sitT = 0; player.act.roll = 0; player.act.plunge = - 1; player.act.plState = null;
+			player.vault = null; player.slide = null; player.fly = false;
+			[ player.x, player.z ] = T.name === 'the spawn' ? [ T.x, T.z ] : freeSpot( T.x, T.z );
+			player.y = groundAt( player.x, player.z, world.heightAt( player.x, player.z ) + 0.5 ); player.vy = 0; player.peakY = null; player.onGround = true; player.swim = false;
+			lockOn.release?.();
+			T.there = true; T.at = performance.now(); groundReady( T );
+
+		} else if ( T.ready && performance.now() - T.at > 700 ) { T.k -= dt / 0.6; if ( T.k <= 0 ) { trip = null; playerDirty = true; } }
 
 	};
 	const action = () => {
@@ -3521,7 +3626,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	let waypoint = null;
 	const mapMarkers = () => {
 
-		const list = [ { kind: 'spawn', x: world.spawn.x, z: world.spawn.z }, ...villagesHere().map( ( v ) => ( { kind: 'village', x: v.x, z: v.z, name: v.name, color: '#f4e3b8' } ) ) ];
+		const list = [ { kind: 'spawn', x: world.spawn.x, z: world.spawn.z, been: true }, ...villagesHere().map( ( v ) => ( { kind: 'village', x: v.x, z: v.z, name: v.name, been: been.has( v.name ), color: '#f4e3b8' } ) ) ];
 		const mine = colorOf( session?.me );
 		if ( waypoint ) list.push( { kind: 'waypoint', x: waypoint[ 0 ], z: waypoint[ 1 ], color: mine, mine: true } );
 		for ( const p of coop?.players.values() ?? [] ) {
@@ -3545,7 +3650,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	minimap.northUp = q.get( 'mapNorth' ) === '1';
 	// M: the full map, opened and closed (the minimap stays up)
 	const toggleMap = () => { if ( menu.isOpen && menu.page === 'map' ) menu.close(); else if ( ! menu.isOpen && ! creator?.open && ! benching ) openMenu( 'map' ); };
-	const fullMap = createFullMap( { layers: mapLayers, half: world.size / 2, markers: mapMarkers, me: () => player, onWaypoint: ( w ) => { waypoint = w; } } );
+	const fullMap = createFullMap( { layers: mapLayers, half: world.size / 2, markers: mapMarkers, me: () => player, onWaypoint: ( w ) => { waypoint = w; }, onTravel: ( m ) => { if ( travelTo( m ) ) menu.close(); } } );
 	const players = document.createElement( 'div' );
 	players.append( ui.panel );
 	const quit = () => {
@@ -4148,8 +4253,12 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		if ( wasDown && vitals.down <= 0 ) {
 
 			vitals.revive();
-			player.x = world.spawn.x + 1.4 * ( session?.member( session.me )?.order ?? 0 ); player.z = world.spawn.z;
-			player.y = groundAt( player.x, player.z ); player.vy = 0; player.peakY = null; player.act.down = 0;
+			const bed = bedOf( home, ws.pieces );
+			if ( home && ! bed ) { home = null; playerDirty = true; ui.toast( 'Your bed is gone: back at the spawn' ); }
+			if ( bed ) [ player.x, player.y, player.z ] = besideBed( bed, { ground: groundAt, room: roomAt } );
+			else { player.x = world.spawn.x + 1.4 * ( session?.member( session.me )?.order ?? 0 ); player.z = world.spawn.z; player.y = groundAt( player.x, player.z ); }
+			player.vy = 0; player.peakY = null; player.act.down = 0; player.vault = null; player.slide = null;
+			trip = { k: 1, there: true, ready: false, at: performance.now() }; groundReady( trip ); // (dark till the ground there is made)
 			lockOn.release?.();
 
 		}
@@ -4157,6 +4266,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 		const me = poseOf( player, hero, aim, pstats );
 		if ( waypoint ) me.wp = waypoint; // (the others draw it on their maps)
 		mark( 'vitals, skills, prompt' );
+		if ( sim.running && sim.physics && ( townT += dt ) > 0.12 ) { townT = 0; townThings.step( [ player, ...[ ...coop?.players.values() ?? [] ].filter( ( p ) => p.pose && ! p.left ).map( ( p ) => p.pose ) ] ); }
 		if ( coop ) coop.frame( dt, now, me ); else { sim.setPlayer( 'me', me.x, me.y, me.z, { sleep: !! player.act.sleep } ); sim.update( dt, now ); }
 		mark( 'sim (physics, creatures)' );
 		avatars.update( dt, coop?.players ?? new Map(), camera, innerWidth, innerHeight );
@@ -4257,7 +4367,7 @@ export async function startGame( { seed, size = null, session = null, welcomeSna
 	setTimeout( () => { bv.rest(); bv.makeThumbs( device ); }, 4000 ); // (the build menu's pictures: a few seconds in, one a frame)
 
 	frame();
-	window.__game = { villages, people, speech, villageMs, lamps, speedFx, orbTrail, orb, orbIn, orbOut, tk, tkGrab, get TK() { return TK; }, setPvp, get pvp() { return pvpOn(); }, ws, layout, bv, inv, progress, skills, skillFx, magic, startSkill, harvest, saves, saveNow, pf, toggleBuild, act, hitNode, get vitals() { return vitals; }, get slimes() { return slimes; }, get npcView() { return npcView; }, lockOn, groundAt, moves, equip, wheel, get debris() { return debris; }, get slamFx() { return slamFx; }, fireflies, meteors, get mover() { return mover; }, get dummies() { return dummies; }, get voice() { return voice; }, speech, camera, minimap, fullMap, mapMs, mapMarkers, get waypoint() { return waypoint; }, get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
+	window.__game = { get home() { return home; }, been, travelTo, townThings, villages, people, speech, villageMs, lamps, speedFx, orbTrail, orb, orbIn, orbOut, tk, tkGrab, get TK() { return TK; }, setPvp, get pvp() { return pvpOn(); }, ws, layout, bv, inv, progress, skills, skillFx, magic, startSkill, harvest, saves, saveNow, pf, toggleBuild, act, hitNode, get vitals() { return vitals; }, get slimes() { return slimes; }, get npcView() { return npcView; }, lockOn, groundAt, moves, equip, wheel, get debris() { return debris; }, get slamFx() { return slamFx; }, fireflies, meteors, get mover() { return mover; }, get dummies() { return dummies; }, get voice() { return voice; }, speech, camera, minimap, fullMap, mapMs, mapMarkers, get waypoint() { return waypoint; }, get creator() { return creator; }, openCreator: () => toggleCreator( true ), menu, openMenu, command, get cheats() { return cheatsOn(); }, setCheats, chat, sim, get session() { return session; }, get coop() { return coop; }, avatars, bodiesView, ui, openToFriends, player, get hero() { return hero; } };
 	window.__forest = { csm, get gpu() { return { render: gpuRender, compute: gpuCompute }; }, setCharacter, get hero() { return hero; }, renderer, world, player, camera, godrays, pipeline, frame, sceneRT, gradedRT, get hour() { return hour; }, set hour( h ) { timeAct( { hour: h } ); sim.clock.hour = hour = h; applySun(); }, get sunVis() { return sunVis; }, get moonDir() { return uMoonDir.value; }, get day() { return day; }, set day( d ) { timeAct( { dayStep: d - day } ); sim.clock.day = day = d; applySun(); }, get moonAge() { return moonAge(); }, get moonVis() { return moonVis; }, get keyBody() { return keyBody; }, linearTexture: () => renderer.backend.get( godrays.active ? godrays.output : gradedRT.texture ).texture };
 	window.renderer = renderer; // tools/page-eval.mjs waits for it
 	requestAnimationFrame( loop );

@@ -186,6 +186,7 @@ function house( ctx, x, y, r, fill ) {
 
 function marker( ctx, m, x, y, scale, angle = 0 ) {
 
+	if ( m.kind === 'village' && m.been ) { ctx.beginPath(); ctx.arc( x, y, 11 * scale, 0, TAU ); ctx.fillStyle = 'rgba(94, 200, 255, .38)'; ctx.fill(); ctx.lineWidth = 1.5 * scale; ctx.strokeStyle = '#8fdcff'; ctx.stroke(); } // (been there: she can travel to it)
 	if ( m.kind === 'me' ) arrow( ctx, x, y, angle, 9 * scale, m.color );
 	else if ( m.kind === 'player' ) { if ( m.facing !== undefined ) arrow( ctx, x, y, angle, 7 * scale, m.color ); else dot( ctx, x, y, 5 * scale, m.color ); }
 	else if ( m.kind === 'waypoint' ) diamond( ctx, x, y, ( m.mine ? 8 : 6.5 ) * scale, m.color );
@@ -339,16 +340,27 @@ export function createMinimap( { layers, onClick = null } ) {
  * @param {Function} o.markers — () => markers
  * @param {Function} o.me — () => { x, z }
  * @param {Function} o.onWaypoint — ( [ x, z ] | null )
+ * @param {Function} [o.onTravel] — ( marker ): the button to go there, shown on a click on a place with `been`
  */
-export function createFullMap( { layers, half, markers, me, onWaypoint } ) {
+export function createFullMap( { layers, half, markers, me, onWaypoint, onTravel = null } ) {
 
 	const el = document.createElement( 'div' );
 	el.className = 'fullmap';
 	el.innerHTML = `<canvas></canvas>
 		<div class="map-tools"><button class="zin" title="zoom in">+</button><button class="zout" title="zoom out">−</button><button class="mine" title="centre on me">◎</button></div>
-		<div class="map-info"><span class="at"></span><span class="hint">click: set a waypoint · drag: move · scroll: zoom</span><button class="clear" hidden>clear waypoint</button></div>`;
+		<div class="map-info"><span class="at"></span><button class="go clear" hidden></button><span class="new" hidden></span><span class="hint">click: set a waypoint · drag: move · scroll: zoom</span><button class="wpclear clear" hidden>clear waypoint</button></div>`;
 	const cv = el.querySelector( 'canvas' ), ctx = cv.getContext( '2d' );
-	const at = el.querySelector( '.at' ), clearBtn = el.querySelector( '.clear' );
+	const at = el.querySelector( '.at' ), clearBtn = el.querySelector( '.wpclear' ), goBtn = el.querySelector( '.go' ), newNote = el.querySelector( '.new' );
+	// a place clicked: the way there if she's been, else a word that she hasn't
+	let place = null;
+	const choose = ( m ) => {
+
+		place = m?.been ? m : null;
+		goBtn.hidden = ! place; if ( place ) goBtn.textContent = `Travel to ${ place.name ?? 'the spawn' }`;
+		newNote.hidden = ! m || !! place; if ( ! newNote.hidden ) newNote.textContent = `${ m.name }: go there once to be able to travel to it`;
+
+	};
+	goBtn.addEventListener( 'click', () => { const m = place; choose( null ); if ( m ) onTravel?.( m ); } );
 	let W = 0, H = 0, dpr = 1, cx = 0, cz = 0, scale = 0, fitted = false, active = false, timer = 0, waypoint = null;
 	const minScale = () => Math.min( W, H ) / ( half * 2.1 );
 	const resize = () => {
@@ -463,7 +475,10 @@ export function createFullMap( { layers, half, markers, me, onWaypoint } ) {
 
 			const r = cv.getBoundingClientRect(), [ wx, wz ] = toWorld( e.clientX - r.left, e.clientY - r.top );
 			const hit = waypoint && Math.hypot( ( waypoint[ 0 ] - wx ) * scale, ( waypoint[ 1 ] - wz ) * scale ) < 14 * dpr;
-			if ( hit ) api.setWaypoint( null ); else if ( Math.abs( wx ) <= half && Math.abs( wz ) <= half ) api.setWaypoint( [ Math.round( wx ), Math.round( wz ) ] );
+			const near = onTravel ? markers().filter( ( m ) => m.kind === 'village' || m.kind === 'spawn' ).map( ( m ) => [ Math.hypot( ( m.x - wx ) * scale, ( m.z - wz ) * scale ), m ] ).sort( ( a, b ) => a[ 0 ] - b[ 0 ] )[ 0 ] : null;
+			const on = near && near[ 0 ] < 16 * dpr ? near[ 1 ] : null;
+			choose( on );
+			if ( on?.been ) { /* (the button, not a waypoint) */ } else if ( hit ) api.setWaypoint( null ); else if ( Math.abs( wx ) <= half && Math.abs( wz ) <= half ) api.setWaypoint( [ Math.round( wx ), Math.round( wz ) ] );
 
 		}
 
@@ -487,6 +502,7 @@ export function createFullMap( { layers, half, markers, me, onWaypoint } ) {
 			if ( v === active ) return;
 			active = v;
 			clearInterval( timer );
+			choose( null );
 			if ( v ) { requestAnimationFrame( resize ); timer = setInterval( draw, 100 ); } // (the view as it was left; at first, the whole world)
 
 		}
